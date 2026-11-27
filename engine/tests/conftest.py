@@ -54,6 +54,43 @@ def base(runner, serve):
 
 
 @pytest.fixture
+def node(tmp_path):
+    """Lance un serveur : `node(name, role=..., cluster_secret=..., api_key=..., runner_factory=...)`.
+
+    Rend (engine, base). `node.stop(base)` arrete ce serveur en cours de test ; les autres le sont a la fin.
+    """
+    made: dict[str, tuple] = {}
+
+    def build(name, role="replica", cluster_secret=None, api_key=None, runner_factory=None):
+        folder = tmp_path / name
+        engine = Engine(
+            Config(role=role, models_dir=folder / "models", cluster_secret=cluster_secret, api_key=api_key),
+            config_path=folder / "config.json",
+            node_name=name,
+            runner_factory=runner_factory,
+        )
+        srv = make_server(engine, "127.0.0.1", 0)
+        thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
+        thread.start()
+        base = f"http://127.0.0.1:{srv.server_address[1]}"
+        made[base] = (srv, thread)
+        return engine, base
+
+    def stop(base: str) -> None:
+        srv, thread = made.pop(base)
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=TIMEOUT)
+
+    build.stop = stop
+    yield build
+    for srv, thread in made.values():
+        srv.shutdown()
+        srv.server_close()
+        thread.join(timeout=TIMEOUT)
+
+
+@pytest.fixture
 def catalog_net():
     """Marque un test qui exerce le catalogue pour de vrai (test_catalog). Ailleurs, refresh est coupe."""
     return True

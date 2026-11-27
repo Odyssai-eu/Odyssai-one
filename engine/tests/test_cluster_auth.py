@@ -7,7 +7,6 @@ replica). Aucun test ne contacte Internet. Timeout de 5 s sur chaque requete HTT
 import http.client
 import io
 import json
-import threading
 import time
 import urllib.request
 from urllib.parse import urlsplit
@@ -15,7 +14,6 @@ from urllib.parse import urlsplit
 import one.server as server
 import pytest
 from one import VERSION, discovery
-from one.app import Engine
 from one.cluster_auth import (
     CODE_TTL_S,
     MAX_FAILURES,
@@ -32,9 +30,7 @@ from one.cluster_auth import (
     unseal,
     verify,
 )
-from one.config import Config
 from one.config import load as load_config
-from one.server import make_server
 
 TIMEOUT = 5
 NOW = 1_800_000_000.0
@@ -321,31 +317,6 @@ def signed_headers(secret: str, method: str, url: str, body: bytes | None = None
         "X-One-Timestamp": req.get_header("X-one-timestamp"),
         "X-One-Signature": req.get_header("X-one-signature"),
     }
-
-
-@pytest.fixture
-def node(tmp_path):
-    """Lance un serveur : `node(name, role=..., cluster_secret=..., api_key=...)` rend (engine, base)."""
-    made = []
-
-    def build(name, role="replica", cluster_secret=None, api_key=None):
-        folder = tmp_path / name
-        engine = Engine(
-            Config(role=role, models_dir=folder / "models", cluster_secret=cluster_secret, api_key=api_key),
-            config_path=folder / "config.json",
-            node_name=name,
-        )
-        srv = make_server(engine, "127.0.0.1", 0)
-        thread = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
-        thread.start()
-        made.append((srv, thread))
-        return engine, f"http://127.0.0.1:{srv.server_address[1]}"
-
-    yield build
-    for srv, thread in made:
-        srv.shutdown()
-        srv.server_close()
-        thread.join(timeout=TIMEOUT)
 
 
 @pytest.fixture

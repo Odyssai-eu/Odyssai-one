@@ -29,7 +29,7 @@ from one.app import (
     is_loopback,
 )
 from one.cluster_auth import JoinFailed, parse_public, verify
-from one.config import default_home, default_path
+from one.config import ROLES, default_home, default_path
 from one.config import load as load_config
 from one.download import DownloadBusy, NotEnoughDisk, UnknownModel
 from one.supervisor import RunnerError
@@ -462,6 +462,31 @@ def _cluster_ping(handler: RequestHandler) -> None:
     send_json(handler, 200, {"name": handler.server.engine.node_name, "version": VERSION})
 
 
+def _cluster_state(handler: RequestHandler) -> None:
+    """Etat signe servi au master de la grappe. Jamais de clé d'API ni de secret."""
+    send_json(handler, 200, handler.server.engine.cluster_state())
+
+
+def _admin_replicas(handler: RequestHandler) -> None:
+    """Replicas de la grappe vus par ce Mac. Liste vide si ce Mac n'est pas master."""
+    engine = handler.server.engine
+    replicas = engine.replicas.list() if engine.config.role == "master" else []
+    send_json(handler, 200, {"replicas": replicas})
+
+
+def _admin_role(handler: RequestHandler) -> None:
+    role = (handler.body or {}).get("role")
+    if role not in ROLES:
+        send_error_json(handler, 400, "invalid_request_error", f"role : {' ou '.join(ROLES)} attendu")
+        return
+    try:
+        handler.server.engine.set_role(role)
+    except ValueError as err:
+        send_error_json(handler, 400, "invalid_request_error", str(err))
+        return
+    send_json(handler, 200, {"role": role})
+
+
 # Routes /cluster/* ouvertes (appairage) : pas de signature. Toute autre route /cluster/* est signee.
 CLUSTER_OPEN_PATHS = ("/cluster/join/start", "/cluster/join/finish")
 # Corps d'une requete /cluster/* : plafond, au-dela duquel 413.
@@ -491,9 +516,12 @@ ROUTES: dict[tuple[str, str], Callable[[RequestHandler], None]] = {
     ("POST", "/admin/cluster/pairing-code"): _admin_pairing_code,
     ("POST", "/admin/cluster/join"): _admin_cluster_join,
     ("POST", "/admin/cluster/leave"): _admin_cluster_leave,
+    ("GET", "/admin/replicas"): _admin_replicas,
+    ("POST", "/admin/role"): _admin_role,
     ("POST", "/cluster/join/start"): _cluster_join_start,
     ("POST", "/cluster/join/finish"): _cluster_join_finish,
     ("GET", "/cluster/ping"): _cluster_ping,
+    ("GET", "/cluster/state"): _cluster_state,
     ("POST", "/v1/chat/completions"): _chat_completions,
     ("POST", "/v1/messages"): _messages,
 }

@@ -35,9 +35,10 @@ from one.cluster_auth import (
     session_key,
     unseal,
 )
-from one.config import Config
+from one.config import ROLES, Config
 from one.config import save as write_config
-from one.download import Downloads, UnknownModel
+from one.download import Downloads, UnknownModel, _default_free
+from one.replicas import Registry
 from one.supervisor import Runner, RunnerError, runner_command
 
 # Cles de la configuration jamais exposees par `public_config`.
@@ -197,6 +198,7 @@ class Engine:
         cache_dir: Path | None = None,
         dns_sd: str | None = None,
         node_name: str | None = None,
+        replica_interval_s: float = 5.0,
     ):
         self.config = config
         # Fichier ou la configuration est ecrite. None : rien n'est ecrit sur disque.
@@ -234,6 +236,13 @@ class Engine:
         # Appairage cote master : code actif, et sessions `join/start` en attente de `join/finish`.
         self.pairing = Pairing()
         self.join_sessions: dict[str, JoinSession] = {}
+        # Replicas de la grappe, vus du master. Le sondage ne tourne que si `_sync_polling` le decide.
+        # Lambdas : `peers` et le secret sont relus a chaque tour (un test peut remplacer `peers`).
+        self.replicas = Registry(
+            peers=lambda: self.peers(),
+            secret=lambda: self.config.cluster_secret,
+            interval_s=replica_interval_s,
+        )
 
     @property
     def node_name(self) -> str:
@@ -271,6 +280,14 @@ class Engine:
             "endpoint": self.endpoint(),
             "cluster": discovery.cluster_tag(self.config.cluster_secret),
             "role": self.config.role,
+        }
+
+    def cluster_state(self) -> dict:
+        """Etat servi aux autres Macs : `state()` plus disque libre et RAM. Ni clé ni secret."""
+        return {
+            **self.state(),
+            "free_disk_bytes": _default_free(self.config.models_dir),
+            "ram_bytes": self.ram_bytes(),
         }
 
     def restart_required(self) -> bool:
@@ -314,8 +331,10 @@ class Engine:
             browser = self.browser
         advertiser.start()
         browser.start()
+        self._sync_polling()
 
     def _stop_discovery(self) -> None:
+        self.replicas.stop()
         with self._lock:
             advertiser, browser = self.advertiser, self.browser
             self.advertiser, self.browser = None, None
@@ -323,6 +342,25 @@ class Engine:
             advertiser.stop()
         if browser is not None:
             browser.stop()
+
+    def _sync_polling(self) -> None:
+        """Sondage des replicas : mode replica, role master, decouverte lancee. Sinon arret et vidage."""
+        wanted = self.browser is not None and self.config.mode == "replica" and self.config.role == "master"
+        if wanted:
+            self.replicas.start()
+        else:
+            self.replicas.stop()
+            self.replicas.clear()
+
+    def set_role(self, role: str) -> None:
+        """Change le role, sauve, republie le TXT Bonjour, demarre ou arrete le sondage. Leve ValueError."""
+        if role not in ROLES:
+            raise ValueError(f"role invalide : {role!r} (attendu : {', '.join(ROLES)})")
+        with self._lock:
+            self.config.role = role
+            self._save_config()
+        self._refresh_advertisement()
+        self._sync_polling()
 
     def _refresh_advertisement(self) -> None:
         """Republie le TXT si l'annonce tourne : il suit le modele charge."""
