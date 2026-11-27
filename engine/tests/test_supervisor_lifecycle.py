@@ -1,0 +1,108 @@
+import sys
+import time
+from pathlib import Path
+
+import pytest
+from one.supervisor import Runner, RunnerError, runner_command
+
+ROOT = Path(__file__).resolve().parents[2]
+FAKE = ROOT / "engine" / "tests" / "fake_runner.py"
+
+
+def make_runner(mode, extra=None):
+    env = {"MLX_WORLD_SIZE": "1"}
+    if extra:
+        env.update(extra)
+    return Runner([sys.executable, str(FAKE), mode], env)
+
+
+def test_ready_received():
+    r = make_runner("ready")
+    event = r.start(timeout_s=10)
+    assert event["event"] == "ready"
+    assert r.state == "ready"
+    assert r.alive
+    r.stop(grace_s=5)
+    assert not r.alive
+
+
+def test_death_before_ready_raises_with_stderr():
+    r = make_runner("die")
+    with pytest.raises(RunnerError) as exc:
+        r.start(timeout_s=10)
+    assert "faux runner erreur" in str(exc.value)
+    assert r.state == "error"
+
+
+def test_timeout_before_ready():
+    r = make_runner("hang")
+    with pytest.raises(RunnerError) as exc:
+        r.start(timeout_s=0.5)
+    assert "delai depasse" in str(exc.value)
+    assert r.state == "error"
+    assert not r.alive
+
+
+def test_clean_stop():
+    r = make_runner("ready")
+    r.start(timeout_s=10)
+    r.stop(grace_s=5)
+    assert not r.alive
+    assert r.state == "absent"
+    assert r.returncode == 0
+
+
+def test_death_before_ready_is_seen_at_once():
+    r = make_runner("die")
+    t0 = time.monotonic()
+    with pytest.raises(RunnerError):
+        r.start(timeout_s=30)
+    assert time.monotonic() - t0 < 5
+
+
+def test_ready_just_before_deadline_is_not_killed():
+    r = make_runner("lateready")
+    event = r.start(timeout_s=0.32)
+    assert event["event"] == "ready"
+    assert r.alive
+    r.stop(grace_s=5)
+
+
+def test_stop_lets_the_runner_exit_by_itself_after_bye():
+    r = make_runner("slowbye")
+    r.start(timeout_s=10)
+    r.stop(grace_s=5)
+    assert r.returncode == 0  # sorti de lui-meme, pas par SIGTERM
+
+
+def test_stop_ignores_stop_killed_after_grace():
+    r = make_runner("ignore")
+    r.start(timeout_s=10)
+    t0 = time.monotonic()
+    r.stop(grace_s=0.5)
+    elapsed = time.monotonic() - t0
+    assert 0.5 <= elapsed < 5  # pas avant la grace, pas longtemps apres
+    assert r.returncode == -15
+    assert not r.alive
+    assert r.state == "absent"
+
+
+def test_non_json_line_ignored():
+    r = make_runner("nonjson")
+    event = r.start(timeout_s=10)
+    assert event["event"] == "ready"
+    assert all(isinstance(e, dict) for e in r.events)
+    r.stop(grace_s=5)
+
+
+def test_runner_command_env():
+    command, env = runner_command("/usr/bin/python3", "/tmp/modele-test")
+    assert command[0] == "/usr/bin/python3"
+    assert command[1].endswith("runner.py")
+    assert env["MLX_WORLD_SIZE"] == "1"
+    assert env["MLX_RANK"] == "0"
+    assert env["RUNNER_MODEL"] == str(Path("/tmp/modele-test").resolve())
+    assert env["RUNNER_MODE"] == "tensor"
+    assert env["RUNNER_BATCH"] == "0"
+    assert env["HF_HUB_OFFLINE"] == "1"
+    assert env["MLX_METAL_FAST_SYNCH"] == "1"
