@@ -236,6 +236,19 @@ def test_nominal_sequence_syncs_then_loads_then_is_ready(fleet_env):
     assert error_of(registry, "R1") is None
 
 
+def test_a_verifying_replica_is_in_phase_syncing(fleet_env):
+    net, registry, fleet = fleet_env()
+    verifying = {"state": "verifying", "bytes_done": 0, "bytes_total": TOTAL, "error": None}
+    net.add("R1", sync={MODEL: [verifying, verifying, progress(40), dict(DONE)]})
+    registry.poll_once()
+    fleet.propagate(MODEL, TOTAL)
+    wait_until(lambda: phase_of(registry, "R1") == "ready", "R1 pret")
+    assert error_of(registry, "R1") is None
+    polls = [phase for name, phase, _ in net.spy if name == "R1"]
+    assert len(polls) >= 3 and set(polls) == {"syncing"}
+    assert ("R1", "syncing", 0) in net.spy
+
+
 def test_two_sync_failures_are_tolerated(fleet_env):
     net, registry, fleet = fleet_env()
     net.add("R1", sync={MODEL: [OSError("coupé"), OSError("coupé"), dict(DONE)]})

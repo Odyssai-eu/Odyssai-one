@@ -1,18 +1,23 @@
 """Telechargement des fichiers d'un modele dans `models_dir`. Bibliotheque standard seule.
 
 Un telechargement a la fois. Les fichiers arrivent dans `<id>.partial/`, qui devient `<id>` quand tous
-sont verifies (taille et sha256). Reprise par `Range` pour les fichiers coupes. Aucune exception ne sort
-du thread : tout echec finit dans l'etat `error`, et une annulation dans l'etat `cancelled`.
+sont verifies (taille et sha256). Reprise par `Range` pour les fichiers coupes.
 
-Le meme moteur sert au catalogue et a la synchronisation depuis le master (`sync_replica`). Les deux
-differences sont portees par `start` : l'URL de chaque fichier, l'ouverture de la requete (signature),
-l'origine ecrite a la fin, et le nombre de nouvelles tentatives sur erreur reseau.
+`start` rend la main sans rien hacher : le controle de place se fait sur les tailles seulement, puis le
+thread verifie les fichiers deja presents (etat `verifying`), et ne passe a `running` qu'au premier fichier a
+telecharger. Aucune exception ne sort du thread : tout echec finit dans l'etat `error`, et une annulation dans
+l'etat `cancelled`.
+
+Le meme moteur sert au catalogue et a la synchronisation depuis le master (`sync_replica`). Les differences
+sont portees par `start` : l'URL de chaque fichier, l'ouverture de la requete (signature), l'origine ecrite a
+la fin, le nombre de nouvelles tentatives sur erreur reseau, et le dossier installe a reutiliser (`reuse`).
 """
 
 from __future__ import annotations
 
 import http.client
 import json
+import os
 import shutil
 import threading
 import urllib.error
@@ -25,8 +30,9 @@ from urllib.parse import quote
 
 from one.catalog import USER_AGENT, allowed_url
 
-# `sha256_file` et `ORIGIN_NAME` vivent dans `models`. L'origine documente le telechargement, sans confiance.
-from one.models import ORIGIN_NAME, sha256_file
+# `sha256_file`, `HashCancelled` et `ORIGIN_NAME` vivent dans `models`. L'origine documente le
+# telechargement, sans confiance.
+from one.models import ORIGIN_NAME, HashCancelled, sha256_file
 
 # Espace libre garde en plus des octets restants : le disque ne doit jamais tomber a zero.
 MARGIN_BYTES = 2 * 1024**3
@@ -90,8 +96,20 @@ def _size_of(path: Path) -> int:
         return 0
 
 
-def _matches(path: Path, sha256: str) -> bool:
-    return path.is_file() and sha256_file(path) == sha256.lower()
+def _is_size(path: Path, size: int) -> bool:
+    """Vrai si `path` est un fichier de taille exactement `size`. Ne lit pas son contenu."""
+    return path.is_file() and _size_of(path) == size
+
+
+def _link(source: Path, dest: Path) -> bool:
+    """Lien en dur de `source` vers `dest` (meme disque, pas de place prise). Faux si impossible."""
+    try:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.unlink(missing_ok=True)
+        os.link(source, dest)
+    except OSError:
+        return False
+    return True
 
 
 def _default_free(path: Path) -> int:
@@ -113,12 +131,16 @@ class Downloads:
         chunk_size: int = 1 << 20,
         on_installed: Callable[[Path, dict], None] | None = None,
         retry_base_s: float = 1.0,
+        hasher: Callable[[Path], str] | None = None,
     ):
         self.models_dir = models_dir
         self.timeout_s = timeout_s
         self.chunk_size = chunk_size
         # Base de l'attente entre deux tentatives : min(2 ** n * retry_base_s, RETRY_CAP_S).
         self.retry_base_s = retry_base_s
+        # Hacheur des fichiers (verification et apres telechargement). None : `sha256_file`, interruptible
+        # entre deux blocs. Un hacheur injecte n'est appele qu'entre deux fichiers pour l'annulation.
+        self.hasher = hasher
         self._free_bytes = free_bytes or _default_free
         # Appele avec le dossier installe et l'entree du catalogue, juste avant l'etat `done`.
         self._on_installed = on_installed
@@ -144,8 +166,10 @@ class Downloads:
         open_url: Callable[[str, dict, float], Any] | None = None,
         origin: dict | None = None,
         retries: int = 0,
+        reuse: Path | None = None,
+        reuse_only: bool = False,
     ) -> dict:
-        """Lance le telechargement de `entry` (entree normalisee). Rend l'etat initial.
+        """Lance le telechargement de `entry` (entree normalisee). Rend l'etat initial, `verifying`.
 
         Par defaut : URL du catalogue (`file_url`), requete ouverte par `urllib`, origine du catalogue,
         aucune nouvelle tentative. `open_url(url, headers, timeout)` rend la reponse : la synchro y signe
@@ -153,8 +177,13 @@ class Downloads:
         l'appelant). `retries` : nouvelles tentatives sur erreur reseau en cours de fichier ; une empreinte
         fausse est alors retelechargee une fois depuis zero.
 
-        Leve `DownloadBusy` si un telechargement tourne, `NotEnoughDisk` si la place manque. Rien n'est
-        cree sur disque dans ce cas.
+        `reuse` : dossier installe du meme id. Ses fichiers identiques au manifeste sont verifies dans le
+        thread puis relies (liens durs) dans `.partial`, sans telechargement. `reuse_only` : ce dossier ne
+        contient rien d'autre que le manifeste ; si tous ses fichiers sont identiques, rien n'est ecrit et
+        l'etat passe directement a `done`.
+
+        Leve `DownloadBusy` si un telechargement tourne, `NotEnoughDisk` si la place manque (controle sur les
+        tailles, synchrone, sans hachage). Rien n'est cree sur disque dans ces cas.
         """
         model_id = entry["id"]
         source = _Source(url_for or file_url, open_url, origin, retries)
@@ -164,15 +193,15 @@ class Downloads:
             self._active = model_id
             cancel = self._cancel = threading.Event()
         try:
-            valid, counters = self._plan(entry)
+            self._plan(entry, reuse)
         except BaseException:
             with self._lock:
                 self._active = None
             raise
         state = {
             "id": model_id,
-            "state": "running",
-            "bytes_done": sum(counters.values()),
+            "state": "verifying",
+            "bytes_done": 0,
             "bytes_total": sum(item["size"] for item in entry["files"]),
             "error": None,
         }
@@ -181,7 +210,7 @@ class Downloads:
             self._states[model_id] = state
             self._thread = threading.Thread(
                 target=self._run,
-                args=(entry, valid, counters, state, cancel, source),
+                args=(entry, state, cancel, source, reuse, reuse_only),
                 name=f"download-{model_id}",
                 daemon=True,
             )
@@ -218,36 +247,35 @@ class Downloads:
                 self._cancel.set()
         self.wait(timeout_s)
 
-    # --- planification ----------------------------------------------------------------------
+    # --- planification (synchrone, sur les tailles seulement) ---------------------------------
 
     def _partial_dir(self, entry: dict) -> Path:
         return self.models_dir / (entry["id"] + PARTIAL_SUFFIX)
 
-    def _plan(self, entry: dict) -> tuple[set[str], dict[str, int]]:
-        """Fichiers deja valides (`valid`) et octets considerés comme presents par fichier (`counters`).
+    def _plan(self, entry: dict, reuse: Path | None) -> None:
+        """Controle de place. Ne lit aucun contenu : leve `NotEnoughDisk` si la place ne suffit pas.
 
-        Un fichier complet et juste compte pour sa taille ; un fichier partiel compte pour ce qu'il a deja
-        (il sera repris) ; les autres comptent zero. Leve `NotEnoughDisk` si la place ne suffit pas.
+        Compte pour sa taille presente un fichier de `.partial` de taille inferieure ou egale a l'attendue ;
+        un fichier plus grand compte pour zero (il sera supprime). Un fichier de `reuse` de la taille attendue
+        compte pour sa taille : il sera relie, sans octets nouveaux s'il est valide.
         """
         partial = self._partial_dir(entry)
-        valid: set[str] = set()
-        counters: dict[str, int] = {}
+        total = 0
+        counted = 0
         for item in entry["files"]:
-            dest = partial / item["path"]
-            present = _size_of(dest)
-            if present == item["size"] and _matches(dest, item["sha256"]):
-                valid.add(item["path"])
-                counters[item["path"]] = item["size"]
-            elif 0 < present < item["size"]:
-                counters[item["path"]] = present
-            else:
-                counters[item["path"]] = 0
-        total = sum(item["size"] for item in entry["files"])
-        remaining = total - sum(counters.values())
+            size = item["size"]
+            total += size
+            have = _size_of(partial / item["path"])
+            if have > size:
+                have = 0
+            if have < size and reuse is not None and _is_size(reuse / item["path"], size):
+                have = size
+            counted += have
+        remaining = total - counted
         free = self._free_bytes(self.models_dir)
-        if free < remaining + MARGIN_BYTES:
+        # Rien a ecrire (tout est deja la) : pas de marge exigee, comme avant la verification dans le thread.
+        if remaining > 0 and free < remaining + MARGIN_BYTES:
             raise NotEnoughDisk(remaining + MARGIN_BYTES, free)
-        return valid, counters
 
     # --- thread -----------------------------------------------------------------------------
 
@@ -260,17 +288,28 @@ class Downloads:
             counters[path] = n
             state["bytes_done"] = sum(counters.values())
 
+    def _digest(self, path: Path, cancel: threading.Event) -> str:
+        """Empreinte sha256 de `path`. Annulation pendant le hachage : `_Halt` sans message."""
+        try:
+            if self.hasher is None:
+                return sha256_file(path, cancel)
+            if cancel.is_set():
+                raise _Halt(None)
+            return self.hasher(path)
+        except HashCancelled:
+            raise _Halt(None) from None
+
     def _run(
         self,
         entry: dict,
-        valid: set[str],
-        counters: dict[str, int],
         state: dict,
         cancel: threading.Event,
         source: _Source,
+        reuse: Path | None,
+        reuse_only: bool,
     ) -> None:
         try:
-            self._fetch_all(entry, valid, counters, state, cancel, source)
+            self._fetch_all(entry, state, cancel, source, reuse, reuse_only)
         except _Halt as halt:
             if halt.message is None:
                 self._update(state, state="cancelled")
@@ -285,18 +324,64 @@ class Downloads:
     def _fetch_all(
         self,
         entry: dict,
-        valid: set[str],
-        counters: dict[str, int],
         state: dict,
         cancel: threading.Event,
         source: _Source,
+        reuse: Path | None,
+        reuse_only: bool,
     ) -> None:
         partial = self._partial_dir(entry)
+        counters = dict.fromkeys((item["path"] for item in entry["files"]), 0)
+        from_partial, from_reuse = self._verify(entry, partial, reuse, state, cancel, counters)
+        if reuse is not None and reuse_only and len(from_reuse) == len(entry["files"]):
+            # Dossier installe, identique et sans rien d'autre : rien n'est ecrit, rien n'est telecharge.
+            self._update(state, state="done", bytes_done=state["bytes_total"], error=None)
+            return
         partial.mkdir(parents=True, exist_ok=True)
-        for item in entry["files"]:
-            if item["path"] not in valid:
-                self._fetch(entry, item, partial, state, cancel, counters, source)
+        valid = set(from_partial)
+        for path in from_reuse:
+            if _link(reuse / path, partial / path):
+                valid.add(path)
+            else:
+                # Lien impossible : le fichier n'est pas compte, il sera telecharge.
+                self._count(state, counters, path, 0)
+        missing = [item for item in entry["files"] if item["path"] not in valid]
+        if missing:
+            self._update(state, state="running")
+        for item in missing:
+            self._fetch(entry, item, partial, state, cancel, counters, source)
         self._finish(entry, partial, state, source.origin)
+
+    def _verify(
+        self,
+        entry: dict,
+        partial: Path,
+        reuse: Path | None,
+        state: dict,
+        cancel: threading.Event,
+        counters: dict[str, int],
+    ) -> tuple[list[str], list[str]]:
+        """Hache les fichiers deja presents, dans l'ordre du manifeste. Rend (valides dans `.partial`, valides
+        dans `reuse`). Un fichier de `.partial` de la bonne taille mais faux est supprime. Annulation lue
+        entre deux fichiers (et entre deux blocs dans le hacheur par defaut)."""
+        from_partial: list[str] = []
+        from_reuse: list[str] = []
+        for item in entry["files"]:
+            if cancel.is_set():
+                raise _Halt(None)
+            path, size, sha256 = item["path"], item["size"], item["sha256"].lower()
+            dest = partial / path
+            if _is_size(dest, size):
+                if self._digest(dest, cancel) == sha256:
+                    from_partial.append(path)
+                    self._count(state, counters, path, size)
+                    continue
+                dest.unlink(missing_ok=True)
+            if reuse is not None and _is_size(reuse / path, size):
+                if self._digest(reuse / path, cancel) == sha256:
+                    from_reuse.append(path)
+                    self._count(state, counters, path, size)
+        return from_partial, from_reuse
 
     def _fetch(
         self,
@@ -334,7 +419,7 @@ class Downloads:
                 if cancel.wait(wait):
                     raise _Halt(None) from None
                 continue
-            if _matches(dest, sha256):
+            if self._digest(dest, cancel) == sha256.lower():
                 self._count(state, counters, path, size)
                 return
             dest.unlink(missing_ok=True)

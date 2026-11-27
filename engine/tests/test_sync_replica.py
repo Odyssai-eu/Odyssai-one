@@ -205,7 +205,7 @@ def rewrite(change):
 
 def test_full_sync_installs_the_model_byte_for_byte(scene):
     s = scene()
-    assert s.pull()["state"] == "running"
+    assert s.pull()["state"] in ("verifying", "running")
     state = s.settle()
     assert state["state"] == "done", state
     assert state["error"] is None
@@ -283,8 +283,8 @@ def test_up_to_date_model_is_done_without_any_file_request(scene):
     s = scene()
     write_model(s.models / MODEL, FILES)
     stamps = {p: p.stat().st_mtime_ns for p in [s.final, *(s.final / r for r in FILES)]}
-    state = s.pull()
-    assert state["state"] == "done"
+    s.pull()
+    assert s.settle()["state"] == "done"
     assert s.file_hits() == {}
     assert {p: p.stat().st_mtime_ns for p in stamps} == stamps
     assert not s.partial.exists()
@@ -361,6 +361,31 @@ def test_master_triggers_sync_over_signed_http_then_state_is_done(scene):
     status, state = call(s.replica_base, "GET", "/cluster/sync")
     assert status == 200
     assert state["state"] == "done", state
+    assert (s.final / "model.safetensors").read_bytes() == WEIGHTS
+
+
+def test_sync_post_answers_202_while_hashing_and_up_to_date_model_makes_no_file_request(scene):
+    s = scene()
+    write_model(s.models / MODEL, FILES)  # deja installe, identique au master
+    gate = threading.Event()
+
+    def hash_file(path: Path) -> str:
+        gate.wait(TIMEOUT)
+        return sha(path.read_bytes())
+
+    s.replica.downloads.hasher = hash_file
+    master_port = int(s.master_base.rsplit(":", 1)[1])
+    began = time.monotonic()
+    status, body = call(s.replica_base, "POST", "/cluster/sync", {"id": MODEL, "port": master_port})
+    assert time.monotonic() - began < 0.5
+    assert status == 202, body
+    status, state = call(s.replica_base, "GET", "/cluster/sync")
+    assert (status, state["state"]) == (200, "verifying")
+    gate.set()
+    assert s.replica.downloads.wait(TIMEOUT)
+    status, state = call(s.replica_base, "GET", "/cluster/sync")
+    assert (status, state["state"]) == (200, "done"), state
+    assert s.file_hits() == {}
     assert (s.final / "model.safetensors").read_bytes() == WEIGHTS
 
 

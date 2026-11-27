@@ -5,11 +5,16 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 RAM_FRACTION = 0.8
+
+
+class HashCancelled(Exception):
+    """Hachage interrompu par son événement d'annulation (voir `sha256_file`)."""
 
 
 # Dossier d'un telechargement en cours ou interrompu (voir download.py) : jamais un modele.
@@ -64,10 +69,14 @@ def _read_config(folder: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def sha256_file(path: Path) -> str:
+def sha256_file(path: Path, cancel: threading.Event | None = None) -> str:
+    """Empreinte sha256 hexadecimale. `cancel` (optionnel) est lu entre deux blocs ; s'il est pose, leve
+    `HashCancelled`."""
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         for block in iter(lambda: stream.read(1 << 20), b""):
+            if cancel is not None and cancel.is_set():
+                raise HashCancelled(str(path))
             digest.update(block)
     return digest.hexdigest()
 

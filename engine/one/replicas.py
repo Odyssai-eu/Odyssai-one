@@ -552,6 +552,7 @@ class Fleet:
             )
             if state == "done":
                 break
+            # `verifying` (hachage des fichiers presents) et `running` : en cours, la phase reste `syncing`.
             if state in ("error", "cancelled"):
                 self._fail(job, str(obj.get("error") or state))
         # 2. Chargement : le replica charge le modele qu'il vient de recevoir.

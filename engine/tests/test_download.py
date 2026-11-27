@@ -22,6 +22,7 @@ import pytest
 from one.app import Engine
 from one.config import Config
 from one.download import DownloadBusy, Downloads, NotEnoughDisk, file_url, sha256_file
+from one.models import HashCancelled
 
 pytestmark = pytest.mark.usefixtures("catalog_net")
 
@@ -218,7 +219,7 @@ def test_full_download_of_three_files_including_a_subfolder(srv, make_downloads,
     downloads = make_downloads()
 
     initial = downloads.start(entry)
-    assert initial["state"] == "running"
+    assert initial["state"] in ("verifying", "running")
     assert initial["bytes_total"] == sum(len(d) for d in files.values())
     assert downloads.wait(TIMEOUT)
 
@@ -649,3 +650,206 @@ def test_download_routes_are_refused_outside_loopback(api, monkeypatch):
     ):
         status, obj = call(base, method, path, payload)
         assert (status, obj["error"]["type"]) == (403, "forbidden")
+
+
+# --- verification dans le thread : `start` rend la main, etat `verifying` --------------------------
+
+
+def recording(calls: list[str], gate: threading.Event | None = None):
+    """Hacheur injecte : note chaque appel dans `calls`. Avec `gate`, attend qu'elle soit posee (bornee)."""
+
+    def hash_file(path: Path) -> str:
+        calls.append(path.name)
+        if gate is not None:
+            gate.wait(TIMEOUT)
+        return sha256_file(path)
+
+    return hash_file
+
+
+def state_of(downloads: Downloads, model_id: str) -> str:
+    return next(s["state"] for s in downloads.list() if s["id"] == model_id)
+
+
+def test_resume_hashing_runs_in_the_thread_start_returns_at_once(srv, make_downloads, downloads_dir):
+    files = {"config.json": SMALL, "model.safetensors": BIG}
+    srv.files.update(files)
+    entry = make_entry(srv.base, "acme/Lent2", files)
+    partial = downloads_dir / "acme" / "Lent2.partial"
+    partial.mkdir(parents=True)
+    (partial / "config.json").write_bytes(SMALL)
+    gate = threading.Event()
+    downloads = make_downloads(hasher=recording([], gate))
+
+    began = time.monotonic()
+    initial = downloads.start(entry)
+    assert time.monotonic() - began < 0.5
+    assert initial["state"] == "verifying"
+    assert state_of(downloads, "acme/Lent2") == "verifying"  # le hachage reste bloque
+    assert srv.hits["model.safetensors"] == 0
+
+    srv.delay_s, srv.block = 0.02, 16384  # assez lent pour observer `running`
+    gate.set()
+    assert wait_state(downloads, "acme/Lent2", "running")["state"] == "running"
+    assert downloads.wait(TIMEOUT)
+    assert wait_state(downloads, "acme/Lent2", "done")["state"] == "done"
+    assert srv.hits["config.json"] == 0
+    assert (downloads_dir / "acme" / "Lent2" / "model.safetensors").read_bytes() == BIG
+
+
+def test_everything_present_and_valid_is_verifying_then_done_without_any_request(
+    srv, make_downloads, downloads_dir
+):
+    files = {"config.json": SMALL, "model.safetensors": BIG}
+    srv.files.update(files)
+    entry = make_entry(srv.base, "acme/Tout", files)
+    partial = downloads_dir / "acme" / "Tout.partial"
+    partial.mkdir(parents=True)
+    for path, data in files.items():
+        (partial / path).write_bytes(data)
+    gate = threading.Event()
+    calls: list[str] = []
+    downloads = make_downloads(hasher=recording(calls, gate))
+
+    assert downloads.start(entry)["state"] == "verifying"
+    assert state_of(downloads, "acme/Tout") == "verifying"
+    gate.set()
+    assert downloads.wait(TIMEOUT)
+    assert state_of(downloads, "acme/Tout") == "done"
+    assert calls == ["config.json", "model.safetensors"]
+    assert sum(srv.hits.values()) == 0
+    assert (downloads_dir / "acme" / "Tout" / "model.safetensors").read_bytes() == BIG
+
+
+def test_corrupt_complete_file_is_found_by_the_thread_and_downloaded_again(
+    srv, make_downloads, downloads_dir
+):
+    srv.files["config.json"] = SMALL
+    entry = make_entry(srv.base, "acme/Corrompu2", {"config.json": SMALL})
+    partial = downloads_dir / "acme" / "Corrompu2.partial"
+    partial.mkdir(parents=True)
+    (partial / "config.json").write_bytes(b"X" * len(SMALL))
+    calls: list[str] = []
+    downloads = make_downloads(hasher=recording(calls))
+
+    assert downloads.start(entry)["state"] == "verifying"
+    assert downloads.wait(TIMEOUT)
+    assert wait_state(downloads, "acme/Corrompu2", "done")["state"] == "done"
+    assert srv.hits["config.json"] == 1
+    assert calls == ["config.json", "config.json"]  # verification (fausse), puis apres telechargement
+    assert (downloads_dir / "acme" / "Corrompu2" / "config.json").read_bytes() == SMALL
+
+
+def test_not_enough_disk_is_raised_by_start_without_hashing(srv, make_downloads, downloads_dir):
+    files = {"config.json": SMALL, "model.safetensors": BIG}
+    srv.files.update(files)
+    entry = make_entry(srv.base, "acme/Plein2", files)
+    partial = downloads_dir / "acme" / "Plein2.partial"
+    partial.mkdir(parents=True)
+    (partial / "config.json").write_bytes(SMALL)
+    calls: list[str] = []
+    # Ce qui est deja present (config.json) n'est pas recompte : seul le reste compte, plus la marge.
+    needed = len(BIG) + 2 * GIB
+    downloads = make_downloads(free_bytes=lambda path: needed - 1, hasher=recording(calls))
+
+    with pytest.raises(NotEnoughDisk) as raised:
+        downloads.start(entry)
+    assert raised.value.needed_bytes == needed
+    assert calls == []
+    assert downloads.list() == []
+    assert downloads.busy is False
+
+
+def test_nothing_left_to_write_needs_no_margin(srv, make_downloads, downloads_dir):
+    srv.files["config.json"] = SMALL
+    entry = make_entry(srv.base, "acme/Plein3", {"config.json": SMALL})
+    partial = downloads_dir / "acme" / "Plein3.partial"
+    partial.mkdir(parents=True)
+    (partial / "config.json").write_bytes(SMALL)
+    downloads = make_downloads(free_bytes=lambda path: 0)
+
+    assert downloads.start(entry)["state"] == "verifying"
+    assert downloads.wait(TIMEOUT)
+    assert wait_state(downloads, "acme/Plein3", "done")["state"] == "done"
+    assert srv.hits["config.json"] == 0
+
+
+def test_file_larger_than_declared_counts_for_zero_in_the_disk_check(srv, make_downloads, downloads_dir):
+    srv.files["config.json"] = SMALL
+    entry = make_entry(srv.base, "acme/Trop2", {"config.json": SMALL})
+    partial = downloads_dir / "acme" / "Trop2.partial"
+    partial.mkdir(parents=True)
+    (partial / "config.json").write_bytes(SMALL + b"en trop")
+    needed = len(SMALL) + 2 * GIB
+    downloads = make_downloads(free_bytes=lambda path: needed - 1)
+
+    with pytest.raises(NotEnoughDisk) as raised:
+        downloads.start(entry)
+    assert raised.value.needed_bytes == needed
+
+
+def test_cancel_during_verifying_keeps_the_partial_then_resume_is_done(srv, make_downloads, downloads_dir):
+    files = {"config.json": SMALL, "model.safetensors": BIG}
+    srv.files.update(files)
+    entry = make_entry(srv.base, "acme/Annule", files)
+    partial = downloads_dir / "acme" / "Annule.partial"
+    partial.mkdir(parents=True)
+    (partial / "config.json").write_bytes(SMALL)
+    (partial / "model.safetensors").write_bytes(BIG[:1000])
+    gate = threading.Event()
+    downloads = make_downloads(hasher=recording([], gate))
+
+    downloads.start(entry)
+    assert state_of(downloads, "acme/Annule") == "verifying"
+    assert downloads.cancel("acme/Annule") is True
+    gate.set()  # le hachage en cours finit ; la boucle lit l'annulation avant le fichier suivant
+    assert downloads.wait(TIMEOUT)
+    assert wait_state(downloads, "acme/Annule", "cancelled")["state"] == "cancelled"
+    assert (partial / "config.json").read_bytes() == SMALL
+    assert (partial / "model.safetensors").read_bytes() == BIG[:1000]
+    assert sum(srv.hits.values()) == 0
+
+    downloads.start(entry)
+    assert downloads.wait(TIMEOUT)
+    assert wait_state(downloads, "acme/Annule", "done")["state"] == "done"
+    assert (downloads_dir / "acme" / "Annule" / "model.safetensors").read_bytes() == BIG
+
+
+def test_sha256_file_stops_between_blocks_when_cancelled(tmp_path):
+    target = tmp_path / "gros.bin"
+    target.write_bytes(bytes(3 * 1024 * 1024))
+    cancel = threading.Event()
+    cancel.set()
+    with pytest.raises(HashCancelled):
+        sha256_file(target, cancel)
+    assert sha256_file(target, threading.Event()) == hashlib.sha256(bytes(3 * 1024 * 1024)).hexdigest()
+
+
+def test_http_download_answers_202_while_hashing_and_list_shows_verifying(api, srv):
+    base, models_dir, engine = api
+    partial = models_dir / "acme" / "Gros.partial"
+    partial.mkdir(parents=True)
+    (partial / "model.safetensors").write_bytes(HUGE)
+    gate = threading.Event()
+    engine.downloads.shutdown(TIMEOUT)
+    engine.downloads = Downloads(
+        models_dir,
+        timeout_s=TIMEOUT,
+        chunk_size=CHUNK,
+        free_bytes=lambda path: FREE["bytes"],
+        hasher=recording([], gate),
+    )
+    try:
+        began = time.monotonic()
+        status, state = call(base, "POST", "/admin/download", {"id": "acme/Gros"})
+        assert time.monotonic() - began < 0.5
+        assert status == 202
+        assert state["state"] == "verifying"
+        status, obj = call(base, "GET", "/admin/downloads")
+        assert (status, obj["downloads"][0]["state"]) == (200, "verifying")
+    finally:
+        gate.set()
+    assert engine.downloads.wait(TIMEOUT)
+    assert wait_state(engine.downloads, "acme/Gros", "done")["state"] == "done"
+    assert srv.hits["acme/Gros/model.safetensors"] == 0  # hits de catalogue (models.json) mis a part
+    assert (models_dir / "acme" / "Gros" / "model.safetensors").read_bytes() == HUGE

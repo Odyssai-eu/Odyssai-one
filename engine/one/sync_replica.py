@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import http.client
 import json
-import os
 import re
 import threading
 import urllib.error
@@ -20,9 +19,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from one import models, sync_master
+from one import sync_master
 from one.cluster_auth import signed_request
-from one.download import PARTIAL_SUFFIX, DownloadBusy, Downloads, NotEnoughDisk
+from one.download import Downloads, NotEnoughDisk
 
 # Nouvelles tentatives sur coupure reseau, par fichier (en plus de la tentative initiale).
 RETRIES = 5
@@ -114,35 +113,9 @@ def entry_from_manifest(manifest: dict) -> dict:
     }
 
 
-def _same_bytes(path: Path, item: dict) -> bool:
-    try:
-        return path.stat().st_size == item["size"] and models.sha256_file(path) == item["sha256"]
-    except OSError:
-        return False
-
-
-def _local_state(folder: Path, entry: dict) -> tuple[dict[str, bool], bool]:
-    """Par fichier du manifeste : vrai si `folder` l'a, identique. Et : vrai si `folder` n'a rien d'autre.
-
-    Lecture seule : rien n'est ecrit dans le dossier local.
-    """
-    wanted = {item["path"]: item for item in entry["files"]}
-    if not folder.is_dir() or folder.is_symlink():
-        return {path: False for path in wanted}, False
-    present = set(sync_master.model_files(folder))
-    same = {path: path in present and _same_bytes(folder / path, item) for path, item in wanted.items()}
-    return same, present == set(wanted)
-
-
-def _link(source: Path, dest: Path) -> bool:
-    """Lien en dur de `source` vers `dest` (meme disque, pas de place prise). Faux si impossible."""
-    try:
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.unlink(missing_ok=True)
-        os.link(source, dest)
-    except OSError:
-        return False
-    return True
+def _nothing_extra(folder: Path, entry: dict) -> bool:
+    """Vrai si `folder` ne contient que les fichiers du manifeste. Listage seul : rien n'est lu ni hache."""
+    return set(sync_master.model_files(folder)) == {item["path"] for item in entry["files"]}
 
 
 def _signed_opener(secret: str) -> Callable[[str, dict, float], Any]:
@@ -182,7 +155,8 @@ class Puller:
         return own
 
     def pull(self, master: str, model_id: str) -> dict:
-        """Recoit `model_id` du master `hote:port`. Rend l'etat ; le transfert, lui, tourne en arriere-plan.
+        """Recoit `model_id` du master `hote:port`. Rend l'etat ; la verification et le transfert tournent en
+        arriere-plan (`verifying`, puis `running` ou `done`). Aucun fichier n'est hache ici.
 
         Leve `SyncError` (sans secret, manifeste invalide, master injoignable) et `DownloadBusy`.
         Disque insuffisant : etat `error` avec `error == "not_enough_disk"`, rien n'est cree.
@@ -196,20 +170,9 @@ class Puller:
             manifest = fetch_manifest(master, secret, model_id)
             entry = entry_from_manifest(manifest)
             folder = self.downloads.models_dir / model_id
-            same, nothing_extra = _local_state(folder, entry)
-            if nothing_extra and all(same.values()):
-                return self._settle(model_id, "done", entry, None)
-            if self.downloads.busy:
-                raise DownloadBusy("un téléchargement est déjà en cours")
-            # Meme calcul de place que `start`, avant de toucher au disque : refus sans rien creer.
-            try:
-                self.downloads._plan(entry)
-            except NotEnoughDisk:
-                return self._settle(model_id, "error", entry, "not_enough_disk")
-            partial = self.downloads.models_dir / (model_id + PARTIAL_SUFFIX)
-            for item in entry["files"]:
-                if same[item["path"]]:
-                    _link(folder / item["path"], partial / item["path"])
+            # Dossier installe : `Downloads` verifie ses fichiers dans le thread et reutilise les identiques.
+            reuse = folder if folder.is_dir() and not folder.is_symlink() else None
+            reuse_only = reuse is not None and _nothing_extra(folder, entry)
             origin = {
                 "source": "master",
                 "id": model_id,
@@ -227,23 +190,24 @@ class Puller:
                     open_url=_signed_opener(secret),
                     origin=origin,
                     retries=RETRIES,
+                    reuse=reuse,
+                    reuse_only=reuse_only,
                 )
             except NotEnoughDisk:
-                return self._settle(model_id, "error", entry, "not_enough_disk")
+                return self._refuse_disk(model_id, entry)
             with self._state_lock:
                 self._model_id, self._from_downloads = model_id, True
         return self.state()
 
-    def _settle(self, model_id: str, outcome: str, entry: dict, error: str | None) -> dict:
-        """Etat final d'un `pull` qui ne transfere pas (a jour ou refuse)."""
-        total = entry["size_bytes"]
+    def _refuse_disk(self, model_id: str, entry: dict) -> dict:
+        """Etat d'un `pull` refuse avant tout transfert : disque insuffisant."""
         with self._state_lock:
             self._model_id, self._from_downloads = model_id, False
             self._own = {
                 "id": model_id,
-                "state": outcome,
-                "bytes_done": total if outcome == "done" else 0,
-                "bytes_total": total,
-                "error": error,
+                "state": "error",
+                "bytes_done": 0,
+                "bytes_total": entry["size_bytes"],
+                "error": "not_enough_disk",
             }
         return self.state()
