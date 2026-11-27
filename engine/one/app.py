@@ -274,6 +274,7 @@ class Engine:
         # Adresse reelle du serveur, posee par `make_server`. None tant qu'aucun serveur n'existe.
         self.listen_host: str | None = None
         self.listen_port: int | None = None
+        self._bound_config: tuple[str, int] = (config.host, config.port)
         self.runner = runner
         self.model_id = model_id
         # Dossier absolu du modele charge : son nom porte le nom du modele, meme quand l'id est une empreinte.
@@ -394,11 +395,17 @@ class Engine:
             "ram_bytes": self.ram_bytes(),
         }
 
+    def bound(self, host: str, port: int) -> None:
+        """Note l'adresse d'ecoute reelle et la configuration du moment : `restart_required` compare
+        la configuration a ce qu'elle etait au demarrage, pas a l'adresse (qui peut venir de `--port`)."""
+        self.listen_host, self.listen_port = host, port
+        self._bound_config = (self.config.host, self.config.port)
+
     def restart_required(self) -> bool:
-        """Vrai si la configuration demande une autre adresse que celle ou le serveur ecoute."""
+        """Vrai si l'hote ou le port de la configuration a change depuis le demarrage du serveur."""
         if self.listen_host is None or self.listen_port is None:
             return False
-        return self.config.host != self.listen_host or self.config.port != self.listen_port
+        return (self.config.host, self.config.port) != self._bound_config
 
     def endpoint(self) -> str | None:
         """URL de l'API telle qu'un autre poste la joint. None sans serveur."""

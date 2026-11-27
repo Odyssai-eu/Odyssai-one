@@ -373,3 +373,12 @@ def test_main_starts_on_the_network_when_the_config_has_a_key(tmp_path):
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.communicate()
+
+
+def test_a_port_given_on_the_command_line_does_not_ask_for_a_restart():
+    """Le serveur lance avec `--port` ecoute ailleurs que `config.port` sans que rien n'ait change."""
+    engine = Engine(Config())
+    engine.bound("127.0.0.1", 48688)
+    assert engine.restart_required() is False
+    engine.config.host = "0.0.0.0"
+    assert engine.restart_required() is True

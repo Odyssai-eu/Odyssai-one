@@ -1023,8 +1023,7 @@ def make_server(engine: Engine, host: str, port: int) -> _Server:
     server = _Server((host, port), RequestHandler)
     server.engine = engine
     # Adresse reelle d'ecoute : `/admin/state` compare la configuration a ces valeurs.
-    engine.listen_host = host
-    engine.listen_port = server.server_address[1]
+    engine.bound(host, server.server_address[1])
     return server
 
 
