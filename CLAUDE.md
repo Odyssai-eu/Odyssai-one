@@ -1,0 +1,42 @@
+# CLAUDE.md — Odyssai-one
+
+Moteur MLX Python single-node en app menu bar macOS, distribue en dmg signe Developer ID et notarise a des
+utilisateurs externes. Trois modes : normal, replica, decision.
+
+## Architecture (decidee le 2026-11-27, panel a 3 + trois probes)
+
+Trois processus au plus sur un Mac :
+
+1. **L'app Swift** (`app/`) : menu bar, lance et surveille le serveur, ne fait aucune inference.
+2. **Le serveur** (`engine/one/`) : Python, bibliotheque standard seule pour le HTTP (pas de FastAPI,
+   pas de pydantic). Traduit HTTP en JSONL pour le runner, filtre les balises think, tient l'etat.
+3. **Le runner** (`engine/vendor/runner.py`) : charge le modele, genere. Lance avec `MLX_WORLD_SIZE=1`.
+
+Faits mesures (Qwen3-0.6B-4bit, MacBook M5) : le runner tourne seul sans orchestrateur ; il rend les
+tool calls parses dans l'evenement `done` et laisse passer les balises think brutes dans les tokens ;
+il coute environ 290 Mo au-dessus des poids. Un Python autonome + mlx se signe en hardened runtime sans
+entitlement.
+
+## Regles
+
+- **`engine/vendor/` ne se modifie jamais a la main.** C'est une copie d'OdyssAI-X figee par
+  `scripts/sync_core.py`, verifiee par `engine/tests/test_vendor.py`. Un amenagement de modele se
+  corrige dans OdyssAI-X, puis se rapatrie.
+- **Pas de distribue.** Ni tensor/pipeline parallel, ni JACCL, ni RDMA, ni SSH entre machines.
+- **Le serveur n'importe ni mlx ni transformers.** Seul le runner les charge : la RAM hors poids reste
+  celle du runner.
+- **Le runner sert une requete a la fois** (`RUNNER_BATCH=0`). Le serveur met les requetes en file.
+- **Aucun test ne charge un modele.** Les tests pilotent un faux runner qui parle le meme JSONL.
+- **Pas de Rust.** Mesure faite, il n'apporte rien ici.
+- Version dans `VERSION`, visible dans l'app ; build selon le skill `build`.
+- Commits Conventional Commits, pas d'emoji, pas de ligne Co-Authored-By.
+- Difficulte en points Fibonacci, jamais en temps.
+
+## Protocole du runner
+
+Entree, une ligne JSON par commande :
+`{"cmd":"gen","id":"…","messages":[…],"tools":[…],"max_tokens":N}`, `{"cmd":"stop"}`.
+
+Sortie : `{"event":"ready",…}`, `{"event":"token","id":"…","text":"…"}`, `{"event":"progress",…}`,
+`{"event":"done","id":"…","finish_reason":"…","tool_calls":[…],"ntoks":N,"prompt_tokens":N,"tps":F}`,
+`{"event":"bye"}`. Le detail est dans l'en-tete de `engine/vendor/runner.py`.

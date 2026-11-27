@@ -1,0 +1,22 @@
+[project]
+name = "odyssai-one"
+version = "0.1.0"
+description = "Moteur MLX single-node pour Mac, en app menu bar"
+requires-python = ">=3.12"
+license = { text = "AGPL-3.0-only" }
+dependencies = []
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.8"]
+
+[tool.pytest.ini_options]
+testpaths = ["engine/tests"]
+pythonpath = ["engine"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py312"
+extend-exclude = ["engine/vendor"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
