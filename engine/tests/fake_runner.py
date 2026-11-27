@@ -12,7 +12,13 @@ Usage: fake_runner.py MODE
   gen        : ready, puis traite les gen sans les sérialiser (requêtes en parallèle,
                un `overlap` est écrit si un gen arrive pendant un autre). Champs de requête :
                n_tokens (3), delay (0,02 s entre tokens), die_after (sortie après k tokens),
-               fail (erreur au lieu de générer), echo_tool_calls (recopié dans done).
+               fail (erreur au lieu de générer), echo_tool_calls (recopié dans done),
+               token_text (texte de chaque token, défaut "t<i>"), prompt_tokens (7, recopié
+               dans done), echo_request (true : done porte "echo", la commande gen reçue sans
+               la clé cmd). Le done d'une génération terminée porte aussi "ntoks" (tokens émis).
+               Consignes par session_id : si session_id vaut "test:<json>", les champs du JSON
+               sont fusionnés dans la commande gen reçue, avant tout le reste. Permet à un test
+               HTTP de piloter le faux runner sans élargir la requête du serveur.
 """
 
 import json
@@ -51,7 +57,7 @@ def run_job(cmd, flag, jobs, jobs_lock):
         if flag.is_set():
             finish({"event": "done", "id": rid, "finish_reason": "cancelled"})
             return
-        emit({"event": "token", "id": rid, "text": f"t{i}"})
+        emit({"event": "token", "id": rid, "text": cmd.get("token_text", f"t{i}")})
         emitted += 1
         if i < n - 1:
             time.sleep(delay)
@@ -60,10 +66,30 @@ def run_job(cmd, flag, jobs, jobs_lock):
     if flag.is_set():
         finish({"event": "done", "id": rid, "finish_reason": "cancelled"})
         return
-    done = {"event": "done", "id": rid, "finish_reason": "stop", "tps": 12.5}
+    done = {
+        "event": "done",
+        "id": rid,
+        "finish_reason": "stop",
+        "tps": 12.5,
+        "ntoks": emitted,
+        "prompt_tokens": cmd.get("prompt_tokens", 7),
+    }
     if "echo_tool_calls" in cmd:
         done["tool_calls"] = cmd["echo_tool_calls"]
+    if cmd.get("echo_request"):
+        done["echo"] = {k: v for k, v in cmd.items() if k != "cmd"}
     finish(done)
+
+
+def apply_test_directives(cmd):
+    """Fusionne les consignes de test portées par session_id ("test:<json>") dans la commande gen."""
+    sid = cmd.get("session_id")
+    if isinstance(sid, str) and sid.startswith("test:"):
+        try:
+            cmd.update(json.loads(sid[len("test:") :]))
+        except ValueError:
+            pass  # consigne illisible : la commande part telle quelle
+    return cmd
 
 
 def serve_gen():
@@ -85,6 +111,7 @@ def serve_gen():
                 flag.set()
             continue
         if kind == "gen":
+            cmd = apply_test_directives(cmd)
             rid = cmd.get("id")
             flag = threading.Event()
             with jobs_lock:

@@ -7,14 +7,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import time
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import urlsplit
 
-from one import VERSION
+from one import VERSION, chat
 from one.app import Engine
 from one.config import load as load_config
+from one.supervisor import RunnerError
 
 
 def send_json(handler: RequestHandler, status: int, obj: Any) -> None:
@@ -42,10 +44,37 @@ def _admin_state(handler: RequestHandler) -> None:
     send_json(handler, 200, handler.server.engine.state())
 
 
+def _chat_completions(handler: RequestHandler) -> None:
+    engine = handler.server.engine
+    if handler.body is None:
+        send_error_json(handler, 400, "invalid_request_error", "corps JSON requis")
+        return
+    if not engine.loaded():
+        send_error_json(handler, 503, "no_model_loaded", "aucun modele charge")
+        return
+    try:
+        req = chat.build_runner_request(handler.body)
+    except chat.BadRequest as err:
+        send_error_json(handler, 400, "invalid_request_error", str(err))
+        return
+    try:
+        events = engine.runner.generate(req)
+    except RunnerError as err:
+        send_error_json(handler, 503, "no_model_loaded", str(err))
+        return
+    try:
+        payload = chat.build_response(req["id"], engine.model_id, events, int(time.time()))
+    except chat.RunnerFailure as err:
+        send_error_json(handler, 500, "runner_error", str(err))
+        return
+    send_json(handler, 200, payload)
+
+
 ROUTES: dict[tuple[str, str], Callable[[RequestHandler], None]] = {
     ("GET", "/health"): _health,
     ("GET", "/v1/models"): _models,
     ("GET", "/admin/state"): _admin_state,
+    ("POST", "/v1/chat/completions"): _chat_completions,
 }
 
 
