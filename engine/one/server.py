@@ -237,6 +237,10 @@ def _admin_download_cancel(handler: RequestHandler) -> None:
     send_json(handler, 200, {"cancelled": handler.server.engine.downloads.cancel(model_id)})
 
 
+def _admin_peers(handler: RequestHandler) -> None:
+    send_json(handler, 200, {"peers": handler.server.engine.peers()})
+
+
 def _admin_activity(handler: RequestHandler) -> None:
     try:
         since = int(handler.query.get("since", "0"))
@@ -375,6 +379,7 @@ ROUTES: dict[tuple[str, str], Callable[[RequestHandler], None]] = {
     ("GET", "/v1/models"): _models,
     ("GET", "/admin/state"): _admin_state,
     ("GET", "/admin/activity"): _admin_activity,
+    ("GET", "/admin/peers"): _admin_peers,
     ("GET", "/admin/models/local"): _admin_models_local,
     ("GET", "/admin/config"): _admin_config_get,
     ("POST", "/admin/config"): _admin_config_set,
@@ -488,6 +493,8 @@ def main(argv: list[str] | None = None) -> int:
     engine = Engine(cfg, config_path=default_path(), cache_dir=default_home() / "cache")
     engine.startup()
     server = make_server(engine, args.host, args.port)
+    # Apres `make_server` : le port d'ecoute est connu. Sans effet hors mode `replica`.
+    engine.start_discovery()
     try:
         server.serve_forever()
     except KeyboardInterrupt:

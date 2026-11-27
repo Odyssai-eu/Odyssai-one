@@ -13,7 +13,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from one import VERSION, models
+from one import VERSION, discovery, models
 from one.activity import Activity
 from one.catalog import Catalog
 from one.config import Config
@@ -106,6 +106,8 @@ class Engine:
         config_path: Path | None = None,
         model_path: str | None = None,
         cache_dir: Path | None = None,
+        dns_sd: str | None = None,
+        node_name: str | None = None,
     ):
         self.config = config
         # Fichier ou la configuration est ecrite. None : rien n'est ecrit sur disque.
@@ -134,6 +136,12 @@ class Engine:
         self._thread: threading.Thread | None = None
         # Registre de confiance : {chemin resolu: empreinte approuvee}. Lu du disque au demarrage.
         self._trusted: dict[str, str] = self._read_trusted()
+        # Decouverte Bonjour (mode replica seulement) : chemin de `dns-sd`, nom annonce, et les deux
+        # processus une fois lances. None tant que la decouverte ne tourne pas.
+        self._dns_sd = dns_sd or discovery.DNS_SD
+        self._node_name = node_name or socket.gethostname().removesuffix(".local")
+        self.advertiser: discovery.Advertiser | None = None
+        self.browser: discovery.Browser | None = None
 
     @property
     def loading(self) -> bool:
@@ -180,6 +188,54 @@ class Engine:
         if is_loopback(self.listen_host):
             return f"http://{LOCAL_HOST}:{self.listen_port}/v1"
         return f"http://{local_ip()}:{self.listen_port}/v1"
+
+    # --- decouverte Bonjour (mode replica) ----------------------------------------------------
+
+    def _advertised_txt(self) -> dict:
+        """TXT annonce : le modele charge (vide sinon), le role, la version et l'empreinte de grappe."""
+        with self._lock:
+            model = self.model_id if self.loaded() else None
+        return {
+            "role": self.config.role,
+            "version": VERSION,
+            "model": model or "",
+            "cluster": discovery.cluster_tag(self.config.cluster_secret),
+        }
+
+    def start_discovery(self) -> None:
+        """Annonce ce Mac et cherche les pairs. Ne fait rien hors mode `replica` ou sans serveur ecoutant."""
+        if self.config.mode != "replica" or self.listen_port is None:
+            return
+        with self._lock:
+            if self.advertiser is not None:
+                return
+            port = self.listen_port
+            advertiser = discovery.Advertiser(self._node_name, port, self._advertised_txt(), self._dns_sd)
+            self.advertiser = advertiser
+            self.browser = discovery.Browser(own_name=self._node_name, dns_sd=self._dns_sd)
+            browser = self.browser
+        advertiser.start()
+        browser.start()
+
+    def _stop_discovery(self) -> None:
+        with self._lock:
+            advertiser, browser = self.advertiser, self.browser
+            self.advertiser, self.browser = None, None
+        if advertiser is not None:
+            advertiser.stop()
+        if browser is not None:
+            browser.stop()
+
+    def _refresh_advertisement(self) -> None:
+        """Republie le TXT si l'annonce tourne : il suit le modele charge."""
+        advertiser = self.advertiser
+        if advertiser is not None:
+            advertiser.update(self._advertised_txt())
+
+    def peers(self) -> list[dict]:
+        """Pairs resolus du reseau local. Vide si la decouverte ne tourne pas."""
+        browser = self.browser
+        return browser.peers() if browser is not None else []
 
     # --- cycle de vie du modele -------------------------------------------------------------
 
@@ -421,6 +477,7 @@ class Engine:
         finally:
             with self._lock:
                 self._loading = False
+            self._refresh_advertisement()
 
     def wait_loaded(self, timeout: float) -> bool:
         """Attend la fin du chargement en cours, au plus `timeout` s. Vrai si plus rien ne charge."""
@@ -443,6 +500,7 @@ class Engine:
             self.config.model = None
             self._save_config()
             self.activity.add("unload", {"model": model_id})
+        self._refresh_advertisement()
 
     def cancel(self, request_id: str | None = None) -> None:
         with self._lock:
@@ -473,6 +531,7 @@ class Engine:
 
         Appele a l'arret du serveur, avant d'arreter le runner.
         """
+        self._stop_discovery()
         self.downloads.shutdown(5)
         self.wait_loaded(5)
         with self._lock:
