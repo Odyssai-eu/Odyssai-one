@@ -13,12 +13,17 @@ from typing import Any
 
 from one import VERSION, models
 from one.activity import Activity
+from one.catalog import Catalog
 from one.config import Config
 from one.config import save as write_config
 from one.supervisor import Runner, RunnerError, runner_command
 
 # Cles de la configuration jamais exposees par `public_config`.
 SECRET_KEYS = ("api_key", "cluster_secret")
+
+# Fichier du cache du catalogue, dans le dossier `cache_dir` de l'Engine.
+CATALOG_CACHE_NAME = "catalog.json"
+GIB = 1024**3
 
 LOADED_STATES = ("ready", "busy")
 
@@ -84,10 +89,14 @@ class Engine:
         ram_bytes: Callable[[], int] | None = None,
         config_path: Path | None = None,
         model_path: str | None = None,
+        cache_dir: Path | None = None,
     ):
         self.config = config
         # Fichier ou la configuration est ecrite. None : rien n'est ecrit sur disque.
         self.config_path = config_path
+        # Catalogue des modeles. `cache_dir` None : aucun cache disque.
+        cache_file = cache_dir / CATALOG_CACHE_NAME if cache_dir is not None else None
+        self.catalog = Catalog(config.catalog_url, cache_file)
         # Adresse reelle du serveur, posee par `make_server`. None tant qu'aucun serveur n'existe.
         self.listen_host: str | None = None
         self.listen_port: int | None = None
@@ -159,6 +168,28 @@ class Engine:
     def local_models(self) -> list[dict]:
         return models.scan(self.config.models_dir)
 
+    def catalog_view(self) -> dict:
+        """Catalogue pour l'app : chaque modele dit s'il est installe et s'il tient dans la RAM entiere."""
+        snap = self.catalog.snapshot()
+        installed = {item["id"] for item in self.local_models()}
+        ram = self.ram_bytes()
+        views = []
+        for entry in snap["models"]:
+            min_ram = entry["min_ram_gb"]
+            views.append(
+                {
+                    **entry,
+                    "installed": entry["id"] in installed,
+                    "fits": min_ram is None or min_ram * GIB <= ram,
+                }
+            )
+        return {
+            "models": views,
+            "fetched_at": snap["fetched_at"],
+            "stale": snap["stale"],
+            "error": snap["error"],
+        }
+
     # --- configuration persistee --------------------------------------------------------------
 
     def _save_config(self) -> None:
@@ -217,7 +248,10 @@ class Engine:
         """Recharge le modele de la configuration si l'autoload est actif. Ne leve jamais.
 
         Modele disparu ou trop gros : l'erreur est gardee dans `self.error`, `config.model` est conserve.
+        Le catalogue charge son cache d'abord, puis se rafraichit en arriere-plan, sans attendre le reseau.
         """
+        self.catalog.load_cache()
+        threading.Thread(target=self.catalog.refresh, name="catalog-refresh", daemon=True).start()
         if not self.config.autoload or self.config.model is None:
             return
         try:

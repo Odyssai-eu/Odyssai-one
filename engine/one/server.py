@@ -18,7 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from one import VERSION, anthropic, chat, reasoning
 from one.app import Busy, Engine, Stopped, TooLarge, is_loopback
-from one.config import default_path
+from one.config import default_home, default_path
 from one.config import load as load_config
 from one.supervisor import RunnerError
 
@@ -88,6 +88,16 @@ def _admin_models_local(handler: RequestHandler) -> None:
 
 def _admin_config_get(handler: RequestHandler) -> None:
     send_json(handler, 200, handler.server.engine.public_config())
+
+
+def _admin_catalog(handler: RequestHandler) -> None:
+    send_json(handler, 200, handler.server.engine.catalog_view())
+
+
+def _admin_catalog_refresh(handler: RequestHandler) -> None:
+    engine = handler.server.engine
+    engine.catalog.refresh()
+    send_json(handler, 200, engine.catalog_view())
 
 
 # Seuls reglages modifiables par POST /admin/config.
@@ -310,6 +320,8 @@ ROUTES: dict[tuple[str, str], Callable[[RequestHandler], None]] = {
     ("GET", "/admin/models/local"): _admin_models_local,
     ("GET", "/admin/config"): _admin_config_get,
     ("POST", "/admin/config"): _admin_config_set,
+    ("GET", "/admin/catalog"): _admin_catalog,
+    ("POST", "/admin/catalog/refresh"): _admin_catalog_refresh,
     ("POST", "/admin/load"): _admin_load,
     ("POST", "/admin/unload"): _admin_unload,
     ("POST", "/admin/cancel"): _admin_cancel,
@@ -412,7 +424,7 @@ def main(argv: list[str] | None = None) -> int:
             "définir api_key dans la configuration, ou écouter sur 127.0.0.1\n"
         )
         return 2
-    engine = Engine(cfg, config_path=default_path())
+    engine = Engine(cfg, config_path=default_path(), cache_dir=default_home() / "cache")
     engine.startup()
     server = make_server(engine, args.host, args.port)
     try:

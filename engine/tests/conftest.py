@@ -2,8 +2,11 @@
 
 import sys
 import threading
+import urllib.request
 from pathlib import Path
+from urllib.parse import urlsplit
 
+import one.catalog
 import pytest
 from one.app import Engine
 from one.config import Config
@@ -48,3 +51,41 @@ def serve():
 def base(runner, serve):
     """URL d'un serveur dont le modele charge est le faux runner."""
     return serve(Engine(Config(), runner=runner, model_id=MODEL_ID))
+
+
+@pytest.fixture
+def catalog_net():
+    """Marque un test qui exerce le catalogue pour de vrai (test_catalog). Ailleurs, refresh est coupe."""
+    return True
+
+
+@pytest.fixture(autouse=True)
+def no_catalog_network(request, monkeypatch):
+    """Aucune requete reseau pendant les tests.
+
+    `Engine.startup` lance un refresh vers `catalog_url` (GitHub par defaut). Hors `catalog_net`, ce refresh
+    est neutralise : il rend False sans toucher au reseau. Toute requete `urlopen` vers une adresse hors
+    boucle locale est refusee et notee ; le test echoue a la fin. Le proxy HTTPS pointe sur un port ferme,
+    pour les sous-processus (ils heritent de l'environnement) : aucune connexion externe possible.
+    """
+    attempts: list[str] = []
+    if "catalog_net" not in request.fixturenames:
+
+        def refresh_off(self) -> bool:
+            return False
+
+        monkeypatch.setattr(one.catalog.Catalog, "refresh", refresh_off)
+    real_urlopen = urllib.request.urlopen
+
+    def guarded(req, *args, **kwargs):
+        url = req.full_url if isinstance(req, urllib.request.Request) else str(req)
+        if urlsplit(url).hostname in ("127.0.0.1", "localhost"):
+            return real_urlopen(req, *args, **kwargs)
+        attempts.append(url)
+        raise OSError("requete reseau interdite pendant les tests")
+
+    monkeypatch.setattr(urllib.request, "urlopen", guarded)
+    monkeypatch.setenv("https_proxy", "http://127.0.0.1:9")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
+    yield attempts
+    assert not attempts, f"requete reseau non attendue : {attempts}"

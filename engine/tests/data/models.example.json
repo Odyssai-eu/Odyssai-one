@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "models": [
+    {
+      "id": "mlx-community/Qwen3-4B-4bit",
+      "name": "Qwen3 4B",
+      "family": "qwen3",
+      "size_bytes": 2400000000,
+      "min_ram_gb": 8,
+      "modes": ["normal", "replica"],
+      "source": {"type": "hf", "repo": "mlx-community/Qwen3-4B-4bit", "revision": "main"},
+      "files": [
+        {"path": "config.json", "size": 1200, "sha256": "5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8"},
+        {"path": "model.safetensors", "size": 2399998800, "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"}
+      ],
+      "notes": "exemple"
+    },
+    {
+      "id": "acme/local-7b",
+      "name": "Local 7B",
+      "family": "llama",
+      "size_bytes": 4000000000,
+      "min_ram_gb": 16,
+      "modes": ["decision"],
+      "source": {"type": "url", "base_url": "https://models.example.org/acme/local-7b/"},
+      "files": [
+        {"path": "config.json", "size": 900, "sha256": "5e884898da28047151d0e56f8dc6292773603d0d6aabbdd62a11ef721d1542d8"}
+      ],
+      "notes": ""
+    }
+  ]
+}
