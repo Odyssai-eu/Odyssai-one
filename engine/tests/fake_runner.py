@@ -9,15 +9,91 @@ Usage: fake_runner.py MODE
   ignore     : ready, puis ignore stop et continue de dormir
   slowbye    : ready, puis sur stop repond bye et met 0,5 s a sortir (destructeurs)
   lateready  : annonce ready apres 0,3 s
+  gen        : ready, puis traite les gen sans les sérialiser (requêtes en parallèle,
+               un `overlap` est écrit si un gen arrive pendant un autre). Champs de requête :
+               n_tokens (3), delay (0,02 s entre tokens), die_after (sortie après k tokens),
+               fail (erreur au lieu de générer), echo_tool_calls (recopié dans done).
 """
 
 import json
+import os
 import sys
+import threading
 import time
+
+_out_lock = threading.Lock()
 
 
 def emit(obj):
-    print(json.dumps(obj), flush=True)
+    with _out_lock:
+        print(json.dumps(obj), flush=True)
+
+
+def run_job(cmd, flag, jobs, jobs_lock):
+    rid = cmd.get("id")
+
+    def finish(event):
+        # Retire le job AVANT d'annoncer le terminal : le gen suivant ne doit pas voir un faux overlap.
+        with jobs_lock:
+            jobs.pop(rid, None)
+        emit(event)
+
+    if cmd.get("fail"):
+        finish({"event": "error", "id": rid, "error": "boom"})
+        return
+    n = cmd.get("n_tokens", 3)
+    delay = cmd.get("delay", 0.02)
+    die_after = cmd.get("die_after")
+    emitted = 0
+    for i in range(n):
+        if die_after is not None and emitted >= die_after:
+            os._exit(1)
+        if flag.is_set():
+            finish({"event": "done", "id": rid, "finish_reason": "cancelled"})
+            return
+        emit({"event": "token", "id": rid, "text": f"t{i}"})
+        emitted += 1
+        if i < n - 1:
+            time.sleep(delay)
+    if die_after is not None and emitted >= die_after:
+        os._exit(1)
+    if flag.is_set():
+        finish({"event": "done", "id": rid, "finish_reason": "cancelled"})
+        return
+    done = {"event": "done", "id": rid, "finish_reason": "stop", "tps": 12.5}
+    if "echo_tool_calls" in cmd:
+        done["tool_calls"] = cmd["echo_tool_calls"]
+    finish(done)
+
+
+def serve_gen():
+    jobs = {}  # id -> threading.Event d'annulation, pour les requetes en cours
+    jobs_lock = threading.Lock()
+    for line in sys.stdin:
+        try:
+            cmd = json.loads(line)
+        except Exception:
+            continue
+        kind = cmd.get("cmd")
+        if kind == "stop":
+            emit({"event": "bye"})
+            return
+        if kind == "cancel":
+            with jobs_lock:
+                flag = jobs.get(cmd.get("id"))
+            if flag is not None:
+                flag.set()
+            continue
+        if kind == "gen":
+            rid = cmd.get("id")
+            flag = threading.Event()
+            with jobs_lock:
+                overlap = bool(jobs)
+                jobs[rid] = flag
+            emit({"event": "got", "cmd": "gen", "id": rid})
+            if overlap:
+                emit({"event": "overlap", "id": rid})
+            threading.Thread(target=run_job, args=(cmd, flag, jobs, jobs_lock), daemon=True).start()
 
 
 def main():
@@ -34,6 +110,9 @@ def main():
     if mode == "lateready":
         time.sleep(0.3)
     emit({"event": "ready", "pid": 1234})
+    if mode == "gen":
+        serve_gen()
+        return
     if mode == "ignore":
         # Ignore stop : reste vivant jusqu'à ce que le superviseur tue le processus
         while True:

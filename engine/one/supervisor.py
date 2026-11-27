@@ -1,16 +1,21 @@
-"""Superviseur du runner : lancement, attente de `ready`, arret."""
+"""Superviseur du runner : lancement, attente de `ready`, file de generation, arret."""
 
 from __future__ import annotations
 
+import collections
 import json
 import os
+import queue
 import subprocess
 import threading
 import time
+import uuid
+from collections.abc import Iterator
 from pathlib import Path
 
 DEFAULT_RUNNER = Path(__file__).resolve().parents[1] / "vendor" / "runner.py"
 STDERR_TAIL = 20
+TERMINAL_EVENTS = ("done", "error")
 
 
 class RunnerError(Exception):
@@ -31,19 +36,34 @@ def runner_command(python: str, model_path: str | Path) -> tuple[list[str], dict
     return [str(python), str(DEFAULT_RUNNER)], env
 
 
+def _iter_queue(q: queue.Queue[dict]) -> Iterator[dict]:
+    """Rend les evenements d'une requete jusqu'a son terminal, terminal inclus."""
+    while True:
+        event = q.get()
+        yield event
+        if event.get("event") in TERMINAL_EVENTS:
+            return
+
+
 class Runner:
-    """Un processus runner. Etats : absent, loading, ready, stopping, error."""
+    """Un processus runner. Etats : absent, loading, ready, busy, stopping, error."""
 
     def __init__(self, command: list[str], env: dict[str, str]):
         self.command = command
         self.env = dict(env)
         self.state = "absent"
         self._proc: subprocess.Popen[str] | None = None
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self._events: list[dict] = []
         self._stderr: list[str] = []
         self._ready = threading.Event()
         self._threads: list[threading.Thread] = []
+        # File de generation, protegee par `_lock`. `_queues` contient toute requete non terminee,
+        # active ou en attente ; chacune a sa propre queue d'evenements.
+        self._active: str | None = None
+        self._waiting: collections.deque[dict] = collections.deque()
+        self._queues: dict[str, queue.Queue[dict]] = {}
+        self._last_tps: float | None = None
 
     @property
     def alive(self) -> bool:
@@ -58,6 +78,17 @@ class Runner:
         with self._lock:
             return list(self._events)
 
+    @property
+    def queue_depth(self) -> int:
+        """Nombre de requetes en attente, sans la requete active."""
+        with self._lock:
+            return len(self._waiting)
+
+    @property
+    def last_tps(self) -> float | None:
+        with self._lock:
+            return self._last_tps
+
     def _read_stdout(self, proc: subprocess.Popen[str]) -> None:
         assert proc.stdout is not None
         for line in proc.stdout:
@@ -68,9 +99,16 @@ class Runner:
             if not isinstance(event, dict):
                 continue
             with self._lock:
+                if proc is not self._proc:
+                    return  # ancien processus : il ne touche plus au runner courant
                 self._events.append(event)
-            if event.get("event") == "ready":
-                self._ready.set()
+                if event.get("event") == "ready":
+                    self._ready.set()
+                self._dispatch(event)
+        with self._lock:
+            if proc is self._proc and self.state not in ("stopping", "absent"):
+                self.state = "error"
+                self._fail_all("runner died")
 
     def _read_stderr(self, proc: subprocess.Popen[str]) -> None:
         assert proc.stderr is not None
@@ -92,6 +130,10 @@ class Runner:
         self._ready.clear()
         with self._lock:
             self._events, self._stderr = [], []
+            self._active = None
+            self._waiting.clear()
+            self._queues.clear()
+            self._last_tps = None
         proc = subprocess.Popen(
             self.command,
             stdin=subprocess.PIPE,
@@ -139,12 +181,16 @@ class Runner:
 
         Le runner ecrit `bye` puis libere Metal et detruit ses objets : on attend la fin du
         processus, pas `bye`. Passe le delai, `terminate` puis `kill`.
+        Les requetes actives ou en file recoivent une erreur `runner stopped`.
         """
         proc = self._proc
-        if proc is None or proc.poll() is not None:
-            self.state = "absent"
-            return
-        self.state = "stopping"
+        with self._lock:
+            if proc is None or proc.poll() is not None:
+                self.state = "absent"
+                self._fail_all("runner stopped")
+                return
+            self.state = "stopping"
+            self._fail_all("runner stopped")
         try:
             assert proc.stdin is not None
             proc.stdin.write(json.dumps({"cmd": "stop"}) + "\n")
@@ -156,3 +202,108 @@ class Runner:
         except subprocess.TimeoutExpired:
             self._kill(proc)
         self.state = "absent"
+
+    def generate(self, request: dict) -> Iterator[dict]:
+        """Met la requete en file et rend ses evenements, du premier jusqu'au terminal inclus.
+
+        Une seule commande `gen` est envoyee au runner a la fois. Si le runner est mort, l'iterateur
+        rend une seule erreur `runner died` ; si le runner est absent ou en arret, lève RunnerError.
+        """
+        req = dict(request)
+        if not req.get("id"):
+            req["id"] = uuid.uuid4().hex
+        rid = req["id"]
+        if not isinstance(rid, str):
+            raise TypeError("id de requete : une chaine attendue")
+        json.dumps(req)  # un champ non serialisable echoue ici, avant toute entree en file
+        with self._lock:
+            if self.state in ("absent", "stopping", "loading"):
+                raise RunnerError(f"runner indisponible (etat {self.state})")
+            if self.state in ("ready", "busy") and not self.alive:
+                self.state = "error"
+                self._fail_all("runner died")
+            if self.state == "error":
+                dead: queue.Queue[dict] = queue.Queue()
+                dead.put({"event": "error", "id": rid, "error": "runner died"})
+                return _iter_queue(dead)
+            if rid in self._queues:
+                raise RunnerError(f"requete {rid!r} deja en cours")
+            q: queue.Queue[dict] = queue.Queue()
+            self._queues[rid] = q
+            self._waiting.append(req)
+            self._advance()
+        return _iter_queue(q)
+
+    def cancel(self, request_id: str | None = None) -> None:
+        """Annule la requete active (defaut) ou une requete en file.
+
+        Active : `cancel` part au runner, qui rend le `done`. En file : elle sort de la file sans
+        rien envoyer, et son iterateur rend un seul `done` `cancelled`. Id inconnu : rien.
+        """
+        with self._lock:
+            target = self._active if request_id is None else request_id
+            if target is None:
+                return
+            if target == self._active:
+                if not self._send({"cmd": "cancel", "id": target}):
+                    self.state = "error"
+                    self._fail_all("runner died")
+                return
+            for req in self._waiting:
+                if req["id"] == target:
+                    self._waiting.remove(req)
+                    q = self._queues.pop(target)
+                    q.put({"event": "done", "id": target, "finish_reason": "cancelled"})
+                    return
+
+    def _advance(self) -> None:
+        """Lance la requete suivante si rien n'est actif. Appele sous `_lock`."""
+        if self._active is None and self._waiting:
+            req = self._waiting.popleft()
+            self._active = req["id"]
+            self.state = "busy"
+            if not self._send({"cmd": "gen", **req}):
+                self.state = "error"
+                self._fail_all("runner died")
+        elif self._active is None and self.state == "busy":
+            self.state = "ready"
+
+    def _dispatch(self, event: dict) -> None:
+        """Route un evenement du runner vers la queue de sa requete. Appele sous `_lock`."""
+        if event.get("event") == "done" and event.get("tps") is not None:
+            self._last_tps = event["tps"]
+        rid = event.get("id")
+        q = self._queues.get(rid) if isinstance(rid, str) else None
+        if q is None:
+            return
+        if event.get("event") in TERMINAL_EVENTS:
+            # Etat mis a jour avant le terminal : le consommateur ne voit jamais un `ready` en retard.
+            del self._queues[rid]
+            if rid == self._active:
+                self._active = None
+                self._advance()
+        q.put(event)
+
+    def _fail_all(self, message: str) -> None:
+        """Termine la requete active et toutes celles en file par une erreur. Appele sous `_lock`.
+
+        L'appelant fixe `state` avant d'appeler : le consommateur qui voit l'erreur voit aussi l'etat.
+        """
+        pending = list(self._queues.items())
+        self._queues.clear()
+        self._active = None
+        self._waiting.clear()
+        for rid, q in pending:
+            q.put({"event": "error", "id": rid, "error": message})
+
+    def _send(self, obj: dict) -> bool:
+        """Ecrit une ligne JSON sur stdin du runner. Faux si le tube est casse."""
+        proc = self._proc
+        if proc is None or proc.stdin is None:
+            return False
+        try:
+            proc.stdin.write(json.dumps(obj) + "\n")
+            proc.stdin.flush()
+        except (BrokenPipeError, OSError, ValueError):
+            return False
+        return True
