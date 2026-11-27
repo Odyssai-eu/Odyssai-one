@@ -243,7 +243,7 @@ def _completion(
     if tool_calls:
         message["tool_calls"] = tool_calls
         finish_reason = "tool_calls"
-        if not content:
+        if not content.strip():  # un contenu fait de blancs avant l'appel d'outil ne compte pas
             message["content"] = None
     out = _envelope(
         "chat.completion",

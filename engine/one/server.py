@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from one import VERSION, chat, reasoning
+from one import VERSION, anthropic, chat, reasoning
 from one.app import Busy, Engine, Stopped, TooLarge
 from one.config import default_path
 from one.config import load as load_config
@@ -153,15 +153,25 @@ def _admin_activity(handler: RequestHandler) -> None:
     send_json(handler, 200, {"events": handler.server.engine.activity.since(since)})
 
 
-def _open_events(handler: RequestHandler, engine: Engine, req: dict) -> Iterator[dict] | None:
-    """Ouvre la generation. Envoie la 503 JSON et rend None si elle ne peut pas demarrer."""
+def _open_events(
+    handler: RequestHandler,
+    engine: Engine,
+    req: dict,
+    fail: Callable[[RequestHandler, int, str, str], None] = send_error_json,
+) -> Iterator[dict] | None:
+    """Ouvre la generation. Envoie la 503 (au format `fail`) et rend None si elle ne peut pas demarrer."""
     try:
         return engine.generate(req)
     except Stopped as err:
-        send_error_json(handler, 503, "server_stopped", str(err))
+        fail(handler, 503, "server_stopped", str(err))
     except RunnerError as err:
-        send_error_json(handler, 503, "no_model_loaded", str(err))
+        fail(handler, 503, "no_model_loaded", str(err))
     return None
+
+
+def _anthropic_unavailable(handler: RequestHandler, status: int, type_: str, message: str) -> None:
+    """503 d'un arret ou d'un manque de modele, au format Anthropic : `overloaded_error` dans les deux cas."""
+    send_json(handler, status, anthropic.error_body("overloaded_error", message))
 
 
 def _chat_completions(handler: RequestHandler) -> None:
@@ -194,33 +204,77 @@ def _chat_completions(handler: RequestHandler) -> None:
 CLIENT_GONE = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
 
 
-def _stream_chat(
-    handler: RequestHandler, engine: Engine, req: dict, body: dict, splitter: reasoning.Splitter
+def _stream_sse(
+    handler: RequestHandler,
+    engine: Engine,
+    req: dict,
+    events: Iterator[dict],
+    chunks: Iterator[Any],
+    encode: Callable[[Any], bytes],
+    end: bytes = b"",
 ) -> None:
-    """Reponse SSE : une trame par fragment, puis [DONE]. Sans Content-Length : fin = fermeture."""
-    events = _open_events(handler, engine, req)
-    if events is None:
-        return
-    chunks = chat.stream_chunks(
-        req["id"], engine.model_id, events, int(time.time()), chat.wants_usage(body), splitter
-    )
+    """Reponse SSE : une trame par element de `chunks` (encode), puis `end`. Fin = fermeture."""
     try:
         handler.send_response(200)
         handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
         handler.send_header("Cache-Control", "no-cache")
         handler.send_header("Connection", "close")
         handler.end_headers()
-        for obj in chunks:
-            handler.wfile.write(chat.sse(obj))
+        for item in chunks:
+            handler.wfile.write(encode(item))
             handler.wfile.flush()
-        handler.wfile.write(chat.SSE_DONE)
-        handler.wfile.flush()
+        if end:
+            handler.wfile.write(end)
+            handler.wfile.flush()
     except CLIENT_GONE:
         # Le client est parti : on annule, puis on vide la file d'evenements sans rien ecrire.
         chunks.close()
         engine.cancel(req["id"])
         for _ in events:
             pass
+
+
+def _stream_chat(
+    handler: RequestHandler, engine: Engine, req: dict, body: dict, splitter: reasoning.Splitter
+) -> None:
+    """Reponse SSE OpenAI : une trame par fragment, puis [DONE]."""
+    events = _open_events(handler, engine, req)
+    if events is None:
+        return
+    chunks = chat.stream_chunks(
+        req["id"], engine.model_id, events, int(time.time()), chat.wants_usage(body), splitter
+    )
+    _stream_sse(handler, engine, req, events, chunks, chat.sse, chat.SSE_DONE)
+
+
+def _messages(handler: RequestHandler) -> None:
+    """POST /v1/messages (Anthropic Messages) : meme chemin que /v1/chat/completions, format Anthropic."""
+    engine = handler.server.engine
+    if handler.body is None:
+        send_json(handler, 400, anthropic.error_body("invalid_request_error", "corps JSON requis"))
+        return
+    model = engine.think_model()
+    try:
+        body = anthropic.to_chat_body(handler.body)
+        req = chat.build_runner_request(body, model)
+    except chat.BadRequest as err:
+        send_json(handler, 400, anthropic.error_body("invalid_request_error", str(err)))
+        return
+    splitter = reasoning.Splitter(model, *chat.thinking_params(body))
+    message_id = anthropic.message_id()
+    events = _open_events(handler, engine, req, _anthropic_unavailable)
+    if events is None:
+        return
+    if chat.wants_stream(body):
+        chunks = anthropic.stream_events(message_id, engine.model_id, events, splitter)
+        _stream_sse(handler, engine, req, events, chunks, lambda pair: anthropic.sse(*pair))
+        return
+    try:
+        payload = anthropic.build_message(message_id, engine.model_id, events, splitter)
+    except chat.RunnerFailure as err:
+        send_json(handler, 500, anthropic.error_body("api_error", str(err)))
+        return
+    send_json(handler, 200, payload)
 
 
 ROUTES: dict[tuple[str, str], Callable[[RequestHandler], None]] = {
@@ -237,6 +291,7 @@ ROUTES: dict[tuple[str, str], Callable[[RequestHandler], None]] = {
     ("POST", "/admin/stop"): _admin_stop,
     ("POST", "/admin/start"): _admin_start,
     ("POST", "/v1/chat/completions"): _chat_completions,
+    ("POST", "/v1/messages"): _messages,
 }
 
 
