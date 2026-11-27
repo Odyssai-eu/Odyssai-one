@@ -10,7 +10,7 @@ struct OdyssaiOneApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            MenuView(engine: appDelegate.engine)
+            MenuContainer(engine: appDelegate.engine)
         } label: {
             MenuBarLabel(engine: appDelegate.engine)
         }
@@ -61,6 +61,8 @@ final class EngineHost {
     private(set) var process: EngineProcess?
     private(set) var launchFailure: String?
     private(set) var dashboardModel: DashboardModel?
+    /// Commandes du menu : existent tant que le tableau de bord existe.
+    private(set) var commands: CommandCenter?
 
     init() {
         observeDashboard()
@@ -108,6 +110,7 @@ final class EngineHost {
     func stopForQuit() {
         dashboardModel?.stop()
         dashboardModel = nil
+        commands = nil
         process?.stopForQuit()
     }
 
@@ -135,6 +138,7 @@ final class EngineHost {
         guard let process, process.state == .running else {
             dashboardModel?.stop()
             dashboardModel = nil
+            commands = nil
             return
         }
         guard dashboardModel == nil else {
@@ -143,5 +147,7 @@ final class EngineHost {
         let model = DashboardModel(client: EngineClient(baseURL: process.baseURL))
         model.start()
         dashboardModel = model
+        // Les commandes ont un délai plus long que les lectures d'état : un arrêt ou un déchargement peut prendre du temps.
+        commands = CommandCenter(client: EngineClient(baseURL: process.baseURL, timeout: 10), dashboard: model)
     }
 }

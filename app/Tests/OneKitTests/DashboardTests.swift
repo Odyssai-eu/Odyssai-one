@@ -87,6 +87,13 @@ struct DashboardHealthTests {
         #expect(Dashboard(state: nil, memory: nil).queueText == "File : —")
     }
 
+    @Test("file : valeur seule, pour la grille libellé-valeur")
+    func queueValue() {
+        #expect(Dashboard(state: state(queue: 0), memory: nil).queueValue == "0")
+        #expect(Dashboard(state: state(queue: 3), memory: nil).queueValue == "3")
+        #expect(Dashboard(state: nil, memory: nil).queueValue == "—")
+    }
+
     @Test("débit : virgule française, tiret si absent")
     func tps() {
         #expect(Dashboard(state: state(tps: 31.5), memory: nil).tpsText == "31,5 tok/s")
@@ -99,6 +106,14 @@ struct DashboardHealthTests {
         let memory = MemoryUsage(usedBytes: usedBytes, totalBytes: 32 * gibibyte)
         #expect(Dashboard(state: nil, memory: memory).memoryText == "RAM 18,2 / 32 Go")
         #expect(Dashboard(state: nil, memory: nil).memoryText == "—")
+    }
+
+    @Test("RAM : valeur seule, pour la grille libellé-valeur")
+    func memoryValue() {
+        let memory = MemoryUsage(usedBytes: UInt64(18.2 * Double(gibibyte)), totalBytes: 32 * gibibyte)
+        #expect(Dashboard(state: nil, memory: memory).memoryValue == "18,2 / 32 Go")
+        #expect(Dashboard(state: nil, memory: nil).memoryValue == "—")
+        #expect(Dashboard(state: nil, memory: MemoryUsage(usedBytes: 0, totalBytes: 0)).memoryValue == "—")
     }
 
     @Test("endpoint présent et absent")

@@ -82,8 +82,13 @@ public struct Dashboard: Sendable, Equatable {
         return model
     }
 
+    /// Nombre de requêtes en file, seul ; « — » si le serveur est injoignable.
+    public var queueValue: String {
+        state.map { String($0.queue) } ?? "—"
+    }
+
     public var queueText: String {
-        "File : \(state.map { String($0.queue) } ?? "—")"
+        "File : \(queueValue)"
     }
 
     public var tpsText: String {
@@ -93,15 +98,27 @@ public struct Dashboard: Sendable, Equatable {
         return "\(FrenchNumber.oneDecimal(tps)) tok/s"
     }
 
-    /// « RAM 18,2 / 32 Go » ; « — » si la mémoire est inconnue. Les gibioctets servent d'unité.
-    public var memoryText: String {
-        guard let memory, memory.totalBytes > 0 else {
+    private var hasMemory: Bool {
+        guard let memory else {
+            return false
+        }
+        return memory.totalBytes > 0
+    }
+
+    /// « 18,2 / 32 Go », seul ; « — » si la mémoire est inconnue. Les gibioctets servent d'unité.
+    public var memoryValue: String {
+        guard let memory, hasMemory else {
             return "—"
         }
         let gibibyte = 1_073_741_824.0
         let used = FrenchNumber.atMostOneDecimal(Double(memory.usedBytes) / gibibyte)
         let total = FrenchNumber.atMostOneDecimal(Double(memory.totalBytes) / gibibyte)
-        return "RAM \(used) / \(total) Go"
+        return "\(used) / \(total) Go"
+    }
+
+    /// « RAM 18,2 / 32 Go » ; « — » si la mémoire est inconnue.
+    public var memoryText: String {
+        hasMemory ? "RAM \(memoryValue)" : "—"
     }
 
     public var endpointText: String {

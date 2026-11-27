@@ -29,6 +29,16 @@ public struct EngineClient: Sendable {
         return try JSONDecoder().decode(ActivityPage.self, from: data).events
     }
 
+    /// Envoie une commande du menu (`POST /admin/start`, `/admin/stop`, `/admin/cancel`, `/admin/unload`).
+    public func run(_ command: Command) async throws {
+        _ = try await post(Commands.path(for: command), body: [:])
+    }
+
+    /// `POST /admin/mode` ; le serveur refuse (409) si un modèle est chargé.
+    public func setMode(_ mode: String) async throws {
+        _ = try await post("/admin/mode", body: ["mode": mode])
+    }
+
     public func get(_ path: String, query: [URLQueryItem] = []) async throws -> Data {
         var request = URLRequest(url: try url(path, query: query))
         request.timeoutInterval = timeout
@@ -58,11 +68,11 @@ public struct EngineClient: Sendable {
         return url
     }
 
-    /// Erreurs de transport relancées telles quelles ; statut autre que 200 -> `EngineClientError.http`.
+    /// Erreurs de transport relancées telles quelles ; statut hors 2xx -> `EngineClientError.http`.
     private func perform(_ request: URLRequest) async throws -> Data {
         let (data, response) = try await session.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
-        guard status == 200 else {
+        guard (200..<300).contains(status) else {
             throw EngineClientError.http(status: status, message: Self.errorMessage(in: data))
         }
         return data
@@ -165,6 +175,11 @@ public final class DashboardModel {
         stateTask = nil
         activityTask?.cancel()
         activityTask = nil
+    }
+
+    /// Relit l'état tout de suite, sans attendre la prochaine tranche (après une commande réussie).
+    public func refreshNow() async {
+        await refreshState()
     }
 
     private func refreshState() async {

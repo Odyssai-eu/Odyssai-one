@@ -1,39 +1,45 @@
 import OneKit
 import SwiftUI
 
-/// Icône de la barre de menus : suit le tableau de bord, et l'alerte quand le processus est en panne.
-struct MenuBarLabel: View {
-    let engine: EngineHost
+/// Icône de la barre de menus, dessinée à partir du nom SF Symbol.
+public struct MenuBarIcon: View {
+    public let symbolName: String
 
-    var body: some View {
-        Image(systemName: symbolName)
-            .accessibilityLabel("Odyssai-one")
+    public init(symbolName: String) {
+        self.symbolName = symbolName
     }
 
-    private var symbolName: String {
-        if case .failed = engine.state {
-            return "exclamationmark.triangle"
-        }
-        return engine.dashboardModel?.dashboard.symbolName ?? "circle.hexagongrid"
+    public var body: some View {
+        Image(systemName: symbolName)
+            .accessibilityLabel("Odyssai-one")
     }
 }
 
 /// Quand le processus ne tourne pas : sa sortie d'erreur et le bouton de relance, s'il est en panne.
-struct EngineStatusView: View {
-    let engine: EngineHost
+public struct EngineStatusView: View {
+    public let state: EngineState
+    public let onRestart: () -> Void
 
-    var body: some View {
-        if case .failed(let stderr) = engine.state {
-            VStack(alignment: .leading, spacing: 6) {
-                ScrollView {
+    public init(state: EngineState, onRestart: @escaping () -> Void) {
+        self.state = state
+        self.onRestart = onRestart
+    }
+
+    public var body: some View {
+        if case .failed(let stderr) = state {
+            VStack(alignment: .leading, spacing: 10) {
+                ScrollView(.vertical) {
                     Text(stderr)
                         .font(.caption2.monospaced())
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .frame(height: 120)
-                Button("Relancer le serveur") {
-                    engine.restart()
+                HStack {
+                    Button("Relancer le serveur", action: onRestart)
+                        .buttonStyle(.bordered)
+                        .controlSize(.regular)
+                    Spacer()
                 }
             }
         }
@@ -63,8 +69,11 @@ struct InfoRow: View {
     }
 }
 
-/// Les événements récents, le plus récent en haut, dans une zone défilante.
+/// Les événements récents, le plus récent en haut, dans une zone défilante de 160 points.
 struct ActivityList: View {
+    static let height: CGFloat = 160
+    static let visibleRows = 20
+
     let events: [ActivityEvent]
 
     var body: some View {
@@ -73,9 +82,9 @@ struct ActivityList: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         } else {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 4) {
-                    ForEach(events) { event in
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(events.prefix(Self.visibleRows)) { event in
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             Text(ActivityFormat.time(event.ts, timeZone: .current))
                                 .font(.caption2.monospaced())
@@ -88,7 +97,7 @@ struct ActivityList: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .frame(height: 160)
+            .frame(height: Self.height)
         }
     }
 }

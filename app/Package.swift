@@ -10,10 +10,20 @@ let package = Package(
             name: "OneKit",
             path: "Sources/OneKit"
         ),
+        .target(
+            name: "OneUI",
+            dependencies: ["OneKit"],
+            path: "Sources/OneUI"
+        ),
         .executableTarget(
             name: "OdyssaiOne",
-            dependencies: ["OneKit"],
+            dependencies: ["OneKit", "OneUI"],
             path: "Sources/OdyssaiOne"
+        ),
+        .executableTarget(
+            name: "OneSnapshot",
+            dependencies: ["OneKit", "OneUI"],
+            path: "Sources/OneSnapshot"
         ),
         .testTarget(
             name: "OneKitTests",
