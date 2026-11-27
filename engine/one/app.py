@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ipaddress
+import json
+import os
 import socket
 import sys
 import threading
@@ -24,6 +26,8 @@ SECRET_KEYS = ("api_key", "cluster_secret")
 
 # Fichier du cache du catalogue, dans le dossier `cache_dir` de l'Engine.
 CATALOG_CACHE_NAME = "catalog.json"
+# Registre du code approuve : {chemin resolu du modele: empreinte du code}, a cote de la configuration.
+TRUSTED_CODE_NAME = "trusted-code.json"
 GIB = 1024**3
 
 LOADED_STATES = ("ready", "busy")
@@ -75,6 +79,17 @@ class Stopped(Exception):
     """Le serveur est arrete (POST /admin/stop) : plus d'inference. Renvoyee en 503."""
 
 
+class UntrustedCode(Exception):
+    """Le modele contient du code Python non approuve. Renvoyee en 428.
+
+    `files` : les `*.py` du modele, ou liste vide si seul un `auto_map` de configuration demande le code.
+    """
+
+    def __init__(self, files: list[str]):
+        super().__init__("code de modèle non approuvé : confirmation requise (allow_code)")
+        self.files = files
+
+
 def _default_runner_factory(path: str) -> Runner:
     return Runner(*runner_command(sys.executable, path))
 
@@ -98,8 +113,9 @@ class Engine:
         # Catalogue des modeles. `cache_dir` None : aucun cache disque.
         cache_file = cache_dir / CATALOG_CACHE_NAME if cache_dir is not None else None
         self.catalog = Catalog(config.catalog_url, cache_file)
-        # Telechargements des modeles du catalogue, dans le dossier des modeles.
-        self.downloads = Downloads(config.models_dir)
+        # Telechargements des modeles du catalogue, dans le dossier des modeles. Un modele installe avec
+        # du code est inscrit au registre de confiance avant que l'installation ne soit `done`.
+        self.downloads = Downloads(config.models_dir, on_installed=self._trust_installed)
         # Adresse reelle du serveur, posee par `make_server`. None tant qu'aucun serveur n'existe.
         self.listen_host: str | None = None
         self.listen_port: int | None = None
@@ -116,6 +132,8 @@ class Engine:
         self._lock = threading.RLock()
         self._loading = False
         self._thread: threading.Thread | None = None
+        # Registre de confiance : {chemin resolu: empreinte approuvee}. Lu du disque au demarrage.
+        self._trusted: dict[str, str] = self._read_trusted()
 
     @property
     def loading(self) -> bool:
@@ -169,7 +187,7 @@ class Engine:
         return self._ram_bytes()
 
     def local_models(self) -> list[dict]:
-        return models.scan(self.config.models_dir)
+        return models.scan(self.config.models_dir, trusted=self.code_trusted)
 
     def catalog_view(self) -> dict:
         """Catalogue pour l'app : chaque modele dit s'il est installe et s'il tient dans la RAM entiere."""
@@ -203,6 +221,70 @@ class Engine:
             write_config(self.config, self.config_path)
         except OSError as err:
             self.activity.add("error", {"message": f"ecriture de la configuration impossible : {err}"})
+
+    # --- registre de confiance du code ------------------------------------------------------------
+
+    def _trusted_path(self) -> Path | None:
+        return self.config_path.parent / TRUSTED_CODE_NAME if self.config_path is not None else None
+
+    def _read_trusted(self) -> dict[str, str]:
+        """Registre du disque. Absent, illisible ou mal forme : registre vide, sans exception."""
+        target = self._trusted_path()
+        if target is None:
+            return {}
+        try:
+            data = json.loads(target.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        if not all(isinstance(key, str) and isinstance(value, str) for key, value in data.items()):
+            return {}
+        return dict(data)
+
+    def _write_trusted(self) -> None:
+        """Ecrit le registre trie, atomiquement, en 0600. Erreur d'ecriture : journal, rien de leve.
+
+        A appeler sous `_lock`.
+        """
+        target = self._trusted_path()
+        if target is None:
+            return
+        tmp = target.with_name(target.name + ".tmp")
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as out:
+                out.write(json.dumps(self._trusted, ensure_ascii=False, indent=2, sort_keys=True))
+            os.chmod(tmp, 0o600)
+            os.replace(tmp, target)
+        except OSError as err:
+            self.activity.add("error", {"message": f"ecriture du registre de confiance impossible : {err}"})
+
+    def code_trusted(self, path: Path) -> bool:
+        """Vrai si le registre porte ce modele avec l'empreinte de son code telle qu'elle est maintenant."""
+        resolved = Path(path).resolve()
+        with self._lock:
+            recorded = self._trusted.get(str(resolved))
+        if recorded is None:
+            return False
+        try:
+            return recorded == models.code_digest(resolved)
+        except OSError:
+            return False
+
+    def trust_code(self, path: Path) -> None:
+        """Inscrit au registre l'empreinte courante du code du modele, et sauve. Leve OSError si illisible."""
+        self._remember_code(Path(path), models.code_digest(Path(path)))
+
+    def _remember_code(self, path: Path, digest: str) -> None:
+        with self._lock:
+            self._trusted[str(path.resolve())] = digest
+            self._write_trusted()
+
+    def _trust_installed(self, path: Path, entry: dict) -> None:
+        """Callback des telechargements : le modele fraichement installe est inscrit au registre."""
+        self.trust_code(path)
 
     def public_config(self) -> dict:
         """La configuration telle qu'exposee en HTTP : sans les secrets."""
@@ -259,16 +341,18 @@ class Engine:
             return
         try:
             self.load(self.config.model)
-        except (ValueError, TooLarge) as err:
+        except (ValueError, TooLarge, UntrustedCode) as err:
             with self._lock:
                 self.error = str(err)
             self.activity.add("error", {"message": str(err)})
 
-    def load(self, ref: str, force: bool = False) -> str:
+    def load(self, ref: str, force: bool = False, allow_code: bool = False) -> str:
         """Lance le chargement en arriere-plan et rend tout de suite l'id du modele.
 
         `ref` : id de la liste locale, ou chemin d'un dossier de modele. Refuse (`TooLarge`) un modele
-        qui ne tient pas dans la RAM, sauf avec `force`. Le controle precede tout changement d'etat.
+        qui ne tient pas dans la RAM, sauf avec `force`. Refuse (`UntrustedCode`) un modele dont le code
+        n'est pas au registre de confiance (empreinte courante), sauf avec `allow_code`. Tous ces controles
+        precedent tout changement d'etat.
         """
         with self._lock:
             if self._loading:
@@ -276,6 +360,8 @@ class Engine:
         path = models.resolve(self.config.models_dir, ref)
         if path is None:
             raise ValueError(f"dossier de modele introuvable : {ref}")
+        if models.has_custom_code(path) and not self.code_trusted(path) and not allow_code:
+            raise UntrustedCode(models.code_files(path))
         local_ids = {item["id"] for item in models.scan(self.config.models_dir)}
         model_id = ref if ref in local_ids else path.name
         if not force:
@@ -288,13 +374,23 @@ class Engine:
             self._loading = True
             self.activity.add("load", {"model": model_id})
             self._thread = threading.Thread(
-                target=self._load_worker, args=(str(path), model_id, ref), daemon=True
+                target=self._load_worker, args=(str(path), model_id, ref, allow_code), daemon=True
             )
             self._thread.start()
         return model_id
 
-    def _load_worker(self, path: str, model_id: str, ref: str) -> None:
+    def _load_worker(self, path: str, model_id: str, ref: str, allow_code: bool) -> None:
         try:
+            # Avec `allow_code`, l'empreinte est prise avant le runner : elle couvre le code approuve.
+            digest: str | None = None
+            if allow_code:
+                try:
+                    digest = models.code_digest(Path(path))
+                except OSError as err:
+                    with self._lock:
+                        self.error = f"empreinte du code impossible : {err}"
+                    self.activity.add("error", {"message": self.error})
+                    return
             with self._lock:
                 old, old_id = self.runner, self.model_id
                 self.runner, self.model_id, self.model_path, self.error = None, None, None, None
@@ -319,6 +415,9 @@ class Engine:
             with self._lock:
                 self.config.model = ref
                 self._save_config()
+                # Chargement reussi avec `allow_code` : le code tel qu'approuve est inscrit au registre.
+                if digest is not None:
+                    self._remember_code(Path(path), digest)
         finally:
             with self._lock:
                 self._loading = False

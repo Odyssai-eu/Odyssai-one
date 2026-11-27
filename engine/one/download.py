@@ -7,7 +7,6 @@ du thread : tout echec finit dans l'etat `error`, et une annulation dans l'etat 
 
 from __future__ import annotations
 
-import hashlib
 import http.client
 import json
 import shutil
@@ -21,10 +20,12 @@ from urllib.parse import quote
 
 from one.catalog import USER_AGENT, allowed_url
 
+# `sha256_file` et `ORIGIN_NAME` vivent dans `models`. L'origine documente le telechargement, sans confiance.
+from one.models import ORIGIN_NAME, sha256_file
+
 # Espace libre garde en plus des octets restants : le disque ne doit jamais tomber a zero.
 MARGIN_BYTES = 2 * 1024**3
 PARTIAL_SUFFIX = ".partial"
-ORIGIN_NAME = ".odyssai-one-origin.json"
 
 
 class NotEnoughDisk(Exception):
@@ -61,14 +62,6 @@ def file_url(entry: dict, path: str) -> str:
     return f"https://huggingface.co/{source['repo']}/resolve/{source['revision']}/{quoted}"
 
 
-def sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def _size_of(path: Path) -> int:
     try:
         return path.stat().st_size if path.is_file() else 0
@@ -97,11 +90,14 @@ class Downloads:
         timeout_s: float = 30,
         free_bytes: Callable[[Path], int] | None = None,
         chunk_size: int = 1 << 20,
+        on_installed: Callable[[Path, dict], None] | None = None,
     ):
         self.models_dir = models_dir
         self.timeout_s = timeout_s
         self.chunk_size = chunk_size
         self._free_bytes = free_bytes or _default_free
+        # Appele avec le dossier installe et l'entree du catalogue, juste avant l'etat `done`.
+        self._on_installed = on_installed
         self._lock = threading.Lock()
         self._states: dict[str, dict] = {}  # ordre = du plus ancien au plus recent
         self._active: str | None = None  # id du telechargement reserve ou en cours
@@ -344,4 +340,9 @@ class Downloads:
             partial.rename(final)
         except OSError as err:
             raise _Halt(f"{entry['id']} : déplacement vers {final} impossible : {err}") from None
+        if self._on_installed is not None:
+            try:
+                self._on_installed(final, entry)
+            except Exception as err:
+                raise _Halt(f"{entry['id']} : enregistrement de la confiance impossible : {err}") from None
         self._update(state, state="done", bytes_done=state["bytes_total"], error=None)

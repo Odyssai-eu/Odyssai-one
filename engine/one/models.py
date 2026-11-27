@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +14,17 @@ RAM_FRACTION = 0.8
 
 # Dossier d'un telechargement en cours ou interrompu (voir download.py) : jamais un modele.
 PARTIAL_SUFFIX = ".partial"
+# Origine ecrite a la fin d'un telechargement du catalogue : empreintes de tous les fichiers du modele.
+# Documentaire seulement : cette origine ne donne aucune confiance au code (voir `code_digest`).
+ORIGIN_NAME = ".odyssai-one-origin.json"
+# Configurations a la racine d'un modele. Un `auto_map` y fait charger du code Python (trust_remote_code),
+# et leur contenu fait partie de l'empreinte du code.
+CODE_CONFIG_FILES = (
+    "config.json",
+    "tokenizer_config.json",
+    "processor_config.json",
+    "preprocessor_config.json",
+)
 
 
 def _visible(name: str) -> bool:
@@ -51,14 +64,92 @@ def _read_config(folder: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
-def _entry(folder: Path, model_id: str) -> dict:
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def code_files(path: Path) -> list[str]:
+    """Chemins relatifs (avec `/`) de tous les `*.py` du dossier, tries.
+
+    Recursif. Dossiers et fichiers caches (nom commencant par `.`) ignores. Un lien vers un dossier est suivi,
+    sauf s'il ramene a un dossier deja present sur le chemin courant : pas de boucle.
+    """
+    root = Path(path)
+    found: list[str] = []
+
+    def walk(folder: str, prefix: str, ancestors: frozenset[str]) -> None:
+        try:
+            with os.scandir(folder) as iterator:
+                entries = sorted(iterator, key=lambda entry: entry.name)
+        except OSError:
+            return
+        for entry in entries:
+            if entry.name.startswith("."):
+                continue
+            try:
+                is_dir, is_file = entry.is_dir(), entry.is_file()
+            except OSError:
+                continue
+            if is_dir:
+                real = os.path.realpath(entry.path)
+                if real not in ancestors:
+                    walk(entry.path, f"{prefix}{entry.name}/", ancestors | {real})
+            elif is_file and entry.name.endswith(".py"):
+                found.append(f"{prefix}{entry.name}")
+
+    walk(str(root), "", frozenset({os.path.realpath(root)}))
+    return sorted(found)
+
+
+def _json_object(path: Path) -> dict | None:
+    """Contenu de `path` si c'est un objet JSON lisible, sinon None."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def has_custom_code(path: Path) -> bool:
+    """Vrai si le modele embarque du code Python : un `*.py`, ou un `auto_map` a la racine d'une config."""
+    root = Path(path)
+    if code_files(root):
+        return True
+    return any(
+        (data := _json_object(root / name)) is not None and "auto_map" in data for name in CODE_CONFIG_FILES
+    )
+
+
+def code_digest(path: Path) -> str:
+    """Empreinte du code d'un modele : sha256 hexadecimal de la liste triee `<chemin>\\t<sha256>` par fichier.
+
+    Fichiers : tous les `*.py` (`code_files`) et les `CODE_CONFIG_FILES` presents a la racine. Changer un
+    de ces fichiers change l'empreinte ; les poids, `mode.txt` et le reste n'y entrent pas.
+    Leve OSError si un fichier listé devient illisible.
+    """
+    root = Path(path)
+    rows = [(rel, sha256_file(root / rel)) for rel in code_files(root)]
+    rows += [(name, sha256_file(root / name)) for name in CODE_CONFIG_FILES if (root / name).is_file()]
+    text = "".join(f"{rel}\t{digest}\n" for rel, digest in sorted(rows))
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _entry(folder: Path, model_id: str, trusted: Callable[[Path], bool] | None) -> dict:
     config = _read_config(folder)
+    custom = has_custom_code(folder)
+    # Sans code, rien a approuver : de confiance. Avec code, seul le callback (le registre) decide.
     return {
         "id": model_id,
         "path": str(folder.resolve()),
         "size_bytes": folder_size(folder),
         "model_type": config.get("model_type"),
         "quantization": config.get("quantization"),
+        "custom_code": custom,
+        "trusted": (not custom) or (trusted is not None and bool(trusted(folder))),
     }
 
 
@@ -69,19 +160,23 @@ def _subdirs(folder: Path) -> list[Path]:
     )
 
 
-def scan(models_dir: Path | str) -> list[dict]:
-    """Liste les modeles de `models_dir`, cherches a deux niveaux : `<dossier>` et `<editeur>/<dossier>`."""
+def scan(models_dir: Path | str, trusted: Callable[[Path], bool] | None = None) -> list[dict]:
+    """Liste les modeles de `models_dir`, cherches a deux niveaux : `<dossier>` et `<editeur>/<dossier>`.
+
+    `trusted(path)` dit si le code d'un modele avec code est approuve. Sans callback, tout modele avec
+    code est non approuve. Un modele sans code est toujours de confiance (rien a approuver).
+    """
     root = Path(models_dir)
     if not root.is_dir():
         return []
     found: list[dict] = []
     for top in _subdirs(root):
         if _is_model_dir(top):
-            found.append(_entry(top, top.name))
+            found.append(_entry(top, top.name, trusted))
             continue
         for inner in _subdirs(top):
             if _is_model_dir(inner):
-                found.append(_entry(inner, f"{top.name}/{inner.name}"))
+                found.append(_entry(inner, f"{top.name}/{inner.name}", trusted))
     return sorted(found, key=lambda item: item["id"])
 
 

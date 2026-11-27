@@ -17,7 +17,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from one import VERSION, anthropic, chat, reasoning
-from one.app import Busy, Engine, Stopped, TooLarge, is_loopback
+from one.app import Busy, Engine, Stopped, TooLarge, UntrustedCode, is_loopback
 from one.config import default_home, default_path
 from one.config import load as load_config
 from one.download import DownloadBusy, NotEnoughDisk, UnknownModel
@@ -131,13 +131,30 @@ def _admin_load(handler: RequestHandler) -> None:
     if not isinstance(force, bool):
         send_error_json(handler, 400, "invalid_request_error", "force : un booleen attendu")
         return
+    allow_code = body.get("allow_code", False)
+    if not isinstance(allow_code, bool):
+        send_error_json(handler, 400, "invalid_request_error", "allow_code : un booleen attendu")
+        return
     try:
-        model_id = handler.server.engine.load(model, force=force)
+        model_id = handler.server.engine.load(model, force=force, allow_code=allow_code)
     except ValueError as err:
         send_error_json(handler, 400, "invalid_request_error", str(err))
         return
     except Busy as err:
         send_error_json(handler, 409, "busy", str(err))
+        return
+    except UntrustedCode as err:
+        send_json(
+            handler,
+            428,
+            {
+                "error": {
+                    "type": "untrusted_model_code",
+                    "message": str(err),
+                    "files": err.files,
+                }
+            },
+        )
         return
     except TooLarge as err:
         send_json(
