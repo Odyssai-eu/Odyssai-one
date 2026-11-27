@@ -9,7 +9,14 @@
     slow  : 503 loading pour toujours ;
     fail  : 503 avec "error": "load failed: boom" apres 0,1 s ;
     die   : une ligne sur stderr, sortie avec le code 1 avant d'ecouter.
-  POST /v1/systemone rend {"echo": <corps recu>, "model": A}.
+  POST /v1/systemone et POST /v1/evaluate rendent {"echo": <corps recu>, "model": A}. Pilotes par le corps
+  JSON recu (champs lus avant l'echo, qui les contient aussi) :
+    "fail": <code>       : repond ce code HTTP avec {"error": "refused by fake"} ;
+    "slow": <secondes>   : attend avant de repondre ;
+    "raw": true          : repond le corps non JSON b"plain text", Content-Type text/plain ;
+    "echo_raw": true     : ajoute "echo_raw": <corps brut recu, en texte> a la reponse d'echo, pour
+                           prouver le relais octet pour octet. Absent sans ce drapeau : la reponse
+                           d'echo reste {"echo", "model"}.
   SIGTERM : sortie propre.
 """
 
@@ -22,6 +29,7 @@ from pathlib import Path
 
 OK_DELAY_S = 0.2
 FAIL_DELAY_S = 0.1
+RAW_REPLY = b"plain text"
 
 
 def probe(folder: str) -> None:
@@ -66,7 +74,23 @@ def make_handler(mode: str, name: str, started: float):
                 echo = json.loads(raw)
             except ValueError:
                 echo = raw.decode("utf-8", "replace")
-            self._send(200, {"echo": echo, "model": name})
+            pilot = echo if isinstance(echo, dict) else {}
+            if "fail" in pilot:
+                self._send(int(pilot["fail"]), {"error": "refused by fake"})
+                return
+            if "slow" in pilot:
+                time.sleep(float(pilot["slow"]))
+            if pilot.get("raw") is True:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/plain")
+                self.send_header("Content-Length", str(len(RAW_REPLY)))
+                self.end_headers()
+                self.wfile.write(RAW_REPLY)
+                return
+            reply = {"echo": echo, "model": name}
+            if pilot.get("echo_raw") is True:
+                reply["echo_raw"] = raw.decode("utf-8", "replace")
+            self._send(200, reply)
 
     return Handler
 

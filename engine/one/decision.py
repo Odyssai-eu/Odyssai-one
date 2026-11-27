@@ -13,11 +13,25 @@ import subprocess
 import threading
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
 DECISION_SERVE = Path(__file__).resolve().parents[1] / "vendor" / "decision" / "decision_serve.py"
 # Lignes de sortie gardees pour le message d'erreur d'un serveur qui meurt ou ne charge pas.
 TAIL_LINES = 20
 POLL_S = 0.2
+# Routes d'inference du serveur de decision, relayees telles quelles par `DecisionServer.forward`.
+FORWARD_PATHS = ("/v1/systemone", "/v1/evaluate")
+FORWARD_TIMEOUT_S = 600
+# Type rendu quand le serveur de decision n'en envoie aucun.
+DEFAULT_CONTENT_TYPE = "application/octet-stream"
+
+
+# Backends dont le chargeur n'execute AUCUN code du dossier du modele : la confirmation de code de
+# `/admin/load` ne s'y applique pas. `d3` : `D3MLX.__init__` n'appelle pas le constructeur amont (qui
+# importe `d3_fast.py` du dossier) et charge le tokenizer sans `trust_remote_code` (verifie dans
+# `engine/vendor/decision/d3/d3_mlx.py`). Les autres backends ne sont pas verifies : ils restent soumis
+# a la confirmation.
+NO_MODEL_CODE_BACKENDS = frozenset({"d3"})
 
 
 class DecisionError(Exception):
@@ -164,6 +178,37 @@ class DecisionServer:
                 self.state = "error"
                 raise DecisionError(f"délai dépassé ({timeout_s} s) avant ready\n{self._tail_text()}")
             time.sleep(POLL_S)
+
+    def forward(
+        self,
+        path: str,
+        raw_body: bytes,
+        content_type: str | None,
+        timeout_s: float = FORWARD_TIMEOUT_S,
+    ) -> tuple[int, str, bytes]:
+        """Relaie `raw_body` tel quel a `POST <base_url><path>`. Rend (statut, Content-Type, corps).
+
+        Un statut d'erreur du serveur de decision est rendu comme il vient, sans exception. Leve
+        `DecisionError` si le serveur est injoignable, ne repond pas dans `timeout_s`, ou repond
+        sans corps lisible. Leve `ValueError` pour une route qui n'est pas une route d'inference.
+        """
+        if path not in FORWARD_PATHS:
+            raise ValueError(f"route de décision inconnue : {path!r}")
+        parts = urlsplit(self.base_url)
+        headers = {"Content-Length": str(len(raw_body))}
+        if content_type:
+            headers["Content-Type"] = content_type
+        conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=timeout_s)
+        try:
+            conn.request("POST", path, body=raw_body, headers=headers)
+            resp = conn.getresponse()
+            body = resp.read()
+            ctype = resp.getheader("Content-Type") or DEFAULT_CONTENT_TYPE
+            return resp.status, ctype, body
+        except (OSError, http.client.HTTPException) as err:
+            raise DecisionError(f"serveur de décision injoignable ou muet : {err}") from err
+        finally:
+            conn.close()
 
     def stop(self, grace_s: float = 10) -> None:
         """Termine le processus : `terminate`, attente `grace_s`, puis `kill`. Sans effet sans processus."""

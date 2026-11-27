@@ -497,3 +497,24 @@ def test_admin_mode_replica_starts_and_leaves_discovery(serve, tmp_path, fake_dn
         wait_until(lambda: alive_pids(state_dir) == [], "plus aucun faux dns-sd")
     finally:
         engine.shutdown()
+
+
+def test_d3_folder_with_python_files_loads_without_code_confirmation(made, tmp_path):
+    """Le chargeur d3 n'execute aucun fichier du dossier du modele : pas de 428 pour ses `.py`."""
+    calls: list = []
+    engine, base = made(tmp_path, calls=calls, pythons={"mlx": sys.executable, "mlxvlm": sys.executable})
+    folder = make_dir(tmp_path, "d3-x", probe=probe_json(install="mlxvlm", backend="d3"))
+    (Path(folder) / "d3_engine.py").write_text("raise SystemExit('jamais importe')\n", encoding="utf-8")
+    status, _ = js(base, "POST", "/admin/load", {"model": folder})
+    assert status == 202
+    assert engine.wait_loaded(5)
+    assert state(base)["runner"] == "ready"
+
+
+def test_other_decision_backends_with_python_files_still_need_confirmation(made, tmp_path):
+    engine, base = made(tmp_path)
+    folder = make_dir(tmp_path, "letter-x", probe=probe_json())
+    (Path(folder) / "custom.py").write_text("x = 1\n", encoding="utf-8")
+    status, body = js(base, "POST", "/admin/load", {"model": folder})
+    assert status == 428
+    assert body["error"]["type"] == "untrusted_model_code"

@@ -26,6 +26,7 @@ from one.app import (
     DecisionModelLoaded,
     Engine,
     LoadRefused,
+    NotInDecisionMode,
     PairingClosed,
     Stopped,
     TooLarge,
@@ -35,6 +36,7 @@ from one.app import (
 from one.cluster_auth import JoinFailed, parse_public, verify
 from one.config import MODES, ROLES, default_home, default_path
 from one.config import load as load_config
+from one.decision import DecisionError
 from one.download import DownloadBusy, NotEnoughDisk, UnknownModel
 from one.supervisor import RunnerError
 
@@ -336,6 +338,38 @@ def _open_events(
     except DecisionModelLoaded as err:
         refuse(handler, str(err))
     return None
+
+
+def _decision_relay(handler: RequestHandler, path: str) -> None:
+    """Relais d'une route de decision : la reponse du serveur de decision, telle quelle, ou une erreur."""
+    engine = handler.server.engine
+    try:
+        status, ctype, body = engine.decide(path, handler.raw_body, handler.headers.get("Content-Type"))
+    except NotInDecisionMode as err:
+        send_error_json(handler, 400, "not_in_decision_mode", str(err))
+        return
+    except Stopped as err:
+        send_error_json(handler, 503, "server_stopped", str(err))
+        return
+    except RunnerError as err:
+        send_error_json(handler, 503, "no_model_loaded", str(err))
+        return
+    except DecisionError as err:
+        send_error_json(handler, 502, "decision_unreachable", str(err))
+        return
+    handler.send_response(status)
+    handler.send_header("Content-Type", ctype)
+    handler.send_header("Content-Length", str(len(body)))
+    handler.end_headers()
+    handler.wfile.write(body)
+
+
+def _systemone(handler: RequestHandler) -> None:
+    _decision_relay(handler, "/v1/systemone")
+
+
+def _evaluate(handler: RequestHandler) -> None:
+    _decision_relay(handler, "/v1/evaluate")
 
 
 def _anthropic_unavailable(handler: RequestHandler, status: int, type_: str, message: str) -> None:
@@ -810,6 +844,11 @@ CLUSTER_BODY_MAX = 1024 * 1024
 CLUSTER_INFER_BODY_MAX = 32 * 1024 * 1024
 # Au-dela du plafond, le corps annonce est vide jusqu'a cette taille avant fermeture.
 DRAIN_MAX = 8 * CLUSTER_BODY_MAX
+# Corps des routes de decision (`/v1/systemone`, `/v1/evaluate`) : relayes octet pour octet, 413 au-dela.
+DECISION_BODY_MAX = 8 * 1024 * 1024
+# Vidange du corps refuse : le double du plafond, pour que le 413 arrive sans fermeture brutale.
+DECISION_DRAIN_MAX = 2 * DECISION_BODY_MAX
+DECISION_PATHS = ("/v1/systemone", "/v1/evaluate")
 
 ROUTES: dict[tuple[str, str], Callable[[RequestHandler], None]] = {
     ("GET", "/health"): _health,
@@ -848,6 +887,8 @@ ROUTES: dict[tuple[str, str], Callable[[RequestHandler], None]] = {
     ("POST", "/cluster/unload"): _cluster_unload,
     ("POST", "/v1/chat/completions"): _chat_completions,
     ("POST", "/v1/messages"): _messages,
+    ("POST", "/v1/systemone"): _systemone,
+    ("POST", "/v1/evaluate"): _evaluate,
     ("POST", "/cluster/v1/chat/completions"): _cluster_chat_completions,
     ("POST", "/cluster/v1/messages"): _cluster_messages,
 }
@@ -905,6 +946,10 @@ class RequestHandler(BaseHTTPRequestHandler):
         if api_key and path.startswith("/v1/") and not _key_matches(self, api_key):
             _send_unauthorized(self, path)
             return
+        # Routes de decision : corps brut plafonne a 8 Mio (413), relaye tel quel par la route.
+        if method == "POST" and path in DECISION_PATHS:
+            if not self._read_raw(DECISION_BODY_MAX, DECISION_DRAIN_MAX):
+                return
         if method == "POST" and not self._read_body():
             return
         self.query = {key: values[0] for key, values in parse_qs(parts.query).items()}
@@ -930,8 +975,11 @@ class RequestHandler(BaseHTTPRequestHandler):
             send_error_json(self, 401, "bad_signature", message)
         return ok
 
-    def _read_raw(self, limit: int | None) -> bool:
-        """Lit le corps brut, une seule fois. Faux si refuse (400 ou 413 deja envoye)."""
+    def _read_raw(self, limit: int | None, drain_max: int = DRAIN_MAX) -> bool:
+        """Lit le corps brut, une seule fois. Faux si refuse (400 ou 413 deja envoye).
+
+        Au-dela de `limit`, le corps annonce est vide jusqu'a `drain_max` octets, puis la connexion ferme.
+        """
         if self._raw_read:
             return True
         try:
@@ -945,7 +993,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             send_error_json(self, 413, "payload_too_large", f"corps limité à {limit} octets")
             # Corps annoncé vidé (borné) avant fermeture : sinon la fermeture réinitialise la connexion.
             self.close_connection = True
-            if length <= DRAIN_MAX:
+            if length <= drain_max:
                 self.rfile.read(length)
             return False
         self.raw_body = self.rfile.read(length) if length else b""

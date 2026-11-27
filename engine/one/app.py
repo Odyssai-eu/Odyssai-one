@@ -15,6 +15,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -37,7 +38,7 @@ from one.cluster_auth import (
 )
 from one.config import MODES, ROLES, Config
 from one.config import save as write_config
-from one.decision import DecisionError, DecisionServer
+from one.decision import NO_MODEL_CODE_BACKENDS, DecisionError, DecisionServer
 from one.dispatch import Dispatcher
 from one.download import Downloads, UnknownModel, _default_free
 from one.replicas import Fleet, Registry
@@ -156,7 +157,11 @@ class DecisionModelNeedsDecisionMode(LoadRefused):
 
 
 class DecisionModelLoaded(Exception):
-    """Inference de generation demandee alors qu'un modele de decision est charge. Renvoyee en 400."""
+    """Inference de generation demandee en mode decision (modele charge ou non). Renvoyee en 400."""
+
+
+class NotInDecisionMode(Exception):
+    """Route de decision demandee hors du mode decision. Renvoyee en 400 `not_in_decision_mode`."""
 
 
 # Port du serveur de decision : celui du serveur Odyssai-one plus cet ecart.
@@ -281,6 +286,8 @@ class Engine:
         self.accepting = True
         self._lock = threading.RLock()
         self._loading = False
+        # Appels de decision relayes en cours : comptes dans `state()["queue"]`.
+        self._decide_pending = 0
         self._thread: threading.Thread | None = None
         # Registre de confiance : {chemin resolu: empreinte approuvee}. Lu du disque au demarrage.
         self._trusted: dict[str, str] = self._read_trusted()
@@ -369,7 +376,7 @@ class Engine:
             "runner": runner.state if runner is not None else "absent",
             "kind": self.kind,
             "model": self.model_id,
-            "queue": runner.queue_depth if runner is not None else 0,
+            "queue": (runner.queue_depth if runner is not None else 0) + self._decide_pending,
             "tps": runner.last_tps if runner is not None else None,
             "error": self.error,
             "restart_required": self.restart_required(),
@@ -782,6 +789,13 @@ class Engine:
             )
         return None
 
+    def _loader_ignores_model_code(self, path: Path, decision_target: tuple[str, int] | None) -> bool:
+        """Vrai si ce chargement ne peut executer aucun fichier du dossier du modele (voir
+        `decision.NO_MODEL_CODE_BACKENDS`) : la confirmation de code n'a alors pas d'objet."""
+        if decision_target is None:
+            return False
+        return self._decision_probe(str(path)).get("backend") in NO_MODEL_CODE_BACKENDS
+
     def load(self, ref: str, force: bool = False, allow_code: bool = False) -> str:
         """Lance le chargement en arriere-plan et rend tout de suite l'id du modele.
 
@@ -798,8 +812,9 @@ class Engine:
         if path is None:
             raise ValueError(f"dossier de modele introuvable : {ref}")
         decision_target = self._decision_target(path)
-        if models.has_custom_code(path) and not self.code_trusted(path) and not allow_code:
-            raise UntrustedCode(models.code_files(path))
+        if not self._loader_ignores_model_code(path, decision_target):
+            if models.has_custom_code(path) and not self.code_trusted(path) and not allow_code:
+                raise UntrustedCode(models.code_files(path))
         local_ids = {item["id"] for item in models.scan(self.config.models_dir)}
         model_id = ref if ref in local_ids else path.name
         if not force:
@@ -973,15 +988,44 @@ class Engine:
         with self._lock:
             if not self.accepting:
                 raise Stopped("serveur arrete")
+            if self.config.mode == "decision":
+                raise DecisionModelLoaded(
+                    "mode decision : le modèle de décision se sert par /v1/systemone ou /v1/evaluate, "
+                    "pas par la génération"
+                )
             if not self.loaded():
                 raise RunnerError("aucun modele charge")
-            if self.kind == "decision":
-                raise DecisionModelLoaded(
-                    "modèle de décision chargé : il se sert par /v1/systemone, pas par la génération"
-                )
             events = self.runner.generate(req)
             self.activity.add("request", {"id": req["id"]})
         return self._relay(events, req["id"])
+
+    def decide(self, path: str, raw_body: bytes, content_type: str | None) -> tuple[int, str, bytes]:
+        """Relaie une requete de decision vers le serveur de decision. Rend (statut, Content-Type, corps).
+
+        Leve `Stopped` (serveur arrete), `NotInDecisionMode`, `RunnerError` (pas de modele de decision
+        pret), ou relance `DecisionError` (serveur injoignable) apres l'avoir journalisee.
+        """
+        with self._lock:
+            if not self.accepting:
+                raise Stopped("serveur arrete")
+            if self.config.mode != "decision":
+                raise NotInDecisionMode("les routes de décision ne servent qu'en mode decision")
+            runner = self.runner
+            if self.kind != "decision" or runner.state != "ready":
+                raise RunnerError("aucun modèle de décision prêt")
+            request_id = "dec-" + uuid.uuid4().hex
+            self._decide_pending += 1
+            self.activity.add("request", {"id": request_id, "path": path})
+        try:
+            status, ctype, body = runner.forward(path, raw_body, content_type)
+        except DecisionError as err:
+            self.activity.add("error", {"id": request_id, "message": str(err)})
+            raise
+        finally:
+            with self._lock:
+                self._decide_pending -= 1
+        self.activity.add("done", {"id": request_id, "path": path, "status": status})
+        return status, ctype, body
 
     def _relay(self, events: Iterator[dict], request_id: str) -> Iterator[dict]:
         for event in events:
