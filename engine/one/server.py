@@ -9,14 +9,16 @@ from __future__ import annotations
 import argparse
 import hmac
 import json
+import os
 import sys
 import time
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from one import VERSION, anthropic, chat, discovery, reasoning
+from one import VERSION, anthropic, chat, discovery, models, reasoning, sync_master
 from one.app import (
     BadCode,
     BadSession,
@@ -467,6 +469,92 @@ def _cluster_state(handler: RequestHandler) -> None:
     send_json(handler, 200, handler.server.engine.cluster_state())
 
 
+# Taille des blocs lus puis envoyes pour un fichier de modele.
+MODEL_BLOCK = 1024 * 1024
+
+
+def _cluster_model_folder(handler: RequestHandler, model_id: str) -> Path | None:
+    """Dossier du modele `model_id`, cherche dans la liste locale. Absent : 404 et None."""
+    for item in models.scan(handler.server.engine.config.models_dir):
+        if item["id"] == model_id:
+            return Path(item["path"])
+    send_error_json(handler, 404, "unknown_model", f"modèle inconnu : {model_id}")
+    return None
+
+
+def _cluster_model_manifest(handler: RequestHandler) -> None:
+    """Manifeste signe d'un modele local : chemins, tailles et sha256 de chaque fichier."""
+    model_id = handler.query.get("id")
+    if not model_id:
+        send_error_json(handler, 400, "invalid_request_error", "id : identifiant du modèle requis")
+        return
+    folder = _cluster_model_folder(handler, model_id)
+    if folder is None:
+        return
+    try:
+        manifest = sync_master.manifest(model_id, folder)
+    except OSError as err:
+        send_error_json(handler, 500, "io_error", str(err))
+        return
+    send_json(handler, 200, manifest)
+
+
+def _cluster_model_file(handler: RequestHandler) -> None:
+    """Un fichier listé dans le manifeste d'un modele local, par blocs, avec plage `bytes=N-`."""
+    model_id = handler.query.get("id")
+    if not model_id:
+        send_error_json(handler, 400, "invalid_request_error", "id : identifiant du modèle requis")
+        return
+    folder = _cluster_model_folder(handler, model_id)
+    if folder is None:
+        return
+    path = sync_master.safe_file(folder, handler.query.get("path") or "")
+    if path is None:
+        send_error_json(handler, 400, "bad_path", "path : fichier du manifeste, relatif au modèle")
+        return
+    try:
+        stream = path.open("rb")
+    except OSError:
+        send_error_json(handler, 404, "not_found", "fichier absent du modèle")
+        return
+    with stream:
+        _send_model_file(handler, stream)
+
+
+def _send_model_file(handler: RequestHandler, stream: Any) -> None:
+    size = os.fstat(stream.fileno()).st_size
+    span = sync_master.parse_range(handler.headers.get("Range"), size)
+    if span == "invalid":
+        body = {"error": {"type": "invalid_range", "message": "Range : bytes=N- attendu, avec N < taille"}}
+        send_json(handler, 416, body, {"Content-Range": f"bytes */{size}"})
+        return
+    if span is None:
+        start, length, status, extra = 0, size, 200, {}
+    else:
+        start, end = span
+        length, status = end - start + 1, 206
+        extra = {"Content-Range": f"bytes {start}-{end}/{size}"}
+    try:
+        handler.send_response(status)
+        handler.send_header("Content-Type", "application/octet-stream")
+        handler.send_header("Content-Length", str(length))
+        handler.send_header("Accept-Ranges", "bytes")
+        for name, value in extra.items():
+            handler.send_header(name, value)
+        handler.end_headers()
+        stream.seek(start)
+        remaining = length
+        while remaining > 0:
+            block = stream.read(min(MODEL_BLOCK, remaining))
+            if not block:
+                break
+            handler.wfile.write(block)
+            remaining -= len(block)
+    except CLIENT_GONE:
+        # Le client est parti en cours d'envoi : arret silencieux.
+        return
+
+
 def _admin_replicas(handler: RequestHandler) -> None:
     """Replicas de la grappe vus par ce Mac. Liste vide si ce Mac n'est pas master."""
     engine = handler.server.engine
@@ -522,6 +610,8 @@ ROUTES: dict[tuple[str, str], Callable[[RequestHandler], None]] = {
     ("POST", "/cluster/join/finish"): _cluster_join_finish,
     ("GET", "/cluster/ping"): _cluster_ping,
     ("GET", "/cluster/state"): _cluster_state,
+    ("GET", "/cluster/model/manifest"): _cluster_model_manifest,
+    ("GET", "/cluster/model/file"): _cluster_model_file,
     ("POST", "/v1/chat/completions"): _chat_completions,
     ("POST", "/v1/messages"): _messages,
 }
