@@ -1,0 +1,243 @@
+import Foundation
+
+/// Réponse de `GET /admin/state`. Décodage tolérant : un champ absent prend une valeur par défaut,
+/// un champ inconnu est ignoré. Les valeurs de `mode`, `server` et `runner` restent des chaînes :
+/// une valeur inconnue du serveur ne fait jamais échouer le décodage.
+public struct ServerState: Codable, Sendable, Equatable {
+    /// Un runner ou une cible servie, tel que le serveur le décrit dans `targets`.
+    public struct Target: Codable, Sendable, Equatable {
+        public var name: String
+        public var queue: Int
+        public var served: Bool
+
+        public init(name: String, queue: Int = 0, served: Bool = false) {
+            self.name = name
+            self.queue = queue
+            self.served = served
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case name, queue, served
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
+            queue = try container.decodeIfPresent(Int.self, forKey: .queue) ?? 0
+            served = try container.decodeIfPresent(Bool.self, forKey: .served) ?? false
+        }
+    }
+
+    public var version: String
+    /// `normal`, `replica` ou `decision`.
+    public var mode: String
+    /// `running` ou `stopped`.
+    public var server: String
+    /// `absent`, `loading`, `ready`, `busy`, `stopping` ou `error`.
+    public var runner: String
+    /// `nil`, `"chat"` ou `"decision"`.
+    public var kind: String?
+    public var model: String?
+    public var queue: Int
+    public var tps: Double?
+    public var error: String?
+    public var restartRequired: Bool
+    public var endpoint: String?
+    public var cluster: String
+    public var role: String
+    public var targets: [Target]
+
+    public init(
+        version: String = "",
+        mode: String = "normal",
+        server: String = "running",
+        runner: String = "absent",
+        kind: String? = nil,
+        model: String? = nil,
+        queue: Int = 0,
+        tps: Double? = nil,
+        error: String? = nil,
+        restartRequired: Bool = false,
+        endpoint: String? = nil,
+        cluster: String = "",
+        role: String = "",
+        targets: [Target] = []
+    ) {
+        self.version = version
+        self.mode = mode
+        self.server = server
+        self.runner = runner
+        self.kind = kind
+        self.model = model
+        self.queue = queue
+        self.tps = tps
+        self.error = error
+        self.restartRequired = restartRequired
+        self.endpoint = endpoint
+        self.cluster = cluster
+        self.role = role
+        self.targets = targets
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case version, mode, server, runner, kind, model, queue, tps, error
+        case restartRequired = "restart_required"
+        case endpoint, cluster, role, targets
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        version = try container.decodeIfPresent(String.self, forKey: .version) ?? ""
+        mode = try container.decodeIfPresent(String.self, forKey: .mode) ?? "normal"
+        server = try container.decodeIfPresent(String.self, forKey: .server) ?? "running"
+        runner = try container.decodeIfPresent(String.self, forKey: .runner) ?? "absent"
+        kind = try container.decodeIfPresent(String.self, forKey: .kind)
+        model = try container.decodeIfPresent(String.self, forKey: .model)
+        queue = try container.decodeIfPresent(Int.self, forKey: .queue) ?? 0
+        tps = try container.decodeIfPresent(Double.self, forKey: .tps)
+        error = try container.decodeIfPresent(String.self, forKey: .error)
+        restartRequired = try container.decodeIfPresent(Bool.self, forKey: .restartRequired) ?? false
+        endpoint = try container.decodeIfPresent(String.self, forKey: .endpoint)
+        cluster = try container.decodeIfPresent(String.self, forKey: .cluster) ?? ""
+        role = try container.decodeIfPresent(String.self, forKey: .role) ?? ""
+        targets = try container.decodeIfPresent([Target].self, forKey: .targets) ?? []
+    }
+}
+
+/// Valeur d'un champ `detail` d'un événement. Toute forme JSON autre qu'une chaîne, un nombre
+/// ou un booléen (null, objet, tableau) devient `.null`.
+public enum DetailValue: Codable, Sendable, Equatable {
+    case string(String)
+    case number(Double)
+    case bool(Bool)
+    case null
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if let value = try? container.decode(String.self) {
+            self = .string(value)
+        } else if let value = try? container.decode(Bool.self) {
+            self = .bool(value)
+        } else if let value = try? container.decode(Double.self) {
+            self = .number(value)
+        } else {
+            self = .null
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .string(let value): try container.encode(value)
+        case .number(let value): try container.encode(value)
+        case .bool(let value): try container.encode(value)
+        case .null: try container.encodeNil()
+        }
+    }
+
+    /// Texte d'une valeur pour un libellé ; `nil` pour `.null`.
+    var text: String? {
+        switch self {
+        case .string(let value): value
+        case .number(let value): FrenchNumber.atMostOneDecimal(value)
+        case .bool(let value): value ? "vrai" : "faux"
+        case .null: nil
+        }
+    }
+}
+
+/// Un événement de `GET /admin/activity`. Le serveur peut ajouter des champs : ils sont ignorés.
+public struct ActivityEvent: Codable, Sendable, Equatable, Identifiable {
+    public var seq: Int
+    /// Secondes Unix.
+    public var ts: Double
+    public var kind: String
+    public var detail: [String: DetailValue]
+
+    public var id: Int { seq }
+
+    public init(seq: Int, ts: Double, kind: String, detail: [String: DetailValue] = [:]) {
+        self.seq = seq
+        self.ts = ts
+        self.kind = kind
+        self.detail = detail
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case seq, ts, kind, detail
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        seq = try container.decode(Int.self, forKey: .seq)
+        ts = try container.decode(Double.self, forKey: .ts)
+        kind = try container.decode(String.self, forKey: .kind)
+        detail = (try? container.decode([String: DetailValue].self, forKey: .detail)) ?? [:]
+    }
+}
+
+/// Libellés français des événements d'activité, et formatage de l'heure.
+public enum ActivityFormat {
+    public static func label(for event: ActivityEvent) -> String {
+        let detail = event.detail
+        let model = detail["model"]?.text
+        switch event.kind {
+        case "load":
+            return model.map { "Chargement de \($0)" } ?? "Chargement du modèle"
+        case "loaded":
+            return model.map { "\($0) prêt" } ?? "Modèle prêt"
+        case "unload":
+            return model.map { "Déchargement de \($0)" } ?? "Déchargement"
+        case "request":
+            return "Requête"
+        case "done":
+            if detail["finish_reason"]?.text == "cancelled" {
+                return "Requête annulée"
+            }
+            var parts: [String] = []
+            if let tokens = detail["tokens"]?.text {
+                parts.append("\(tokens) tokens")
+            }
+            if case .number(let tps) = detail["tps"] {
+                parts.append("\(FrenchNumber.oneDecimal(tps)) tok/s")
+            }
+            return parts.isEmpty ? "Réponse" : "Réponse : " + parts.joined(separator: ", ")
+        case "cancel":
+            return "Annulation"
+        case "error":
+            return detail["message"]?.text.map { "Erreur : \($0)" } ?? "Erreur"
+        case "start":
+            return "Service repris"
+        case "stop":
+            return "Service suspendu"
+        default:
+            return event.kind
+        }
+    }
+
+    /// Heure `HH:mm:ss` dans le fuseau donné.
+    public static func time(_ ts: Double, timeZone: TimeZone) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "HH:mm:ss"
+        return formatter.string(from: Date(timeIntervalSince1970: ts))
+    }
+}
+
+/// Nombres à la française : virgule décimale.
+enum FrenchNumber {
+    /// Une décimale, toujours : 31.5 -> "31,5", 31 -> "31,0".
+    static func oneDecimal(_ value: Double) -> String {
+        String(format: "%.1f", value).replacingOccurrences(of: ".", with: ",")
+    }
+
+    /// Une décimale au plus : 18.2 -> "18,2", 32 -> "32".
+    static func atMostOneDecimal(_ value: Double) -> String {
+        let rounded = (value * 10).rounded() / 10
+        if rounded == rounded.rounded() {
+            return String(Int(rounded))
+        }
+        return oneDecimal(rounded)
+    }
+}

@@ -10,10 +10,9 @@ struct OdyssaiOneApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            MenuContentView(engine: appDelegate.engine)
+            MenuView(engine: appDelegate.engine)
         } label: {
-            Image(systemName: "circle.hexagongrid.fill")
-                .accessibilityLabel("Odyssai-one")
+            MenuBarLabel(engine: appDelegate.engine)
         }
         .menuBarExtraStyle(.window)
     }
@@ -55,11 +54,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 /// Propriétaire du processus serveur, observé par le menu. Garde aussi l'échec de résolution du moteur.
+/// Le tableau de bord (`dashboardModel`) n'existe que tant que le processus est `running`.
 @MainActor
 @Observable
 final class EngineHost {
     private(set) var process: EngineProcess?
     private(set) var launchFailure: String?
+    private(set) var dashboardModel: DashboardModel?
+
+    init() {
+        observeDashboard()
+    }
 
     var state: EngineState {
         if let process {
@@ -101,6 +106,8 @@ final class EngineHost {
     }
 
     func stopForQuit() {
+        dashboardModel?.stop()
+        dashboardModel = nil
         process?.stopForQuit()
     }
 
@@ -110,80 +117,31 @@ final class EngineHost {
         }
         return value
     }
-}
 
-private struct MenuContentView: View {
-    let engine: EngineHost
-
-    private var versionText: String {
-        AppVersion.display(info: Bundle.main.infoDictionary)
-    }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Odyssai-one")
-                .font(.headline)
-            Text(versionText)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            EngineStatusView(engine: engine)
-            Divider()
-            Button("Quitter Odyssai-one") {
-                NSApplication.shared.terminate(nil)
-            }
-            .keyboardShortcut("q", modifiers: .command)
-        }
-        .padding(12)
-        .frame(width: 300, alignment: .leading)
-    }
-}
-
-private struct EngineStatusView: View {
-    let engine: EngineHost
-
-    var body: some View {
-        let state = engine.state
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Image(systemName: "circle.fill")
-                    .font(.caption)
-                    .foregroundStyle(state.tint)
-                Text(state.label)
-                    .font(.caption)
-            }
-            if case .failed(let stderr) = state {
-                ScrollView {
-                    Text(stderr)
-                        .font(.caption2.monospaced())
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(height: 120)
-                Button("Relancer le serveur") {
-                    engine.restart()
-                }
+    /// Réagit à chaque changement d'état du processus, puis se réarme.
+    private func observeDashboard() {
+        withObservationTracking {
+            _ = state
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.syncDashboard()
+                self?.observeDashboard()
             }
         }
     }
-}
 
-private extension EngineState {
-    var label: String {
-        switch self {
-        case .stopped: "Arrêté"
-        case .starting: "Démarrage…"
-        case .running: "En service"
-        case .restarting: "Redémarrage…"
-        case .failed: "En panne"
+    /// Tableau de bord actif quand le processus tourne, arrêté dès qu'il ne tourne plus.
+    private func syncDashboard() {
+        guard let process, process.state == .running else {
+            dashboardModel?.stop()
+            dashboardModel = nil
+            return
         }
-    }
-
-    var tint: Color {
-        switch self {
-        case .stopped: .gray
-        case .starting, .restarting: .orange
-        case .running: .green
-        case .failed: .red
+        guard dashboardModel == nil else {
+            return
         }
+        let model = DashboardModel(client: EngineClient(baseURL: process.baseURL))
+        model.start()
+        dashboardModel = model
     }
 }
