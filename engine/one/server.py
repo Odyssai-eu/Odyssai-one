@@ -1,20 +1,22 @@
 """Routage HTTP et serialisation JSON. Aucun etat ici : il vit dans `Engine`.
 
 Ajouter une route = une ligne dans `ROUTES`, plus la fonction qui l'implemente.
+Les routes `/admin/*` ne repondent qu'aux appels de bouclage (voir `_is_loopback`).
 """
 
 from __future__ import annotations
 
 import argparse
+import ipaddress
 import json
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 from one import VERSION, chat
-from one.app import Engine
+from one.app import Busy, Engine, Stopped
 from one.config import load as load_config
 from one.supervisor import RunnerError
 
@@ -32,6 +34,17 @@ def send_error_json(handler: RequestHandler, status: int, type_: str, message: s
     send_json(handler, status, {"error": {"message": message, "type": type_}})
 
 
+def _is_loopback(host: str) -> bool:
+    """Vrai pour une adresse de bouclage IPv4 ou IPv6, y compris ::ffff:127.x.x.x."""
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return addr.is_loopback
+
+
 def _health(handler: RequestHandler) -> None:
     send_json(handler, 200, {"status": "ok", "version": VERSION})
 
@@ -44,13 +57,70 @@ def _admin_state(handler: RequestHandler) -> None:
     send_json(handler, 200, handler.server.engine.state())
 
 
+def _admin_load(handler: RequestHandler) -> None:
+    model = (handler.body or {}).get("model")
+    if not isinstance(model, str):
+        send_error_json(handler, 400, "invalid_request_error", "model : chemin d'un dossier requis")
+        return
+    try:
+        model_id = handler.server.engine.load(model)
+    except ValueError as err:
+        send_error_json(handler, 400, "invalid_request_error", str(err))
+        return
+    except Busy as err:
+        send_error_json(handler, 409, "busy", str(err))
+        return
+    send_json(handler, 202, {"status": "loading", "model": model_id})
+
+
+def _admin_unload(handler: RequestHandler) -> None:
+    try:
+        handler.server.engine.unload()
+    except Busy as err:
+        send_error_json(handler, 409, "busy", str(err))
+        return
+    send_json(handler, 200, {"status": "absent"})
+
+
+def _admin_cancel(handler: RequestHandler) -> None:
+    handler.server.engine.cancel((handler.body or {}).get("id"))
+    send_json(handler, 200, {"status": "ok"})
+
+
+def _admin_stop(handler: RequestHandler) -> None:
+    handler.server.engine.stop()
+    send_json(handler, 200, {"server": "stopped"})
+
+
+def _admin_start(handler: RequestHandler) -> None:
+    handler.server.engine.start()
+    send_json(handler, 200, {"server": "running"})
+
+
+def _admin_activity(handler: RequestHandler) -> None:
+    try:
+        since = int(handler.query.get("since", "0"))
+    except ValueError:
+        send_error_json(handler, 400, "invalid_request_error", "since : un entier attendu")
+        return
+    send_json(handler, 200, {"events": handler.server.engine.activity.since(since)})
+
+
+def _open_events(handler: RequestHandler, engine: Engine, req: dict) -> Iterator[dict] | None:
+    """Ouvre la generation. Envoie la 503 JSON et rend None si elle ne peut pas demarrer."""
+    try:
+        return engine.generate(req)
+    except Stopped as err:
+        send_error_json(handler, 503, "server_stopped", str(err))
+    except RunnerError as err:
+        send_error_json(handler, 503, "no_model_loaded", str(err))
+    return None
+
+
 def _chat_completions(handler: RequestHandler) -> None:
     engine = handler.server.engine
     if handler.body is None:
         send_error_json(handler, 400, "invalid_request_error", "corps JSON requis")
-        return
-    if not engine.loaded():
-        send_error_json(handler, 503, "no_model_loaded", "aucun modele charge")
         return
     try:
         req = chat.build_runner_request(handler.body)
@@ -60,10 +130,8 @@ def _chat_completions(handler: RequestHandler) -> None:
     if chat.wants_stream(handler.body):
         _stream_chat(handler, engine, req, handler.body)
         return
-    try:
-        events = engine.runner.generate(req)
-    except RunnerError as err:
-        send_error_json(handler, 503, "no_model_loaded", str(err))
+    events = _open_events(handler, engine, req)
+    if events is None:
         return
     try:
         payload = chat.build_response(req["id"], engine.model_id, events, int(time.time()))
@@ -79,10 +147,8 @@ CLIENT_GONE = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
 
 def _stream_chat(handler: RequestHandler, engine: Engine, req: dict, body: dict) -> None:
     """Reponse SSE : une trame par fragment, puis [DONE]. Sans Content-Length : fin = fermeture."""
-    try:
-        events = engine.runner.generate(req)
-    except RunnerError as err:
-        send_error_json(handler, 503, "no_model_loaded", str(err))
+    events = _open_events(handler, engine, req)
+    if events is None:
         return
     chunks = chat.stream_chunks(req["id"], engine.model_id, events, int(time.time()), chat.wants_usage(body))
     try:
@@ -99,7 +165,7 @@ def _stream_chat(handler: RequestHandler, engine: Engine, req: dict, body: dict)
     except CLIENT_GONE:
         # Le client est parti : on annule, puis on vide la file d'evenements sans rien ecrire.
         chunks.close()
-        engine.runner.cancel(req["id"])
+        engine.cancel(req["id"])
         for _ in events:
             pass
 
@@ -108,6 +174,12 @@ ROUTES: dict[tuple[str, str], Callable[[RequestHandler], None]] = {
     ("GET", "/health"): _health,
     ("GET", "/v1/models"): _models,
     ("GET", "/admin/state"): _admin_state,
+    ("GET", "/admin/activity"): _admin_activity,
+    ("POST", "/admin/load"): _admin_load,
+    ("POST", "/admin/unload"): _admin_unload,
+    ("POST", "/admin/cancel"): _admin_cancel,
+    ("POST", "/admin/stop"): _admin_stop,
+    ("POST", "/admin/start"): _admin_start,
     ("POST", "/v1/chat/completions"): _chat_completions,
 }
 
@@ -118,6 +190,7 @@ class _Server(ThreadingHTTPServer):
 
 class RequestHandler(BaseHTTPRequestHandler):
     body: dict[str, Any] | None = None  # corps JSON d'un POST ; None si vide ou autre methode
+    query: dict[str, str] = {}  # premiere valeur de chaque parametre de la chaine de requete
 
     def log_message(self, format: str, *args: Any) -> None:
         """Pas de trace par requete sur stderr."""
@@ -136,9 +209,14 @@ class RequestHandler(BaseHTTPRequestHandler):
 
     def _handle(self, method: str) -> None:
         self.body = None
+        parts = urlsplit(self.path)
+        path = parts.path
+        if path.startswith("/admin/") and not _is_loopback(self.client_address[0]):
+            send_error_json(self, 403, "forbidden", "reserve aux appels locaux")
+            return
         if method == "POST" and not self._read_body():
             return
-        path = urlsplit(self.path).path
+        self.query = {key: values[0] for key, values in parse_qs(parts.query).items()}
         route = ROUTES.get((method, path))
         if route is None:
             send_error_json(self, 404, "not_found", f"route inconnue : {method} {path}")
@@ -182,12 +260,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default=cfg.host)
     parser.add_argument("--port", type=int, default=cfg.port)
     args = parser.parse_args(argv)
-    server = make_server(Engine(cfg), args.host, args.port)
+    engine = Engine(cfg)
+    server = make_server(engine, args.host, args.port)
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        engine.shutdown()
         server.server_close()
     return 0
 

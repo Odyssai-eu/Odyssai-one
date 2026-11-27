@@ -106,3 +106,11 @@ def test_runner_command_env():
     assert env["RUNNER_BATCH"] == "0"
     assert env["HF_HUB_OFFLINE"] == "1"
     assert env["MLX_METAL_FAST_SYNCH"] == "1"
+
+
+def test_command_that_cannot_be_launched_raises_runner_error():
+    r = Runner(["/nonexistent/odyssai-one-python"], {})
+    with pytest.raises(RunnerError):
+        r.start(timeout_s=5)
+    assert r.state == "error"
+    assert not r.alive

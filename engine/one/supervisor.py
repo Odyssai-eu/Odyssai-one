@@ -134,15 +134,19 @@ class Runner:
             self._waiting.clear()
             self._queues.clear()
             self._last_tps = None
-        proc = subprocess.Popen(
-            self.command,
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            bufsize=1,
-            env={**os.environ, **self.env},
-        )
+        try:
+            proc = subprocess.Popen(
+                self.command,
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                bufsize=1,
+                env={**os.environ, **self.env},
+            )
+        except OSError as err:
+            self.state = "error"
+            raise RunnerError(f"le runner n'a pas pu etre lance : {err}") from err
         self._proc = proc
         self._threads = [
             threading.Thread(target=self._read_stdout, args=(proc,), daemon=True),
