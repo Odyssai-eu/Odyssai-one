@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from one import VERSION, anthropic, chat, discovery, models, reasoning, sync_master
+from one import VERSION, anthropic, chat, discovery, models, reasoning, sync_master, sync_replica
 from one.app import (
     BadCode,
     BadSession,
@@ -555,6 +555,38 @@ def _send_model_file(handler: RequestHandler, stream: Any) -> None:
         return
 
 
+def _cluster_sync_start(handler: RequestHandler) -> None:
+    """Replica, route signee : le master appelant demande un modele. Son adresse vient de la connexion."""
+    engine = handler.server.engine
+    if engine.config.role != "replica":
+        send_error_json(handler, 409, "not_replica", "seul un replica reçoit un modèle")
+        return
+    body = handler.body or {}
+    model_id, port = body.get("id"), body.get("port")
+    if not sync_replica.valid_model_id(model_id):
+        send_error_json(handler, 400, "invalid_request_error", "id : identifiant de modèle valide requis")
+        return
+    if type(port) is not int or not 1 <= port <= 65535:
+        send_error_json(handler, 400, "invalid_request_error", "port : entier entre 1 et 65535")
+        return
+    # L'hote du master est l'appelant signe, jamais une adresse du corps.
+    ip = handler.client_address[0]
+    master = f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}"
+    try:
+        state = engine.puller.pull(master, model_id)
+    except DownloadBusy as err:
+        send_error_json(handler, 409, "busy", str(err))
+        return
+    except sync_replica.SyncError as err:
+        send_error_json(handler, 502, "sync_failed", str(err))
+        return
+    send_json(handler, 202, state)
+
+
+def _cluster_sync_state(handler: RequestHandler) -> None:
+    send_json(handler, 200, handler.server.engine.puller.state())
+
+
 def _admin_replicas(handler: RequestHandler) -> None:
     """Replicas de la grappe vus par ce Mac. Liste vide si ce Mac n'est pas master."""
     engine = handler.server.engine
@@ -612,6 +644,8 @@ ROUTES: dict[tuple[str, str], Callable[[RequestHandler], None]] = {
     ("GET", "/cluster/state"): _cluster_state,
     ("GET", "/cluster/model/manifest"): _cluster_model_manifest,
     ("GET", "/cluster/model/file"): _cluster_model_file,
+    ("POST", "/cluster/sync"): _cluster_sync_start,
+    ("GET", "/cluster/sync"): _cluster_sync_state,
     ("POST", "/v1/chat/completions"): _chat_completions,
     ("POST", "/v1/messages"): _messages,
 }

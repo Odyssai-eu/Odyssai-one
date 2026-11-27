@@ -40,6 +40,7 @@ from one.config import save as write_config
 from one.download import Downloads, UnknownModel, _default_free
 from one.replicas import Registry
 from one.supervisor import Runner, RunnerError, runner_command
+from one.sync_replica import Puller
 
 # Cles de la configuration jamais exposees par `public_config`.
 SECRET_KEYS = ("api_key", "cluster_secret")
@@ -209,6 +210,8 @@ class Engine:
         # Telechargements des modeles du catalogue, dans le dossier des modeles. Un modele installe avec
         # du code est inscrit au registre de confiance avant que l'installation ne soit `done`.
         self.downloads = Downloads(config.models_dir, on_installed=self._trust_installed)
+        # Reception d'un modele du master (mode replica). Le meme `downloads` : un transfert a la fois.
+        self.puller = Puller(self.downloads, secret=lambda: self.config.cluster_secret)
         # Adresse reelle du serveur, posee par `make_server`. None tant qu'aucun serveur n'existe.
         self.listen_host: str | None = None
         self.listen_port: int | None = None
