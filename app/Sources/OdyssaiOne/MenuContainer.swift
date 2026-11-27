@@ -6,6 +6,7 @@ import SwiftUI
 /// Lien entre l'état observable (`EngineHost`, `CommandCenter`) et la vue `MenuView`, qui ne lit que des paramètres.
 struct MenuContainer: View {
     let engine: EngineHost
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         let commands = engine.commands
@@ -21,6 +22,11 @@ struct MenuContainer: View {
             },
             onMode: { mode in
                 Task { await commands?.setMode(mode) }
+            },
+            onModels: {
+                openWindow(id: "models")
+                // L'app est en mode accessoire : sans cela la fenêtre reste derrière les autres.
+                NSApplication.shared.activate(ignoringOtherApps: true)
             },
             onRestart: { engine.restart() },
             onQuit: { NSApplication.shared.terminate(nil) }

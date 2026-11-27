@@ -1,6 +1,18 @@
 import Foundation
 import OneKit
 import OneUI
+import SwiftUI
+
+/// Une capture : son nom de fichier, sa largeur, et la vue rendue telle quelle.
+@MainActor
+struct Snapshot {
+    let name: String
+    let width: CGFloat
+    let view: AnyView
+
+    /// Toutes les captures : le menu, puis la fenêtre Modèles et ses feuilles.
+    static let all: [Snapshot] = Scenario.all.map { $0.snapshot } + ModelsScenarios.all
+}
 
 /// Un scénario : tout ce que le menu reçoit en paramètres, en dur, avec des valeurs d'exemple réalistes.
 struct Scenario {
@@ -9,6 +21,24 @@ struct Scenario {
     let dashboard: Dashboard?
     let events: [ActivityEvent]
     let commandError: String?
+
+    /// Le menu rendu avec ce scénario, à sa largeur (320 points).
+    @MainActor
+    var snapshot: Snapshot {
+        Snapshot(name: name, width: 320, view: AnyView(MenuView(
+            engine: engine,
+            dashboard: dashboard,
+            events: events,
+            version: "0.1.0 (1)",
+            commandError: commandError,
+            busy: false,
+            onCommand: { _ in },
+            onMode: { _ in },
+            onModels: {},
+            onRestart: {},
+            onQuit: {}
+        )))
+    }
 
     static let gib: Double = 1_073_741_824
 

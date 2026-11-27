@@ -44,7 +44,12 @@ private struct FakeEngine {
         return text.split(separator: "\n").count
     }
 
+    /// Tue le processus enregistré (s'il tourne encore), puis supprime le dossier. Sans cela, un test qui sort
+    /// avant son `stop()` laisse un serveur vivant dont la ligne de commande contient ce dossier.
     func remove() {
+        if let pid = readPID(), kill(pid, 0) == 0 {
+            kill(pid, SIGKILL)
+        }
         try? FileManager.default.removeItem(at: directory)
     }
 

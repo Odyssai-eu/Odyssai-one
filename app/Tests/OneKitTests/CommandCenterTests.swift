@@ -125,8 +125,8 @@ private func freePort() throws -> Int {
     let output = Pipe()
     process.standardOutput = output
     try process.run()
+    // Pas de waitUntilExit : appelé depuis un test @MainActor, il bloquerait le thread principal.
     let data = output.fileHandleForReading.readDataToEndOfFile()
-    process.waitUntilExit()
     guard let port = Int(String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)) else {
         throw CommandTestError.noPort
     }

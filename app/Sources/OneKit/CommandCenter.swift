@@ -78,7 +78,7 @@ public final class CommandCenter {
 
     /// Message du serveur pour une erreur HTTP ; « Moteur injoignable » pour une erreur de transport.
     static func message(for error: Error) -> String {
-        if let error = error as? EngineClientError, case .http(let status, let message) = error {
+        if let error = error as? EngineClientError, case .http(let status, _, let message, _) = error {
             return message ?? "Erreur HTTP \(status)"
         }
         if error is URLError {

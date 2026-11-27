@@ -15,6 +15,11 @@ struct OdyssaiOneApp: App {
             MenuBarLabel(engine: appDelegate.engine)
         }
         .menuBarExtraStyle(.window)
+
+        Window("Modèles", id: "models") {
+            ModelsScene(engine: appDelegate.engine)
+        }
+        .defaultSize(width: 560, height: 480)
     }
 }
 
@@ -63,6 +68,8 @@ final class EngineHost {
     private(set) var dashboardModel: DashboardModel?
     /// Commandes du menu : existent tant que le tableau de bord existe.
     private(set) var commands: CommandCenter?
+    /// Fenêtre Modèles : existe dès que le processus a été lancé (son port est alors connu).
+    private(set) var models: ModelsStore?
 
     init() {
         observeDashboard()
@@ -95,6 +102,7 @@ final class EngineHost {
         let engine = EngineProcess(location: location, port: Self.port(from: environment))
         launchFailure = nil
         process = engine
+        models = ModelsStore(client: EngineClient(baseURL: engine.baseURL, timeout: 10))
         engine.start()
     }
 
@@ -111,6 +119,8 @@ final class EngineHost {
         dashboardModel?.stop()
         dashboardModel = nil
         commands = nil
+        models?.stop()
+        models = nil
         process?.stopForQuit()
     }
 

@@ -81,8 +81,8 @@ private final class TestServer {
         guard process.isRunning else {
             return
         }
+        // Pas de waitUntilExit : appelé depuis un test @MainActor, il bloquerait le thread principal.
         process.terminate()
-        process.waitUntilExit()
     }
 
     deinit {
@@ -106,8 +106,8 @@ private func freePort() throws -> Int {
     let output = Pipe()
     process.standardOutput = output
     try process.run()
+    // Pas de waitUntilExit : appelé depuis un test @MainActor, il bloquerait le thread principal.
     let data = output.fileHandleForReading.readDataToEndOfFile()
-    process.waitUntilExit()
     guard let port = Int(String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)) else {
         throw TestError.noPort
     }
@@ -153,7 +153,13 @@ struct EngineClientTests {
             _ = try await EngineClient(baseURL: server.baseURL).get("/admin/boom")
             Issue.record("une erreur HTTP était attendue")
         } catch let error as EngineClientError {
-            #expect(error == .http(status: 500, message: "boom"))
+            guard case .http(let status, let type, let message, _) = error else {
+                Issue.record("EngineClientError.http attendu")
+                return
+            }
+            #expect(status == 500)
+            #expect(type == "internal")
+            #expect(message == "boom")
         }
     }
 
@@ -165,7 +171,13 @@ struct EngineClientTests {
             _ = try await EngineClient(baseURL: server.baseURL).get("/admin/absent")
             Issue.record("une erreur HTTP était attendue")
         } catch let error as EngineClientError {
-            #expect(error == .http(status: 404, message: "not found"))
+            guard case .http(let status, let type, let message, _) = error else {
+                Issue.record("EngineClientError.http attendu")
+                return
+            }
+            #expect(status == 404)
+            #expect(type == "not_found")
+            #expect(message == "not found")
         }
     }
 

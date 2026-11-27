@@ -16,6 +16,7 @@ public struct MenuView: View {
     public var busy: Bool
     public var onCommand: (Command) -> Void
     public var onMode: (String) -> Void
+    public var onModels: () -> Void
     public var onRestart: () -> Void
     public var onQuit: () -> Void
 
@@ -28,6 +29,7 @@ public struct MenuView: View {
         busy: Bool,
         onCommand: @escaping (Command) -> Void,
         onMode: @escaping (String) -> Void,
+        onModels: @escaping () -> Void,
         onRestart: @escaping () -> Void,
         onQuit: @escaping () -> Void
     ) {
@@ -39,6 +41,7 @@ public struct MenuView: View {
         self.busy = busy
         self.onCommand = onCommand
         self.onMode = onMode
+        self.onModels = onModels
         self.onRestart = onRestart
         self.onQuit = onQuit
     }
@@ -83,6 +86,8 @@ public struct MenuView: View {
                 EngineStatusView(state: engine, onRestart: onRestart)
             }
             Divider()
+            ModelsRow(action: onModels)
+            Divider()
             QuitRow(action: onQuit)
         }
         .padding(12)
@@ -115,5 +120,23 @@ public struct MenuView: View {
             return (dashboard.statusText, dashboard.health.tint)
         }
         return (engine.label, engine.tint)
+    }
+}
+
+/// Ligne « Modèles… » : ouvre la fenêtre des modèles.
+struct ModelsRow: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: "square.stack.3d.up")
+                    .frame(width: 16)
+                Text("Modèles…")
+                Spacer()
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 }

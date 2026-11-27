@@ -19,11 +19,11 @@ enum OneSnapshot {
         let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-            for scenario in Scenario.all {
+            for snapshot in Snapshot.all {
                 for dark in [false, true] {
-                    let name = dark ? "\(scenario.name)-dark" : scenario.name
+                    let name = dark ? "\(snapshot.name)-dark" : snapshot.name
                     let url = directory.appendingPathComponent("\(name).png")
-                    try render(scenario, dark: dark, to: url)
+                    try render(snapshot, dark: dark, to: url)
                     print(url.path)
                 }
             }
@@ -33,29 +33,16 @@ enum OneSnapshot {
         exit(0)
     }
 
-    /// Largeur du menu : fixée par `MenuView` (320 points). La hauteur vient de la mise en page.
-    private static let menuWidth: CGFloat = 320
-
+    /// Rend une vue dans une fenêtre hors écran, à sa largeur, et écrit le PNG. La hauteur vient de la mise en page.
     @MainActor
-    private static func render(_ scenario: Scenario, dark: Bool, to url: URL) throws {
+    private static func render(_ snapshot: Snapshot, dark: Bool, to url: URL) throws {
         let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-        let view = MenuView(
-            engine: scenario.engine,
-            dashboard: scenario.dashboard,
-            events: scenario.events,
-            version: "0.1.0 (1)",
-            commandError: scenario.commandError,
-            busy: false,
-            onCommand: { _ in },
-            onMode: { _ in },
-            onRestart: {},
-            onQuit: {}
-        )
-        .background(Color(nsColor: .windowBackgroundColor))
-        .environment(\.colorScheme, dark ? .dark : .light)
+        let view = snapshot.view
+            .background(Color(nsColor: .windowBackgroundColor))
+            .environment(\.colorScheme, dark ? .dark : .light)
 
         let host = NSHostingView(rootView: view)
-        host.frame = NSRect(x: 0, y: 0, width: menuWidth, height: 100)
+        host.frame = NSRect(x: 0, y: 0, width: snapshot.width, height: 100)
 
         // Fenêtre sans bordure, hors écran, jamais active : elle sert seulement à faire tourner la mise en page.
         let window = NSWindow(
@@ -73,10 +60,10 @@ enum OneSnapshot {
 
         let height = ceil(host.fittingSize.height)
         guard height > 0 else {
-            throw SnapshotError.renderFailed(scenario.name)
+            throw SnapshotError.renderFailed(snapshot.name)
         }
-        window.setContentSize(NSSize(width: menuWidth, height: height))
-        host.frame = NSRect(x: 0, y: 0, width: menuWidth, height: height)
+        window.setContentSize(NSSize(width: snapshot.width, height: height))
+        host.frame = NSRect(x: 0, y: 0, width: snapshot.width, height: height)
         window.orderBack(nil)
 
         host.layoutSubtreeIfNeeded()
@@ -85,13 +72,13 @@ enum OneSnapshot {
         host.layoutSubtreeIfNeeded()
 
         guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
-            throw SnapshotError.renderFailed(scenario.name)
+            throw SnapshotError.renderFailed(snapshot.name)
         }
         host.cacheDisplay(in: host.bounds, to: bitmap)
         window.orderOut(nil)
 
         guard let png = bitmap.representation(using: .png, properties: [:]), !png.isEmpty else {
-            throw SnapshotError.encodeFailed(scenario.name)
+            throw SnapshotError.encodeFailed(snapshot.name)
         }
         try png.write(to: url)
     }

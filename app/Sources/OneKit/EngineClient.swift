@@ -1,9 +1,10 @@
 import Foundation
 import Observation
 
-/// Erreur HTTP du serveur. `message` vient de `error.message` du corps JSON, s'il est lisible.
+/// Erreur HTTP du serveur. `type` et `message` viennent de `error` dans le corps JSON, s'ils sont lisibles ;
+/// `body` est le corps brut, pour les champs propres à chaque erreur (`files`, `needed_bytes`…).
 public enum EngineClientError: Error, Sendable, Equatable {
-    case http(status: Int, message: String?)
+    case http(status: Int, type: String?, message: String?, body: Data)
 }
 
 /// Client HTTP du serveur local. `baseURL` est l'origine (`http://127.0.0.1:8686`).
@@ -73,17 +74,15 @@ public struct EngineClient: Sendable {
         let (data, response) = try await session.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
-            throw EngineClientError.http(status: status, message: Self.errorMessage(in: data))
+            let inner = (try? JSONDecoder().decode(ErrorBody.self, from: data))?.error
+            throw EngineClientError.http(status: status, type: inner?.type, message: inner?.message, body: data)
         }
         return data
     }
 
-    private static func errorMessage(in data: Data) -> String? {
-        (try? JSONDecoder().decode(ErrorBody.self, from: data))?.error?.message
-    }
-
     private struct ErrorBody: Decodable {
         struct Inner: Decodable {
+            let type: String?
             let message: String?
         }
         let error: Inner?
