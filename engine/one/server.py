@@ -16,7 +16,7 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from one import VERSION, chat
-from one.app import Busy, Engine, Stopped
+from one.app import Busy, Engine, Stopped, TooLarge
 from one.config import load as load_config
 from one.supervisor import RunnerError
 
@@ -57,18 +57,41 @@ def _admin_state(handler: RequestHandler) -> None:
     send_json(handler, 200, handler.server.engine.state())
 
 
+def _admin_models_local(handler: RequestHandler) -> None:
+    send_json(handler, 200, {"models": handler.server.engine.local_models()})
+
+
 def _admin_load(handler: RequestHandler) -> None:
-    model = (handler.body or {}).get("model")
+    body = handler.body or {}
+    model = body.get("model")
     if not isinstance(model, str):
-        send_error_json(handler, 400, "invalid_request_error", "model : chemin d'un dossier requis")
+        send_error_json(handler, 400, "invalid_request_error", "model : id ou chemin d'un dossier requis")
+        return
+    force = body.get("force", False)
+    if not isinstance(force, bool):
+        send_error_json(handler, 400, "invalid_request_error", "force : un booleen attendu")
         return
     try:
-        model_id = handler.server.engine.load(model)
+        model_id = handler.server.engine.load(model, force=force)
     except ValueError as err:
         send_error_json(handler, 400, "invalid_request_error", str(err))
         return
     except Busy as err:
         send_error_json(handler, 409, "busy", str(err))
+        return
+    except TooLarge as err:
+        send_json(
+            handler,
+            422,
+            {
+                "error": {
+                    "type": "model_too_large",
+                    "message": str(err),
+                    "size_bytes": err.size_bytes,
+                    "ram_bytes": err.ram_bytes,
+                }
+            },
+        )
         return
     send_json(handler, 202, {"status": "loading", "model": model_id})
 
@@ -175,6 +198,7 @@ ROUTES: dict[tuple[str, str], Callable[[RequestHandler], None]] = {
     ("GET", "/v1/models"): _models,
     ("GET", "/admin/state"): _admin_state,
     ("GET", "/admin/activity"): _admin_activity,
+    ("GET", "/admin/models/local"): _admin_models_local,
     ("POST", "/admin/load"): _admin_load,
     ("POST", "/admin/unload"): _admin_unload,
     ("POST", "/admin/cancel"): _admin_cancel,

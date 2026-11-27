@@ -5,9 +5,8 @@ from __future__ import annotations
 import sys
 import threading
 from collections.abc import Callable, Iterator
-from pathlib import Path
 
-from one import VERSION
+from one import VERSION, models
 from one.activity import Activity
 from one.config import Config
 from one.supervisor import Runner, RunnerError, runner_command
@@ -17,6 +16,15 @@ LOADED_STATES = ("ready", "busy")
 
 class Busy(Exception):
     """Un chargement est en cours, et l'action demandee doit attendre. Renvoyee en 409."""
+
+
+class TooLarge(Exception):
+    """Le modele ne tient pas dans la RAM du Mac (sans `force`). Renvoyee en 422."""
+
+    def __init__(self, size_bytes: int, ram_bytes: int):
+        super().__init__(f"modele trop gros pour la RAM : {size_bytes} o, RAM {ram_bytes} o")
+        self.size_bytes = size_bytes
+        self.ram_bytes = ram_bytes
 
 
 class Stopped(Exception):
@@ -35,6 +43,7 @@ class Engine:
         model_id: str | None = None,
         runner_factory: Callable[[str], Runner] | None = None,
         load_timeout_s: float = 600.0,
+        ram_bytes: Callable[[], int] | None = None,
     ):
         self.config = config
         self.runner = runner
@@ -42,6 +51,7 @@ class Engine:
         self.error: str | None = None
         self.runner_factory = runner_factory or _default_runner_factory
         self.load_timeout_s = load_timeout_s
+        self._ram_bytes = ram_bytes or models.ram_bytes
         self.activity = Activity()
         self.accepting = True
         self._lock = threading.RLock()
@@ -76,18 +86,36 @@ class Engine:
 
     # --- cycle de vie du modele -------------------------------------------------------------
 
-    def load(self, path: str) -> str:
-        """Lance le chargement en arriere-plan et rend tout de suite l'id du modele (nom du dossier)."""
-        folder = Path(path)
-        if not folder.is_dir():
-            raise ValueError(f"dossier de modele introuvable : {path}")
-        model_id = folder.name
+    def ram_bytes(self) -> int:
+        return self._ram_bytes()
+
+    def local_models(self) -> list[dict]:
+        return models.scan(self.config.models_dir)
+
+    def load(self, ref: str, force: bool = False) -> str:
+        """Lance le chargement en arriere-plan et rend tout de suite l'id du modele.
+
+        `ref` : id de la liste locale, ou chemin d'un dossier de modele. Refuse (`TooLarge`) un modele
+        qui ne tient pas dans la RAM, sauf avec `force`. Le controle precede tout changement d'etat.
+        """
+        with self._lock:
+            if self._loading:
+                raise Busy("un chargement est deja en cours")
+        path = models.resolve(self.config.models_dir, ref)
+        if path is None:
+            raise ValueError(f"dossier de modele introuvable : {ref}")
+        local_ids = {item["id"] for item in models.scan(self.config.models_dir)}
+        model_id = ref if ref in local_ids else path.name
+        if not force:
+            size, ram = models.folder_size(path), self.ram_bytes()
+            if not models.fits(size, ram):
+                raise TooLarge(size, ram)
         with self._lock:
             if self._loading:
                 raise Busy("un chargement est deja en cours")
             self._loading = True
             self.activity.add("load", {"model": model_id})
-            self._thread = threading.Thread(target=self._load_worker, args=(path, model_id), daemon=True)
+            self._thread = threading.Thread(target=self._load_worker, args=(str(path), model_id), daemon=True)
             self._thread.start()
         return model_id
 
