@@ -16,6 +16,7 @@ from one.activity import Activity
 from one.catalog import Catalog
 from one.config import Config
 from one.config import save as write_config
+from one.download import Downloads, UnknownModel
 from one.supervisor import Runner, RunnerError, runner_command
 
 # Cles de la configuration jamais exposees par `public_config`.
@@ -97,6 +98,8 @@ class Engine:
         # Catalogue des modeles. `cache_dir` None : aucun cache disque.
         cache_file = cache_dir / CATALOG_CACHE_NAME if cache_dir is not None else None
         self.catalog = Catalog(config.catalog_url, cache_file)
+        # Telechargements des modeles du catalogue, dans le dossier des modeles.
+        self.downloads = Downloads(config.models_dir)
         # Adresse reelle du serveur, posee par `make_server`. None tant qu'aucun serveur n'existe.
         self.listen_host: str | None = None
         self.listen_port: int | None = None
@@ -359,8 +362,19 @@ class Engine:
             self.accepting = True
             self.activity.add("start")
 
+    def download(self, model_id: str) -> dict:
+        """Lance le telechargement d'un modele du catalogue. Leve `UnknownModel` si l'id n'y est pas."""
+        entry = self.catalog.get(model_id)
+        if entry is None:
+            raise UnknownModel(f"modèle inconnu du catalogue : {model_id}")
+        return self.downloads.start(entry)
+
     def shutdown(self) -> None:
-        """Attend un chargement en cours (au plus 5 s), puis arrete le runner. Appele a l'arret du serveur."""
+        """Annule un telechargement en cours, puis attend un chargement (chacun au plus 5 s).
+
+        Appele a l'arret du serveur, avant d'arreter le runner.
+        """
+        self.downloads.shutdown(5)
         self.wait_loaded(5)
         with self._lock:
             runner = self.runner

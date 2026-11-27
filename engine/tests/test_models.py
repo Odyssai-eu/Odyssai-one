@@ -293,3 +293,12 @@ def test_model_path_is_set_by_load_and_cleared_by_unload(local):
     assert status == 200
     assert engine.model_path is None
     assert engine.think_model() is None
+
+
+def test_scan_ignores_partial_download_folders(tmp_path):
+    for name in ("acme/done", "acme/half.partial", "solo.partial"):
+        folder = tmp_path / name
+        folder.mkdir(parents=True)
+        (folder / "config.json").write_text("{}")
+        (folder / "model.safetensors").write_bytes(b"x")
+    assert [item["id"] for item in models.scan(tmp_path)] == ["acme/done"]

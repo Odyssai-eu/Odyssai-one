@@ -10,8 +10,12 @@ from typing import Any
 RAM_FRACTION = 0.8
 
 
+# Dossier d'un telechargement en cours ou interrompu (voir download.py) : jamais un modele.
+PARTIAL_SUFFIX = ".partial"
+
+
 def _visible(name: str) -> bool:
-    return not name.startswith(".")
+    return not name.startswith(".") and not name.endswith(PARTIAL_SUFFIX)
 
 
 def folder_size(path: Path) -> int:

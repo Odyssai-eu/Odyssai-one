@@ -150,7 +150,8 @@ def validate(manifest: Any) -> list[dict]:
     return kept
 
 
-def _allowed(url: str) -> bool:
+def allowed_url(url: str) -> bool:
+    """Vrai pour https, et pour http vers une machine locale seulement (tests et developpement)."""
     parts = urlsplit(url)
     if parts.scheme == "https":
         return True
@@ -158,7 +159,7 @@ def _allowed(url: str) -> bool:
 
 
 def _download(url: str, timeout_s: float) -> Any:
-    if not _allowed(url):
+    if not allowed_url(url):
         raise CatalogError(f"URL refusee (https requis, ou 127.0.0.1 / localhost) : {url}")
     request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     with urllib.request.urlopen(request, timeout=timeout_s) as response:
