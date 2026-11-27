@@ -20,7 +20,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from one import VERSION, discovery, models, sync_master
+from one import VERSION, decision, discovery, models, sync_master
 from one.activity import Activity
 from one.catalog import Catalog
 from one.cluster_auth import (
@@ -35,8 +35,9 @@ from one.cluster_auth import (
     session_key,
     unseal,
 )
-from one.config import ROLES, Config
+from one.config import MODES, ROLES, Config
 from one.config import save as write_config
+from one.decision import DecisionError, DecisionServer
 from one.dispatch import Dispatcher
 from one.download import Downloads, UnknownModel, _default_free
 from one.replicas import Fleet, Registry
@@ -124,6 +125,52 @@ class BadCode(Exception):
     """Preuve du replica fausse : le code d'appairage est mauvais. Renvoyee en 403 (`bad_code`)."""
 
 
+class LoadRefused(Exception):
+    """Le chargement est refuse pour une raison de format ou de mode. Renvoyee en 422 avec `type`."""
+
+    type = "load_refused"
+
+
+class NotADecisionModel(LoadRefused):
+    """Mode decision : le dossier n'est pas un modele de decision reconnu."""
+
+    type = "not_a_decision_model"
+
+
+class FormatNeedsTorch(LoadRefused):
+    """Mode decision : le format exige PyTorch, qui n'est pas embarque."""
+
+    type = "format_needs_torch"
+
+
+class DecisionBackendMissing(LoadRefused):
+    """Mode decision : l'interpreteur qui porte les paquets du backend n'est pas configure."""
+
+    type = "decision_backend_not_installed"
+
+
+class DecisionModelNeedsDecisionMode(LoadRefused):
+    """Modele de decision charge hors du mode decision : refuse."""
+
+    type = "decision_model_needs_decision_mode"
+
+
+class DecisionModelLoaded(Exception):
+    """Inference de generation demandee alors qu'un modele de decision est charge. Renvoyee en 400."""
+
+
+# Port du serveur de decision : celui du serveur Odyssai-one plus cet ecart.
+DECISION_PORT_OFFSET = 1
+# Jeux de paquets qu'on ne sait pas servir : PyTorch n'est pas embarque.
+TORCH_INSTALLS = ("julia", "clm")
+# Variable d'environnement : interpreteur qui porte mlx-vlm (backends d1, clef, d3, vela3).
+PYTHON_MLXVLM_ENV = "ODYSSAI_ONE_PYTHON_MLXVLM"
+
+
+def _default_decision_factory(python: str, model_dir: str, port: int, name: str) -> DecisionServer:
+    return DecisionServer(python, model_dir, port, name)
+
+
 # Sessions d'appairage cote master : duree de vie, et nombre maximal gardes en memoire.
 JOIN_SESSION_TTL_S = 30.0
 JOIN_SESSIONS_MAX = 8
@@ -204,6 +251,9 @@ class Engine:
         fleet_sync_poll_s: float = 1.0,
         fleet_load_timeout_s: float = 600.0,
         relay_timeout_s: float = 600.0,
+        decision_pythons: dict[str, str] | None = None,
+        decision_factory: Callable[[str, str, int, str], DecisionServer] | None = None,
+        decision_probe: Callable[[str], dict] | None = None,
     ):
         self.config = config
         # Fichier ou la configuration est ecrite. None : rien n'est ecrit sur disque.
@@ -263,6 +313,16 @@ class Engine:
         self.dispatcher = Dispatcher(self.replicas.list, lambda: self.loaded())
         # Delai de lecture entre deux blocs relayes depuis un replica (la connexion a son propre delai).
         self.relay_timeout_s = relay_timeout_s
+        # Modeles de decision : interpreteur par jeu de paquets (`install` de la sonde), fabrique du serveur,
+        # et sonde du dossier. Les defauts lisent l'environnement ici, pas au moment du chargement.
+        if decision_pythons is None:
+            decision_pythons = {"mlx": sys.executable}
+            mlxvlm = os.environ.get(PYTHON_MLXVLM_ENV)
+            if mlxvlm:
+                decision_pythons["mlxvlm"] = mlxvlm
+        self.decision_pythons = decision_pythons
+        self._decision_factory = decision_factory or _default_decision_factory
+        self._decision_probe = decision_probe or (lambda path: decision.probe(sys.executable, path))
 
     @property
     def node_name(self) -> str:
@@ -276,6 +336,13 @@ class Engine:
     def loaded(self) -> bool:
         return self.runner is not None and self.model_id is not None and self.runner.state in LOADED_STATES
 
+    @property
+    def kind(self) -> str | None:
+        """`decision` pour un serveur de decision, `chat` pour un runner de generation, None sans modele."""
+        if self.runner is None:
+            return None
+        return "decision" if isinstance(self.runner, DecisionServer) else "chat"
+
     def dispatching(self) -> bool:
         """Vrai si ce Mac repartit l'inference entre son runner et ses replicas (master, replica, secret)."""
         config = self.config
@@ -288,7 +355,10 @@ class Engine:
     def models(self) -> list[dict]:
         if not self.loaded():
             return []
-        return [{"id": self.model_id, "object": "model", "owned_by": "odyssai-one"}]
+        entry = {"id": self.model_id, "object": "model", "owned_by": "odyssai-one"}
+        if self.kind == "decision":
+            entry["kind"] = "decision"
+        return [entry]
 
     def state(self) -> dict:
         runner = self.runner
@@ -297,6 +367,7 @@ class Engine:
             "mode": self.config.mode,
             "server": "running" if self.accepting else "stopped",
             "runner": runner.state if runner is not None else "absent",
+            "kind": self.kind,
             "model": self.model_id,
             "queue": runner.queue_depth if runner is not None else 0,
             "tps": runner.last_tps if runner is not None else None,
@@ -390,6 +461,27 @@ class Engine:
             self._save_config()
         self._refresh_advertisement()
         self._sync_polling()
+
+    def set_mode(self, mode: str) -> None:
+        """Change le mode, sauve, et applique ce qui en depend. Leve ValueError (mode inconnu) ou Busy.
+
+        Refuse tant qu'un modele est charge ou en chargement : le mode decide quels modeles sont admis.
+        Entree en `replica` : la decouverte demarre (si le serveur ecoute). Sortie de `replica` : decouverte,
+        sondage et flotte s'arretent.
+        """
+        if mode not in MODES:
+            raise ValueError(f"mode invalide : {mode!r} (attendu : {', '.join(MODES)})")
+        with self._lock:
+            if self._loading or self.runner is not None:
+                raise Busy("un modèle est chargé ou en cours de chargement : le décharger d'abord")
+            previous = self.config.mode
+            self.config.mode = mode
+            self._save_config()
+        if mode == "replica":
+            self.start_discovery()
+        elif previous == "replica":
+            self.fleet.stop()
+            self._stop_discovery()
 
     def _refresh_advertisement(self) -> None:
         """Republie le TXT si l'annonce tourne : il suit le modele charge."""
@@ -657,15 +749,44 @@ class Engine:
             return
         try:
             self.load(self.config.model)
-        except (ValueError, TooLarge, UntrustedCode) as err:
+        except (ValueError, TooLarge, UntrustedCode, LoadRefused) as err:
             with self._lock:
                 self.error = str(err)
             self.activity.add("error", {"message": str(err)})
 
+    def _decision_target(self, path: Path) -> tuple[str, int] | None:
+        """Classe le dossier selon le mode. Rend (interpreteur, port) pour un modele de decision, None pour
+        un runner de generation. Leve `LoadRefused` si le mode et le dossier ne vont pas ensemble.
+        """
+        probe = self._decision_probe(str(path))
+        backend, install = probe.get("backend"), probe.get("install")
+        if self.config.mode == "decision":
+            if probe.get("ok") is not True:
+                raise NotADecisionModel(
+                    str(probe.get("error") or "dossier non reconnu comme modèle de décision")
+                )
+            if install in TORCH_INSTALLS:
+                raise FormatNeedsTorch(
+                    f"backend {backend} : format {install}, qui exige PyTorch (non embarqué)"
+                )
+            python = self.decision_pythons.get(install)
+            if python is None:
+                hint = f" (variable {PYTHON_MLXVLM_ENV})" if install == "mlxvlm" else ""
+                raise DecisionBackendMissing(
+                    f"backend {backend} : paquets {install} requis, aucun interpréteur configuré{hint}"
+                )
+            return python, self.config.port + DECISION_PORT_OFFSET
+        if probe.get("ok") is True:
+            raise DecisionModelNeedsDecisionMode(
+                f"modèle de décision (backend {backend}) : passer en mode decision avant de le charger"
+            )
+        return None
+
     def load(self, ref: str, force: bool = False, allow_code: bool = False) -> str:
         """Lance le chargement en arriere-plan et rend tout de suite l'id du modele.
 
-        `ref` : id de la liste locale, ou chemin d'un dossier de modele. Refuse (`TooLarge`) un modele
+        `ref` : id de la liste locale, ou chemin d'un dossier de modele. La sonde classe le dossier selon le
+        mode (`LoadRefused` si ce n'est pas le bon mode ou format). Refuse (`TooLarge`) un modele
         qui ne tient pas dans la RAM, sauf avec `force`. Refuse (`UntrustedCode`) un modele dont le code
         n'est pas au registre de confiance (empreinte courante), sauf avec `allow_code`. Tous ces controles
         precedent tout changement d'etat.
@@ -676,6 +797,7 @@ class Engine:
         path = models.resolve(self.config.models_dir, ref)
         if path is None:
             raise ValueError(f"dossier de modele introuvable : {ref}")
+        decision_target = self._decision_target(path)
         if models.has_custom_code(path) and not self.code_trusted(path) and not allow_code:
             raise UntrustedCode(models.code_files(path))
         local_ids = {item["id"] for item in models.scan(self.config.models_dir)}
@@ -690,12 +812,16 @@ class Engine:
             self._loading = True
             self.activity.add("load", {"model": model_id})
             self._thread = threading.Thread(
-                target=self._load_worker, args=(str(path), model_id, ref, allow_code), daemon=True
+                target=self._load_worker,
+                args=(str(path), model_id, ref, allow_code, decision_target),
+                daemon=True,
             )
             self._thread.start()
         return model_id
 
-    def _load_worker(self, path: str, model_id: str, ref: str, allow_code: bool) -> None:
+    def _load_worker(
+        self, path: str, model_id: str, ref: str, allow_code: bool, decision_target: tuple[str, int] | None
+    ) -> None:
         loaded = False
         try:
             # Avec `allow_code`, l'empreinte est prise avant le runner : elle couvre le code approuve.
@@ -714,7 +840,11 @@ class Engine:
             if old is not None:
                 old.stop()
                 self.activity.add("unload", {"model": old_id})
-            runner = self.runner_factory(path)
+            if decision_target is None:
+                runner = self.runner_factory(path)
+            else:
+                python, port = decision_target
+                runner = self._decision_factory(python, path, port, model_id)
             # Affecte avant `start` : pendant le chargement, /admin/state montre le runner `loading`.
             with self._lock:
                 self.runner = runner
@@ -722,7 +852,7 @@ class Engine:
                 self.model_path = path
             try:
                 runner.start(self.load_timeout_s)
-            except RunnerError as err:
+            except (RunnerError, DecisionError) as err:
                 with self._lock:
                     self.error = str(err)
                 self.activity.add("error", {"message": str(err)})
@@ -741,7 +871,8 @@ class Engine:
                 self._loading = False
             self._refresh_advertisement()
         # Hors du chargement : le manifeste peut hacher de gros fichiers, sans bloquer un load ni un unload.
-        if loaded and self.config.role == "master":
+        # Un modele de decision ne part jamais vers les replicas.
+        if loaded and self.config.role == "master" and decision_target is None:
             self._propagate(Path(path))
 
     def _shareable_id(self, path: Path) -> str | None:
@@ -796,7 +927,7 @@ class Engine:
 
     def cancel(self, request_id: str | None = None) -> None:
         with self._lock:
-            if self.runner is not None:
+            if self.kind == "chat":  # un serveur de decision n'a pas de generation à annuler
                 self.runner.cancel(request_id)
             self.activity.add("cancel", {"id": request_id})
 
@@ -844,6 +975,10 @@ class Engine:
                 raise Stopped("serveur arrete")
             if not self.loaded():
                 raise RunnerError("aucun modele charge")
+            if self.kind == "decision":
+                raise DecisionModelLoaded(
+                    "modèle de décision chargé : il se sert par /v1/systemone, pas par la génération"
+                )
             events = self.runner.generate(req)
             self.activity.add("request", {"id": req["id"]})
         return self._relay(events, req["id"])

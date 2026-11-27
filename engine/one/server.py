@@ -23,7 +23,9 @@ from one.app import (
     BadCode,
     BadSession,
     Busy,
+    DecisionModelLoaded,
     Engine,
+    LoadRefused,
     PairingClosed,
     Stopped,
     TooLarge,
@@ -31,7 +33,7 @@ from one.app import (
     is_loopback,
 )
 from one.cluster_auth import JoinFailed, parse_public, verify
-from one.config import ROLES, default_home, default_path
+from one.config import MODES, ROLES, default_home, default_path
 from one.config import load as load_config
 from one.download import DownloadBusy, NotEnoughDisk, UnknownModel
 from one.supervisor import RunnerError
@@ -192,6 +194,9 @@ def _start_load(handler: RequestHandler, model: str, force: bool, allow_code: bo
             },
         )
         return
+    except LoadRefused as err:
+        send_error_json(handler, 422, err.type, str(err))
+        return
     send_json(handler, 202, {"status": "loading", "model": model_id})
 
 
@@ -303,19 +308,33 @@ def _admin_activity(handler: RequestHandler) -> None:
     send_json(handler, 200, {"events": handler.server.engine.activity.since(since)})
 
 
+def _chat_decision_refused(handler: RequestHandler, message: str) -> None:
+    send_error_json(handler, 400, "decision_model", message)
+
+
+def _messages_decision_refused(handler: RequestHandler, message: str) -> None:
+    send_json(handler, 400, anthropic.error_body("invalid_request_error", message))
+
+
 def _open_events(
     handler: RequestHandler,
     engine: Engine,
     req: dict,
     fail: Callable[[RequestHandler, int, str, str], None] = send_error_json,
+    refuse: Callable[[RequestHandler, str], None] = _chat_decision_refused,
 ) -> Iterator[dict] | None:
-    """Ouvre la generation. Envoie la 503 (au format `fail`) et rend None si elle ne peut pas demarrer."""
+    """Ouvre la generation. Envoie la 503 (au format `fail`) et rend None si elle ne peut pas demarrer.
+
+    Un modele de decision charge n'est pas de generation : `refuse` ecrit la 400, au format de la route.
+    """
     try:
         return engine.generate(req)
     except Stopped as err:
         fail(handler, 503, "server_stopped", str(err))
     except RunnerError as err:
         fail(handler, 503, "no_model_loaded", str(err))
+    except DecisionModelLoaded as err:
+        refuse(handler, str(err))
     return None
 
 
@@ -532,7 +551,7 @@ def _messages_local(handler: RequestHandler) -> None:
         return
     splitter = reasoning.Splitter(model, *chat.thinking_params(body))
     message_id = anthropic.message_id()
-    events = _open_events(handler, engine, req, _anthropic_unavailable)
+    events = _open_events(handler, engine, req, _anthropic_unavailable, _messages_decision_refused)
     if events is None:
         return
     if chat.wants_stream(body):
@@ -754,6 +773,22 @@ def _admin_replicas(handler: RequestHandler) -> None:
     send_json(handler, 200, {"replicas": replicas})
 
 
+def _admin_mode(handler: RequestHandler) -> None:
+    mode = (handler.body or {}).get("mode")
+    if mode not in MODES:
+        send_error_json(handler, 400, "invalid_request_error", f"mode : {', '.join(MODES)} attendu")
+        return
+    try:
+        handler.server.engine.set_mode(mode)
+    except ValueError as err:
+        send_error_json(handler, 400, "invalid_request_error", str(err))
+        return
+    except Busy as err:
+        send_error_json(handler, 409, "busy", str(err))
+        return
+    send_json(handler, 200, {"mode": mode})
+
+
 def _admin_role(handler: RequestHandler) -> None:
     role = (handler.body or {}).get("role")
     if role not in ROLES:
@@ -800,6 +835,7 @@ ROUTES: dict[tuple[str, str], Callable[[RequestHandler], None]] = {
     ("POST", "/admin/cluster/leave"): _admin_cluster_leave,
     ("GET", "/admin/replicas"): _admin_replicas,
     ("POST", "/admin/role"): _admin_role,
+    ("POST", "/admin/mode"): _admin_mode,
     ("POST", "/cluster/join/start"): _cluster_join_start,
     ("POST", "/cluster/join/finish"): _cluster_join_finish,
     ("GET", "/cluster/ping"): _cluster_ping,

@@ -1,0 +1,222 @@
+"""Modele de decision : sonde du dossier et serveur `decision_serve.py` (vendorise, jamais modifie ici).
+
+Aucune logique de modele ici : le format, le backend et les routes viennent du serveur vendorise.
+"""
+
+from __future__ import annotations
+
+import collections
+import http.client
+import json
+import os
+import subprocess
+import threading
+import time
+from pathlib import Path
+
+DECISION_SERVE = Path(__file__).resolve().parents[1] / "vendor" / "decision" / "decision_serve.py"
+# Lignes de sortie gardees pour le message d'erreur d'un serveur qui meurt ou ne charge pas.
+TAIL_LINES = 20
+POLL_S = 0.2
+
+
+class DecisionError(Exception):
+    """Le serveur de decision n'a pas demarre (mort, erreur, delai, lancement impossible)."""
+
+
+def _failed(reason: str) -> dict:
+    return {"ok": False, "error": reason}
+
+
+def probe(python: str, model_dir: Path | str, script: Path = DECISION_SERVE, timeout_s: float = 20) -> dict:
+    """Format du dossier, tel que le serveur vendorise le rend : `ok` vrai ou faux, avec `error`.
+
+    Ne leve jamais : une sortie illisible, un code de sortie non nul, un delai depasse ou un interpreteur
+    introuvable donnent `{"ok": false, "error": ...}`.
+    """
+    try:
+        done = subprocess.run(
+            [str(python), str(script), "--probe", str(model_dir)],
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+        )
+    except subprocess.TimeoutExpired:
+        return _failed(f"sonde du modèle : délai dépassé ({timeout_s} s)")
+    except OSError as err:
+        return _failed(f"sonde du modèle impossible à lancer : {err}")
+    if done.returncode != 0:
+        last = done.stderr.strip().splitlines()[-1:] or ["sans message"]
+        return _failed(f"sonde du modèle : code de sortie {done.returncode} ({last[0]})")
+    try:
+        obj = json.loads(done.stdout)
+    except ValueError:
+        return _failed("sonde du modèle : sortie illisible")
+    if not isinstance(obj, dict) or not isinstance(obj.get("ok"), bool):
+        return _failed("sonde du modèle : réponse inattendue")
+    return obj
+
+
+class DecisionServer:
+    """Un processus `decision_serve.py`. Etats : absent, loading, ready, stopping, error.
+
+    Meme contrat que `Runner` pour l'`Engine` : `state`, `alive`, `returncode`, `queue_depth`, `last_tps`.
+    """
+
+    def __init__(
+        self,
+        python: str,
+        model_dir: Path | str,
+        port: int,
+        name: str,
+        script: Path = DECISION_SERVE,
+        host: str = "127.0.0.1",
+    ):
+        self.python = str(python)
+        self.model_dir = str(model_dir)
+        self.port = port
+        self.name = name
+        self.script = Path(script)
+        self.host = host
+        self.state = "absent"
+        self._proc: subprocess.Popen[str] | None = None
+        self._lock = threading.RLock()
+        self._tail: collections.deque[str] = collections.deque(maxlen=TAIL_LINES)
+        self._threads: list[threading.Thread] = []
+
+    @property
+    def base_url(self) -> str:
+        return f"http://127.0.0.1:{self.port}"
+
+    @property
+    def alive(self) -> bool:
+        return self._proc is not None and self._proc.poll() is None
+
+    @property
+    def returncode(self) -> int | None:
+        return None if self._proc is None else self._proc.poll()
+
+    @property
+    def queue_depth(self) -> int:
+        return 0
+
+    @property
+    def last_tps(self) -> None:
+        return None
+
+    def start(self, timeout_s: float) -> dict:
+        """Lance le serveur et attend `/health` a 200. Rend son JSON. Leve `DecisionError` sinon."""
+        if self.alive:
+            raise DecisionError("le serveur de décision tourne déjà")
+        self.state = "loading"
+        with self._lock:
+            self._tail.clear()
+        command = [
+            self.python,
+            str(self.script),
+            "--model",
+            self.model_dir,
+            "--port",
+            str(self.port),
+            "--host",
+            self.host,
+            "--name",
+            self.name,
+        ]
+        try:
+            proc = subprocess.Popen(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                bufsize=1,
+                env=dict(os.environ),
+            )
+        except OSError as err:
+            self.state = "error"
+            raise DecisionError(f"le serveur de décision n'a pas pu être lancé : {err}") from err
+        self._proc = proc
+        self._threads = [
+            threading.Thread(target=self._read, args=(proc.stdout,), daemon=True),
+            threading.Thread(target=self._read, args=(proc.stderr,), daemon=True),
+        ]
+        for thread in self._threads:
+            thread.start()
+
+        deadline = time.monotonic() + timeout_s
+        while True:
+            if proc.poll() is not None:
+                self.state = "error"
+                raise DecisionError(f"le serveur de décision est mort avant d'être prêt\n{self._tail_text()}")
+            answer = self._health()
+            if answer is not None:
+                status, body = answer
+                if status == 200 and body.get("ok") is True:
+                    self.state = "ready"
+                    return body
+                if status == 503 and body.get("error"):
+                    self._kill(proc)
+                    self.state = "error"
+                    raise DecisionError(str(body["error"]))
+            if time.monotonic() >= deadline:
+                self._kill(proc)
+                self.state = "error"
+                raise DecisionError(f"délai dépassé ({timeout_s} s) avant ready\n{self._tail_text()}")
+            time.sleep(POLL_S)
+
+    def stop(self, grace_s: float = 10) -> None:
+        """Termine le processus : `terminate`, attente `grace_s`, puis `kill`. Sans effet sans processus."""
+        proc = self._proc
+        if proc is None or proc.poll() is not None:
+            self.state = "absent"
+            return
+        self.state = "stopping"
+        proc.terminate()
+        try:
+            proc.wait(timeout=grace_s)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+        self.state = "absent"
+
+    def _read(self, stream) -> None:
+        """Lit une sortie jusqu'a sa fin, en gardant les dernieres lignes. Mort d'un serveur pret : erreur."""
+        for line in stream:
+            with self._lock:
+                self._tail.append(line)
+        with self._lock:
+            if self.state == "ready" and self._proc is not None and self._proc.poll() is not None:
+                self.state = "error"
+
+    def _tail_text(self) -> str:
+        for thread in self._threads:
+            thread.join(timeout=2)  # le processus est mort : les tubes se vident vite
+        with self._lock:
+            return "".join(self._tail)
+
+    def _health(self) -> tuple[int, dict] | None:
+        """GET /health : (statut, corps JSON), ou None si le serveur n'ecoute pas encore."""
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=2)
+        try:
+            conn.request("GET", "/health")
+            resp = conn.getresponse()
+            raw = resp.read()
+        except (OSError, http.client.HTTPException):
+            return None
+        finally:
+            conn.close()
+        try:
+            body = json.loads(raw)
+        except ValueError:
+            body = {}
+        return resp.status, body if isinstance(body, dict) else {}
+
+    @staticmethod
+    def _kill(proc: subprocess.Popen[str]) -> None:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
