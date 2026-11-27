@@ -88,6 +88,8 @@ def test_admin_state_without_runner(start_server):
         "queue": 0,
         "tps": None,
         "error": None,
+        "cluster": "",
+        "role": "replica",
     }
     status, state = _json(base + "/admin/state")
     # restart_required et endpoint : couverts dans test_auth.py.
@@ -109,6 +111,8 @@ def test_admin_state_with_runner_and_error(start_server):
         "queue": 2,
         "tps": 41.5,
         "error": "x",
+        "cluster": "",
+        "role": "replica",
     }
     status, state = _json(base + "/admin/state")
     # restart_required et endpoint : couverts dans test_auth.py.

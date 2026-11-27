@@ -29,7 +29,7 @@ def test_save_load_roundtrip(tmp_path):
         api_key="secret",
         models_dir=tmp_path / "models",
         role="master",
-        cluster_secret="cs",
+        cluster_secret="ab" * 32,
     )
     save(cfg, path)
     loaded = load(path)

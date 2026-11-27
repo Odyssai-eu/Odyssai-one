@@ -16,8 +16,19 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from one import VERSION, anthropic, chat, reasoning
-from one.app import Busy, Engine, Stopped, TooLarge, UntrustedCode, is_loopback
+from one import VERSION, anthropic, chat, discovery, reasoning
+from one.app import (
+    BadCode,
+    BadSession,
+    Busy,
+    Engine,
+    PairingClosed,
+    Stopped,
+    TooLarge,
+    UntrustedCode,
+    is_loopback,
+)
+from one.cluster_auth import JoinFailed, parse_public, verify
 from one.config import default_home, default_path
 from one.config import load as load_config
 from one.download import DownloadBusy, NotEnoughDisk, UnknownModel
@@ -374,6 +385,90 @@ def _messages(handler: RequestHandler) -> None:
     send_json(handler, 200, payload)
 
 
+def _admin_pairing_code(handler: RequestHandler) -> None:
+    engine = handler.server.engine
+    if engine.config.role != "master":
+        send_error_json(handler, 409, "not_master", "seul un master ouvre un code d'appairage")
+        return
+    code = engine.pairing.new_code()
+    send_json(handler, 200, {"code": code, "expires_at": engine.pairing.expires_at})
+
+
+def _admin_cluster_join(handler: RequestHandler) -> None:
+    body = handler.body or {}
+    master, code = body.get("master"), body.get("code")
+    if not isinstance(master, str) or not isinstance(code, str):
+        send_error_json(handler, 400, "invalid_request_error", "master et code : chaînes requises")
+        return
+    engine = handler.server.engine
+    try:
+        engine.join_cluster(master, code)
+    except ValueError as err:
+        send_error_json(handler, 400, "invalid_request_error", str(err))
+        return
+    except JoinFailed as err:
+        send_error_json(handler, 502, "join_failed", str(err))
+        return
+    send_json(handler, 200, {"joined": True, "cluster": discovery.cluster_tag(engine.config.cluster_secret)})
+
+
+def _admin_cluster_leave(handler: RequestHandler) -> None:
+    handler.server.engine.set_cluster_secret(None)
+    send_json(handler, 200, {"joined": False})
+
+
+def _cluster_join_start(handler: RequestHandler) -> None:
+    """Ouverte : aucune signature (le secret n'existe pas encore). Le code n'est jamais envoye."""
+    public = (handler.body or {}).get("public")
+    if not isinstance(public, str):
+        send_error_json(handler, 400, "invalid_request_error", "public : clé publique DH requise")
+        return
+    try:
+        client_public = parse_public(public)
+    except ValueError as err:
+        send_error_json(handler, 400, "invalid_request_error", str(err))
+        return
+    try:
+        session_id, server_public = handler.server.engine.start_join(client_public)
+    except PairingClosed as err:
+        send_error_json(handler, 403, "pairing_closed", str(err))
+        return
+    send_json(handler, 200, {"session": session_id, "public": hex(server_public)})
+
+
+def _cluster_join_finish(handler: RequestHandler) -> None:
+    """Ouverte : rend la preuve du master et le secret scelle si la preuve du replica est juste."""
+    body = handler.body or {}
+    session_id, client_proof = body.get("session"), body.get("proof")
+    if not isinstance(session_id, str) or not isinstance(client_proof, str):
+        send_error_json(handler, 400, "invalid_request_error", "session et proof : chaînes requises")
+        return
+    try:
+        result = handler.server.engine.finish_join(session_id, client_proof)
+    except BadSession as err:
+        send_error_json(handler, 403, "bad_session", str(err))
+        return
+    except BadCode as err:
+        send_error_json(handler, 403, "bad_code", str(err))
+        return
+    except PairingClosed as err:
+        send_error_json(handler, 403, "pairing_closed", str(err))
+        return
+    send_json(handler, 200, result)
+
+
+def _cluster_ping(handler: RequestHandler) -> None:
+    """Route signee minimale : sert aux tests et aux issues suivantes."""
+    send_json(handler, 200, {"name": handler.server.engine.node_name, "version": VERSION})
+
+
+# Routes /cluster/* ouvertes (appairage) : pas de signature. Toute autre route /cluster/* est signee.
+CLUSTER_OPEN_PATHS = ("/cluster/join/start", "/cluster/join/finish")
+# Corps d'une requete /cluster/* : plafond, au-dela duquel 413.
+CLUSTER_BODY_MAX = 1024 * 1024
+# Au-dela du plafond, le corps annonce est vide jusqu'a cette taille avant fermeture.
+DRAIN_MAX = 8 * CLUSTER_BODY_MAX
+
 ROUTES: dict[tuple[str, str], Callable[[RequestHandler], None]] = {
     ("GET", "/health"): _health,
     ("GET", "/v1/models"): _models,
@@ -393,6 +488,12 @@ ROUTES: dict[tuple[str, str], Callable[[RequestHandler], None]] = {
     ("POST", "/admin/cancel"): _admin_cancel,
     ("POST", "/admin/stop"): _admin_stop,
     ("POST", "/admin/start"): _admin_start,
+    ("POST", "/admin/cluster/pairing-code"): _admin_pairing_code,
+    ("POST", "/admin/cluster/join"): _admin_cluster_join,
+    ("POST", "/admin/cluster/leave"): _admin_cluster_leave,
+    ("POST", "/cluster/join/start"): _cluster_join_start,
+    ("POST", "/cluster/join/finish"): _cluster_join_finish,
+    ("GET", "/cluster/ping"): _cluster_ping,
     ("POST", "/v1/chat/completions"): _chat_completions,
     ("POST", "/v1/messages"): _messages,
 }
@@ -405,6 +506,8 @@ class _Server(ThreadingHTTPServer):
 class RequestHandler(BaseHTTPRequestHandler):
     body: dict[str, Any] | None = None  # corps JSON d'un POST ; None si vide ou autre methode
     query: dict[str, str] = {}  # premiere valeur de chaque parametre de la chaine de requete
+    raw_body: bytes = b""  # corps brut, lu une seule fois (signature des routes /cluster/*)
+    _raw_read: bool = False
 
     def log_message(self, format: str, *args: Any) -> None:
         """Pas de trace par requete sur stderr."""
@@ -423,11 +526,19 @@ class RequestHandler(BaseHTTPRequestHandler):
 
     def _handle(self, method: str) -> None:
         self.body = None
+        self.raw_body = b""
+        self._raw_read = False
         parts = urlsplit(self.path)
         path = parts.path
         if path.startswith("/admin/") and not _is_loopback(self.client_address[0]):
             send_error_json(self, 403, "forbidden", "reserve aux appels locaux")
             return
+        # /cluster/* : corps brut plafonne, puis signature (sauf l'appairage, ouvert).
+        if path.startswith("/cluster/"):
+            if not self._read_raw(CLUSTER_BODY_MAX):
+                return
+            if path not in CLUSTER_OPEN_PATHS and not self._cluster_signed(method):
+                return
         # Controle d'acces avant la lecture du corps et avant le routage.
         api_key = self.server.engine.config.api_key
         if api_key and path.startswith("/v1/") and not _key_matches(self, api_key):
@@ -442,8 +553,26 @@ class RequestHandler(BaseHTTPRequestHandler):
             return
         route(self)
 
-    def _read_body(self) -> bool:
-        """Lit le corps d'un POST et le decode en objet JSON. Faux si invalide (400 deja envoye)."""
+    def _cluster_signed(self, method: str) -> bool:
+        """Vrai si la requete est signee avec le secret de grappe. Sinon 401 deja envoye."""
+        ok = verify(
+            self.server.engine.config.cluster_secret,
+            method,
+            self.path,
+            self.raw_body,
+            self.headers.get("X-One-Timestamp"),
+            self.headers.get("X-One-Signature"),
+            time.time(),
+        )
+        if not ok:
+            message = "signature absente, invalide ou horodatage hors fenêtre"
+            send_error_json(self, 401, "bad_signature", message)
+        return ok
+
+    def _read_raw(self, limit: int | None) -> bool:
+        """Lit le corps brut, une seule fois. Faux si refuse (400 ou 413 deja envoye)."""
+        if self._raw_read:
+            return True
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
@@ -451,11 +580,25 @@ class RequestHandler(BaseHTTPRequestHandler):
         if length < 0:
             send_error_json(self, 400, "invalid_request_error", "Content-Length invalide")
             return False
-        raw = self.rfile.read(length) if length else b""
-        if not raw:
+        if limit is not None and length > limit:
+            send_error_json(self, 413, "payload_too_large", f"corps limité à {limit} octets")
+            # Corps annoncé vidé (borné) avant fermeture : sinon la fermeture réinitialise la connexion.
+            self.close_connection = True
+            if length <= DRAIN_MAX:
+                self.rfile.read(length)
+            return False
+        self.raw_body = self.rfile.read(length) if length else b""
+        self._raw_read = True
+        return True
+
+    def _read_body(self) -> bool:
+        """Decode le corps d'un POST en objet JSON. Faux si invalide (400 deja envoye)."""
+        if not self._read_raw(None):
+            return False
+        if not self.raw_body:
             return True
         try:
-            body = json.loads(raw.decode("utf-8"))
+            body = json.loads(self.raw_body.decode("utf-8"))
         except ValueError:
             send_error_json(self, 400, "invalid_request_error", "corps JSON invalide")
             return False

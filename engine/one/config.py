@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 MODES = ("normal", "replica", "decision")
 ROLES = ("master", "replica")
+# Secret de grappe : 32 octets en hexadecimal.
+SECRET_RE = re.compile(r"[0-9a-fA-F]{64}")
 DEFAULT_CATALOG_URL = "https://raw.githubusercontent.com/Odyssai-eu/odyssai-one-models/main/models.json"
 
 
@@ -47,6 +50,10 @@ def _validate(cfg: Config) -> None:
         raise ValueError(f"port invalide : {cfg.port!r} (attendu : entier)")
     if not 1 <= cfg.port <= 65535:
         raise ValueError(f"port invalide : {cfg.port!r} (attendu : 1..65535)")
+    if cfg.cluster_secret is not None and not (
+        isinstance(cfg.cluster_secret, str) and SECRET_RE.fullmatch(cfg.cluster_secret)
+    ):
+        raise ValueError("cluster_secret invalide : 64 caractères hexadécimaux, ou null")
 
 
 def load(path: Path | str | None = None) -> Config:

@@ -2,20 +2,39 @@
 
 from __future__ import annotations
 
+import hmac
+import http.client
 import ipaddress
 import json
 import os
+import re
+import secrets
 import socket
 import sys
 import threading
+import time
+import urllib.error
+import urllib.request
 from collections.abc import Callable, Iterator
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
 from one import VERSION, discovery, models
 from one.activity import Activity
 from one.catalog import Catalog
+from one.cluster_auth import (
+    JoinFailed,
+    Pairing,
+    dh_keypair,
+    dh_shared,
+    new_secret,
+    parse_public,
+    proof,
+    seal,
+    session_key,
+    unseal,
+)
 from one.config import Config
 from one.config import save as write_config
 from one.download import Downloads, UnknownModel
@@ -90,6 +109,76 @@ class UntrustedCode(Exception):
         self.files = files
 
 
+class PairingClosed(Exception):
+    """Aucun code d'appairage actif sur ce master. Renvoyee en 403 (`pairing_closed`)."""
+
+
+class BadSession(Exception):
+    """Session d'appairage inconnue ou expiree. Renvoyee en 403 (`bad_session`)."""
+
+
+class BadCode(Exception):
+    """Preuve du replica fausse : le code d'appairage est mauvais. Renvoyee en 403 (`bad_code`)."""
+
+
+# Sessions d'appairage cote master : duree de vie, et nombre maximal gardes en memoire.
+JOIN_SESSION_TTL_S = 30.0
+JOIN_SESSIONS_MAX = 8
+# Nom d'hote ou adresse IPv4 : le master se joint par `hote:port`, en http simple.
+_MASTER_HOST_RE = re.compile(r"[A-Za-z0-9.\-]+")
+
+
+@dataclass
+class JoinSession:
+    """Etat cote master d'un appairage en cours, entre `join/start` et `join/finish`."""
+
+    private: int
+    public_server: int
+    public_client: int
+    expires_at: float
+
+
+def _split_master(master: str) -> tuple[str, int]:
+    """`hote:port` -> (hote, port). Leve ValueError si la forme n'est pas celle-la."""
+    host, sep, port_text = master.rpartition(":")
+    if not sep or _MASTER_HOST_RE.fullmatch(host) is None or not port_text.isdigit():
+        raise ValueError("master : forme hôte:port attendue")
+    port = int(port_text)
+    if not 1 <= port <= 65535:
+        raise ValueError(f"master : port invalide : {port}")
+    return host, port
+
+
+def _refusal_message(err: urllib.error.HTTPError) -> str:
+    """Message lisible d'une reponse d'erreur du master. Jamais le corps brut."""
+    try:
+        obj = json.loads(err.read().decode("utf-8"))
+        kind = obj["error"]["type"]
+    except (OSError, ValueError, KeyError, TypeError):
+        kind = "inconnu"
+    return f"le master a refusé l'appairage (HTTP {err.code}, {kind})"
+
+
+def _post_json(url: str, payload: dict, timeout_s: float) -> dict:
+    """POST JSON non signe vers le master. Toute erreur reseau, refus ou reponse invalide : JoinFailed."""
+    data = json.dumps(payload).encode("utf-8")
+    req = urllib.request.Request(url, data=data, method="POST", headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout_s) as resp:
+            raw = resp.read()
+    except urllib.error.HTTPError as err:
+        raise JoinFailed(_refusal_message(err)) from None
+    except (OSError, http.client.HTTPException) as err:
+        raise JoinFailed(f"master injoignable : {err}") from None
+    try:
+        obj = json.loads(raw.decode("utf-8"))
+    except ValueError:
+        raise JoinFailed("réponse du master illisible") from None
+    if not isinstance(obj, dict):
+        raise JoinFailed("réponse du master illisible")
+    return obj
+
+
 def _default_runner_factory(path: str) -> Runner:
     return Runner(*runner_command(sys.executable, path))
 
@@ -142,6 +231,13 @@ class Engine:
         self._node_name = node_name or socket.gethostname().removesuffix(".local")
         self.advertiser: discovery.Advertiser | None = None
         self.browser: discovery.Browser | None = None
+        # Appairage cote master : code actif, et sessions `join/start` en attente de `join/finish`.
+        self.pairing = Pairing()
+        self.join_sessions: dict[str, JoinSession] = {}
+
+    @property
+    def node_name(self) -> str:
+        return self._node_name
 
     @property
     def loading(self) -> bool:
@@ -173,6 +269,8 @@ class Engine:
             "error": self.error,
             "restart_required": self.restart_required(),
             "endpoint": self.endpoint(),
+            "cluster": discovery.cluster_tag(self.config.cluster_secret),
+            "role": self.config.role,
         }
 
     def restart_required(self) -> bool:
@@ -351,6 +449,101 @@ class Engine:
         data["api_key_set"] = bool(self.config.api_key)
         data["published"] = self.config.host == PUBLISHED_HOST
         return data
+
+    # --- appairage et secret de grappe ----------------------------------------------------------
+
+    def set_cluster_secret(self, secret: str | None) -> None:
+        """Pose (ou efface, avec None) le secret de grappe, sauve, et republie le TXT Bonjour."""
+        with self._lock:
+            self.config.cluster_secret = secret
+            self._save_config()
+        self._refresh_advertisement()
+
+    def _prune_join_sessions(self, now: float) -> None:
+        """Retire les sessions expirees. A appeler sous `_lock`."""
+        for session_id in [k for k, s in self.join_sessions.items() if s.expires_at <= now]:
+            del self.join_sessions[session_id]
+
+    def start_join(self, client_public: int) -> tuple[str, int]:
+        """Cote master, `join/start` : ouvre une session. Rend (identifiant, cle publique du serveur).
+
+        Leve `PairingClosed` s'il n'y a aucun code actif.
+        """
+        with self._lock:
+            if self.pairing.active_code() is None:
+                raise PairingClosed("aucun code d'appairage actif")
+            now = time.time()
+            self._prune_join_sessions(now)
+            if len(self.join_sessions) >= JOIN_SESSIONS_MAX:
+                oldest = min(self.join_sessions, key=lambda k: self.join_sessions[k].expires_at)
+                del self.join_sessions[oldest]
+            private, public = dh_keypair()
+            session_id = secrets.token_hex(16)
+            self.join_sessions[session_id] = JoinSession(
+                private, public, client_public, now + JOIN_SESSION_TTL_S
+            )
+            return session_id, public
+
+    def finish_join(self, session_id: str, client_proof: str) -> dict:
+        """Cote master, `join/finish` : verifie la preuve du replica, puis rend la preuve et le secret scelle.
+
+        Une session ne sert qu'une fois. Preuve fausse : echec du code, session detruite (`BadCode`).
+        Leve `BadSession` (inconnue ou expiree) ou `PairingClosed` (plus de code actif).
+        """
+        with self._lock:
+            self._prune_join_sessions(time.time())
+            session = self.join_sessions.pop(session_id, None)
+            if session is None:
+                raise BadSession("session d'appairage inconnue ou expirée")
+            code = self.pairing.active_code()
+            if code is None:
+                raise PairingClosed("aucun code d'appairage actif")
+            shared = dh_shared(session.private, session.public_client)
+            key = session_key(shared, code, session.public_client, session.public_server)
+            if not hmac.compare_digest(client_proof.encode("utf-8"), proof(key, "client").encode("ascii")):
+                self.pairing.record_failure()
+                raise BadCode("code d'appairage incorrect")
+            if not self.config.cluster_secret:
+                self.set_cluster_secret(new_secret())
+            self.pairing.consume()
+            return {"proof": proof(key, "server"), "sealed": seal(key, self.config.cluster_secret)}
+
+    def join_cluster(self, master: str, code: str, timeout_s: float = 10) -> None:
+        """Cote replica : s'appaire au master `hote:port` avec le code affiche, puis pose le secret.
+
+        Le code et le secret ne sont jamais envoyes en clair. Leve ValueError (forme de `master`) ou
+        `JoinFailed` (reseau, refus, preuve du master invalide).
+        """
+        host, port = _split_master(master)
+        base = f"http://{host}:{port}"
+        private, public = dh_keypair()
+        started = _post_json(
+            base + "/cluster/join/start", {"name": self._node_name, "public": hex(public)}, timeout_s
+        )
+        try:
+            session_id = started["session"]
+            server_public = parse_public(started["public"])
+            if not isinstance(session_id, str):
+                raise ValueError("session : chaîne attendue")
+            shared = dh_shared(private, server_public)
+        except (KeyError, TypeError, ValueError) as err:
+            raise JoinFailed(f"réponse du master invalide : {err}") from None
+        key = session_key(shared, code, public, server_public)
+        finished = _post_json(
+            base + "/cluster/join/finish",
+            {"session": session_id, "proof": proof(key, "client")},
+            timeout_s,
+        )
+        server_proof = finished.get("proof")
+        if not isinstance(server_proof, str) or not hmac.compare_digest(
+            server_proof.encode("utf-8"), proof(key, "server").encode("ascii")
+        ):
+            raise JoinFailed("preuve du master invalide : code d'appairage incorrect ou master usurpé")
+        try:
+            secret = unseal(key, finished.get("sealed"))
+        except (TypeError, ValueError) as err:
+            raise JoinFailed(f"secret scellé invalide : {err}") from None
+        self.set_cluster_secret(secret)
 
     def set_autoload(self, value: bool) -> None:
         with self._lock:
