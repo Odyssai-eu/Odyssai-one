@@ -10,6 +10,7 @@ import argparse
 import hmac
 import json
 import os
+import secrets
 import sys
 import time
 from collections.abc import Callable, Iterator
@@ -110,6 +111,18 @@ def _admin_models_local(handler: RequestHandler) -> None:
 
 def _admin_config_get(handler: RequestHandler) -> None:
     send_json(handler, 200, handler.server.engine.public_config())
+
+
+def _admin_api_key_get(handler: RequestHandler) -> None:
+    """La cle d'API en clair, pour que l'app la montre a l'utilisateur. Boucle locale seulement."""
+    send_json(handler, 200, {"api_key": handler.server.engine.config.api_key})
+
+
+def _admin_api_key_new(handler: RequestHandler) -> None:
+    """Tire une nouvelle cle d'API, la sauve et la rend. L'ancienne cesse de marcher aussitot."""
+    key = secrets.token_urlsafe(32)
+    handler.server.engine.update_config(api_key=key)
+    send_json(handler, 200, {"api_key": key})
 
 
 def _admin_catalog(handler: RequestHandler) -> None:
@@ -858,6 +871,8 @@ ROUTES: dict[tuple[str, str], Callable[[RequestHandler], None]] = {
     ("GET", "/admin/peers"): _admin_peers,
     ("GET", "/admin/models/local"): _admin_models_local,
     ("GET", "/admin/config"): _admin_config_get,
+    ("GET", "/admin/api-key"): _admin_api_key_get,
+    ("POST", "/admin/api-key"): _admin_api_key_new,
     ("POST", "/admin/config"): _admin_config_set,
     ("GET", "/admin/catalog"): _admin_catalog,
     ("POST", "/admin/catalog/refresh"): _admin_catalog_refresh,

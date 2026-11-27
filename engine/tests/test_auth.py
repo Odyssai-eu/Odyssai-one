@@ -18,6 +18,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 import one.app as app
+import one.server as server_module
 import pytest
 from one import config as cfgmod
 from one.app import Engine
@@ -382,3 +383,24 @@ def test_a_port_given_on_the_command_line_does_not_ask_for_a_restart():
     assert engine.restart_required() is False
     engine.config.host = "0.0.0.0"
     assert engine.restart_required() is True
+
+
+def test_the_app_can_read_and_renew_the_api_key_on_loopback(start, config_path, monkeypatch):
+    engine, base = start(config_path=config_path)
+    assert js(base, "GET", "/admin/api-key")[2] == {"api_key": None}
+
+    status, _, made = js(base, "POST", "/admin/api-key", {})
+    key = made["api_key"]
+    assert status == 200 and len(key) >= 32
+    assert js(base, "GET", "/admin/api-key")[2] == {"api_key": key}
+    assert cfgmod.load(config_path).api_key == key
+    assert js(base, "GET", "/v1/models")[0] == 401
+    assert js(base, "GET", "/v1/models", headers=auth(key))[0] == 200
+
+    renewed = js(base, "POST", "/admin/api-key", {})[2]["api_key"]
+    assert renewed != key
+    assert js(base, "GET", "/v1/models", headers=auth(key))[0] == 401
+
+    monkeypatch.setattr(server_module, "_is_loopback", lambda host: False)
+    assert js(base, "GET", "/admin/api-key")[0] == 403
+    assert js(base, "POST", "/admin/api-key", {})[0] == 403
