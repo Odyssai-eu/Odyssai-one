@@ -136,7 +136,8 @@ public final class EngineProcess {
 
         let process = Process()
         process.executableURL = location.python
-        process.arguments = ["-m", "one.server", "--port", String(port), "--host", "127.0.0.1"]
+        // Pas de `--host` : le serveur lit `host` dans sa configuration (127.0.0.1 par défaut, 0.0.0.0 en replica).
+        process.arguments = ["-m", "one.server", "--port", String(port)]
         var environment = ProcessInfo.processInfo.environment
         environment["PYTHONPATH"] = location.engine.path
         if let mlxvlmPython = location.mlxvlmPython {

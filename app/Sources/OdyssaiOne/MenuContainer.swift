@@ -10,13 +10,15 @@ struct MenuContainer: View {
 
     var body: some View {
         let commands = engine.commands
+        let replica = engine.replicaStore
         MenuView(
             engine: engine.state,
             dashboard: engine.dashboardModel?.dashboard,
             events: engine.dashboardModel?.events ?? [],
             version: AppVersion.display(info: Bundle.main.infoDictionary),
-            commandError: commands?.lastError,
-            busy: commands?.isBusy ?? false,
+            commandError: commands?.lastError ?? engine.setupError,
+            busy: (commands?.isBusy ?? false) || engine.isEnteringReplica,
+            replica: replicaPanel(replica),
             onCommand: { command in
                 Task { await commands?.perform(command) }
             },
@@ -29,7 +31,37 @@ struct MenuContainer: View {
                 NSApplication.shared.activate(ignoringOtherApps: true)
             },
             onRestart: { engine.restart() },
-            onQuit: { NSApplication.shared.terminate(nil) }
+            onQuit: { NSApplication.shared.terminate(nil) },
+            onEnterReplica: { engine.enterReplicaMode() },
+            onRole: { role in
+                Task { await replica?.setRole(role) }
+            },
+            onNewPairingCode: {
+                Task { await replica?.newPairingCode() }
+            },
+            onJoin: { peer, code in
+                Task { await replica?.join(master: peer, code: code) }
+            },
+            onLeave: {
+                Task { await replica?.leave() }
+            }
+        )
+    }
+
+    /// Valeurs du bloc « Grappe », seulement quand le serveur est en mode replica.
+    private func replicaPanel(_ store: ReplicaStore?) -> ReplicaPanel? {
+        guard let store, engine.dashboardModel?.dashboard.state?.mode == "replica" else {
+            return nil
+        }
+        return ReplicaPanel(
+            role: store.role,
+            cluster: store.cluster,
+            rows: store.rows,
+            masters: store.masters,
+            pairing: store.pairing,
+            syncText: store.syncText,
+            lastError: store.lastError,
+            needsRestart: store.needsRestart
         )
     }
 }

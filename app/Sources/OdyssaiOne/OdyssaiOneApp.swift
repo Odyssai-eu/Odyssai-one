@@ -70,9 +70,17 @@ final class EngineHost {
     private(set) var commands: CommandCenter?
     /// Fenêtre Modèles : existe dès que le processus a été lancé (son port est alors connu).
     private(set) var models: ModelsStore?
+    /// État de la grappe : existe tant que le tableau de bord existe ; sondé seulement en mode replica.
+    private(set) var replicaStore: ReplicaStore?
+    /// Dernier échec du passage en mode replica, effacé après quelques secondes.
+    private(set) var setupError: String?
+    /// Passage en mode replica en cours (les commandes du menu attendent).
+    private(set) var isEnteringReplica = false
+    @ObservationIgnored private var setupErrorTask: Task<Void, Never>?
 
     init() {
         observeDashboard()
+        observeReplicaMode()
     }
 
     var state: EngineState {
@@ -115,10 +123,42 @@ final class EngineHost {
         Task { await process.restart() }
     }
 
+    /// Passe en mode replica : confirmation faite par l'utilisateur, puis séquence complète (clé, publication,
+    /// mode, redémarrage du moteur). Un échec s'affiche dans le menu.
+    func enterReplicaMode() {
+        guard let process, !isEnteringReplica else {
+            return
+        }
+        isEnteringReplica = true
+        let client = EngineClient(baseURL: process.baseURL, timeout: 10)
+        Task {
+            defer { isEnteringReplica = false }
+            do {
+                try await ReplicaSetup.enterReplicaMode(client: client, restart: { await process.restart() })
+            } catch {
+                showSetupError(CommandCenter.message(for: error))
+            }
+        }
+    }
+
+    private func showSetupError(_ message: String) {
+        setupError = message
+        setupErrorTask?.cancel()
+        setupErrorTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else {
+                return
+            }
+            self?.setupError = nil
+        }
+    }
+
     func stopForQuit() {
         dashboardModel?.stop()
         dashboardModel = nil
         commands = nil
+        replicaStore?.stop()
+        replicaStore = nil
         models?.stop()
         models = nil
         process?.stopForQuit()
@@ -143,12 +183,34 @@ final class EngineHost {
         }
     }
 
+    /// Sondage de la grappe actif seulement quand le serveur est en mode replica.
+    private func observeReplicaMode() {
+        withObservationTracking {
+            _ = dashboardModel?.dashboard.state?.mode
+        } onChange: { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.syncReplica()
+                self?.observeReplicaMode()
+            }
+        }
+    }
+
+    private func syncReplica() {
+        if dashboardModel?.dashboard.state?.mode == "replica" {
+            replicaStore?.start()
+        } else {
+            replicaStore?.stop()
+        }
+    }
+
     /// Tableau de bord actif quand le processus tourne, arrêté dès qu'il ne tourne plus.
     private func syncDashboard() {
         guard let process, process.state == .running else {
             dashboardModel?.stop()
             dashboardModel = nil
             commands = nil
+            replicaStore?.stop()
+            replicaStore = nil
             return
         }
         guard dashboardModel == nil else {
@@ -159,5 +221,7 @@ final class EngineHost {
         dashboardModel = model
         // Les commandes ont un délai plus long que les lectures d'état : un arrêt ou un déchargement peut prendre du temps.
         commands = CommandCenter(client: EngineClient(baseURL: process.baseURL, timeout: 10), dashboard: model)
+        replicaStore = ReplicaStore(client: EngineClient(baseURL: process.baseURL, timeout: 10))
+        syncReplica()
     }
 }

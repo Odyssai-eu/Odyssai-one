@@ -1,8 +1,11 @@
 import OneKit
 import SwiftUI
 
-/// Contenu du menu : en-tête, état, infos, commandes, mode, activité, Quitter. La vue ne lit aucun objet
-/// observable : les données arrivent par paramètres, les actions repartent par fermetures.
+/// Hauteur maximale du menu, en points. Au-delà, le contenu au-dessus de « Quitter » défile.
+let menuMaxHeight: CGFloat = 640
+
+/// Contenu du menu : en-tête, état, infos, commandes, mode, grappe (replica), activité, Modèles, Quitter.
+/// La vue ne lit aucun objet observable : les données arrivent par paramètres, les actions repartent par fermetures.
 public struct MenuView: View {
     /// Processus du serveur (démarrage, marche, panne…).
     public var engine: EngineState
@@ -14,11 +17,23 @@ public struct MenuView: View {
     public var commandError: String?
     /// Une commande ou un changement de mode est en cours.
     public var busy: Bool
+    /// Bloc « Grappe » ; affiché seulement quand le serveur est en mode replica.
+    public var replica: ReplicaPanel?
     public var onCommand: (Command) -> Void
     public var onMode: (String) -> Void
     public var onModels: () -> Void
     public var onRestart: () -> Void
     public var onQuit: () -> Void
+    /// Confirmée dans l'alerte de passage en mode replica : appelle la séquence de bascule.
+    public var onEnterReplica: () -> Void
+    public var onRole: (String) -> Void
+    public var onNewPairingCode: () -> Void
+    public var onJoin: (Peer, String) -> Void
+    public var onLeave: () -> Void
+
+    @State private var confirmReplica = false
+    @State private var contentHeight: CGFloat = 0
+    @State private var footerHeight: CGFloat = 0
 
     public init(
         engine: EngineState,
@@ -27,11 +42,17 @@ public struct MenuView: View {
         version: String,
         commandError: String?,
         busy: Bool,
+        replica: ReplicaPanel? = nil,
         onCommand: @escaping (Command) -> Void,
         onMode: @escaping (String) -> Void,
         onModels: @escaping () -> Void,
         onRestart: @escaping () -> Void,
-        onQuit: @escaping () -> Void
+        onQuit: @escaping () -> Void,
+        onEnterReplica: @escaping () -> Void = {},
+        onRole: @escaping (String) -> Void = { _ in },
+        onNewPairingCode: @escaping () -> Void = {},
+        onJoin: @escaping (Peer, String) -> Void = { _, _ in },
+        onLeave: @escaping () -> Void = {}
     ) {
         self.engine = engine
         self.dashboard = dashboard
@@ -39,14 +60,57 @@ public struct MenuView: View {
         self.version = version
         self.commandError = commandError
         self.busy = busy
+        self.replica = replica
         self.onCommand = onCommand
         self.onMode = onMode
         self.onModels = onModels
         self.onRestart = onRestart
         self.onQuit = onQuit
+        self.onEnterReplica = onEnterReplica
+        self.onRole = onRole
+        self.onNewPairingCode = onNewPairingCode
+        self.onJoin = onJoin
+        self.onLeave = onLeave
     }
 
     public var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ScrollView(.vertical) {
+                sections
+                    .background(GeometryReader { proxy in
+                        Color.clear.preference(key: ContentHeightKey.self, value: proxy.size.height)
+                    })
+            }
+            .frame(height: scrollHeight)
+            .onPreferenceChange(ContentHeightKey.self) { contentHeight = $0 }
+            footer
+                .background(GeometryReader { proxy in
+                    Color.clear.preference(key: FooterHeightKey.self, value: proxy.size.height)
+                })
+                .onPreferenceChange(FooterHeightKey.self) { footerHeight = $0 }
+        }
+        .padding(12)
+        .frame(width: 320, alignment: .leading)
+        .alert(ReplicaCopy.title, isPresented: $confirmReplica) {
+            Button(ReplicaCopy.cancel, role: .cancel) {}
+            Button(ReplicaCopy.activate, action: onEnterReplica)
+        } message: {
+            Text(ReplicaCopy.message)
+        }
+    }
+
+    /// Hauteur de la zone défilante : le contenu, plafonné pour que le menu entier tienne dans 640 points
+    /// (marges de 12 points de chaque côté, 10 points d'espacement, pied de menu mesuré).
+    private var scrollHeight: CGFloat? {
+        guard contentHeight > 0 else {
+            return nil
+        }
+        let available = menuMaxHeight - 24 - 10 - footerHeight
+        return min(contentHeight, available)
+    }
+
+    /// Tout ce qui est au-dessus de « Quitter ».
+    private var sections: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
             if let dashboard {
@@ -77,7 +141,18 @@ public struct MenuView: View {
                         .lineLimit(3)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                ModeSelector(state: dashboard.state, busy: busy, onMode: onMode)
+                ModeSelector(state: dashboard.state, busy: busy, onMode: requestMode)
+                if let replica, dashboard.state?.mode == "replica" {
+                    Divider()
+                    ReplicaSection(
+                        panel: replica,
+                        onRole: onRole,
+                        onNewCode: onNewPairingCode,
+                        onJoin: onJoin,
+                        onLeave: onLeave,
+                        onRestart: onRestart
+                    )
+                }
                 Divider()
                 Text("Activité")
                     .font(.subheadline.bold())
@@ -87,11 +162,24 @@ public struct MenuView: View {
             }
             Divider()
             ModelsRow(action: onModels)
+        }
+    }
+
+    /// Pied fixe : « Quitter », toujours visible.
+    private var footer: some View {
+        VStack(alignment: .leading, spacing: 10) {
             Divider()
             QuitRow(action: onQuit)
         }
-        .padding(12)
-        .frame(width: 320, alignment: .leading)
+    }
+
+    /// Le passage en replica ouvre d'abord la confirmation ; les autres modes changent tout de suite.
+    private func requestMode(_ mode: String) {
+        if mode == "replica" {
+            confirmReplica = true
+        } else {
+            onMode(mode)
+        }
     }
 
     private var header: some View {
@@ -120,6 +208,22 @@ public struct MenuView: View {
             return (dashboard.statusText, dashboard.health.tint)
         }
         return (engine.label, engine.tint)
+    }
+}
+
+private struct ContentHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
+    }
+}
+
+private struct FooterHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = max(value, nextValue())
     }
 }
 

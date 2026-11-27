@@ -10,6 +10,7 @@ private struct FakeEngine {
     var python: URL { directory.appendingPathComponent("fake-python") }
     var pidFile: URL { directory.appendingPathComponent("pid") }
     var envFile: URL { directory.appendingPathComponent("env") }
+    var argsFile: URL { directory.appendingPathComponent("args") }
     var runsFile: URL { directory.appendingPathComponent("runs") }
 
     static func make() throws -> FakeEngine {
@@ -67,6 +68,7 @@ private struct FakeEngine {
         echo started >> '\(dir)/runs'
         printf '%s\\n' "$PYTHONPATH" > '\(dir)/env'
         printf '%s\\n' "$ODYSSAI_ONE_PYTHON_MLXVLM" >> '\(dir)/env'
+        printf '%s\\n' "$@" > '\(dir)/args'
         exec /usr/bin/python3 '\(dir)/server.py' "$@"
 
         """
@@ -188,6 +190,26 @@ struct EngineProcessTests {
         #expect(lines.count >= 2)
         #expect(lines.first == fake.directory.path)
         #expect(lines.dropFirst().first == "/opt/mlx/python")
+        await engine.stop()
+    }
+
+    @Test("l'enfant ne reçoit pas --host : le serveur lit son hôte dans sa configuration")
+    func childGetsNoHostArgument() async throws {
+        let fake = try FakeEngine.make()
+        defer { fake.remove() }
+        try fake.install(fake.healthyScript())
+        let port = freePort()
+        let engine = EngineProcess(location: fake.location(), port: port, healthInterval: 0.05)
+
+        engine.start()
+        let reached = await waitUntil { engine.state == .running }
+        #expect(reached)
+
+        let arguments = try String(contentsOf: fake.argsFile, encoding: .utf8)
+            .split(separator: "\n")
+            .map(String.init)
+        #expect(!arguments.contains("--host"))
+        #expect(arguments == ["-m", "one.server", "--port", String(port)])
         await engine.stop()
     }
 

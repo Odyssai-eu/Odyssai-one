@@ -70,6 +70,14 @@ enum OneSnapshot {
         // Laisse tourner la boucle d'événements : SwiftUI finalise la mise en page et les contrôles natifs.
         RunLoop.main.run(until: Date().addingTimeInterval(0.2))
         host.layoutSubtreeIfNeeded()
+        // Une mesure faite pendant la mise en page (préférences de hauteur) peut changer la hauteur : on recale.
+        let settled = ceil(host.fittingSize.height)
+        if settled > 0, settled != height {
+            window.setContentSize(NSSize(width: snapshot.width, height: settled))
+            host.frame = NSRect(x: 0, y: 0, width: snapshot.width, height: settled)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.2))
+            host.layoutSubtreeIfNeeded()
+        }
 
         guard let bitmap = host.bitmapImageRepForCachingDisplay(in: host.bounds) else {
             throw SnapshotError.renderFailed(snapshot.name)

@@ -11,7 +11,7 @@ struct Snapshot {
     let view: AnyView
 
     /// Toutes les captures : le menu, puis la fenêtre Modèles et ses feuilles.
-    static let all: [Snapshot] = Scenario.all.map { $0.snapshot } + ModelsScenarios.all
+    static let all: [Snapshot] = Scenario.all.map { $0.snapshot } + ModelsScenarios.all + ReplicaScenarios.all
 }
 
 /// Un scénario : tout ce que le menu reçoit en paramètres, en dur, avec des valeurs d'exemple réalistes.
