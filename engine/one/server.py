@@ -7,8 +7,9 @@ Les routes `/admin/*` ne repondent qu'aux appels de bouclage (voir `_is_loopback
 from __future__ import annotations
 
 import argparse
-import ipaddress
+import hmac
 import json
+import sys
 import time
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -16,17 +17,19 @@ from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
 from one import VERSION, anthropic, chat, reasoning
-from one.app import Busy, Engine, Stopped, TooLarge
+from one.app import Busy, Engine, Stopped, TooLarge, is_loopback
 from one.config import default_path
 from one.config import load as load_config
 from one.supervisor import RunnerError
 
 
-def send_json(handler: RequestHandler, status: int, obj: Any) -> None:
+def send_json(handler: RequestHandler, status: int, obj: Any, headers: dict[str, str] | None = None) -> None:
     body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
     handler.send_response(status)
     handler.send_header("Content-Type", "application/json; charset=utf-8")
     handler.send_header("Content-Length", str(len(body)))
+    for name, value in (headers or {}).items():
+        handler.send_header(name, value)
     handler.end_headers()
     handler.wfile.write(body)
 
@@ -35,15 +38,36 @@ def send_error_json(handler: RequestHandler, status: int, type_: str, message: s
     send_json(handler, status, {"error": {"message": message, "type": type_}})
 
 
-def _is_loopback(host: str) -> bool:
-    """Vrai pour une adresse de bouclage IPv4 ou IPv6, y compris ::ffff:127.x.x.x."""
-    try:
-        addr = ipaddress.ip_address(host)
-    except ValueError:
-        return False
-    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
-        addr = addr.ipv4_mapped
-    return addr.is_loopback
+# Alias gardé sous ce nom : `_handle` et les tests passent par lui.
+_is_loopback = is_loopback
+
+
+def _presented_keys(handler: RequestHandler) -> list[str]:
+    """Cles presentees par le client : `Authorization: Bearer <cle>` et/ou `x-api-key: <cle>`."""
+    keys = []
+    scheme, _, token = (handler.headers.get("Authorization") or "").partition(" ")
+    if scheme.lower() == "bearer" and token.strip():
+        keys.append(token.strip())
+    x_key = handler.headers.get("x-api-key")
+    if x_key and x_key.strip():
+        keys.append(x_key.strip())
+    return keys
+
+
+def _key_matches(handler: RequestHandler, expected: str) -> bool:
+    """Comparaison en temps constant, sur des octets. Jamais `==`."""
+    want = expected.encode("utf-8")
+    return any(hmac.compare_digest(got.encode("utf-8"), want) for got in _presented_keys(handler))
+
+
+def _send_unauthorized(handler: RequestHandler, path: str) -> None:
+    """401 au format de la famille de la route : Anthropic pour /v1/messages, OpenAI sinon."""
+    message = "clé d'API absente ou invalide"
+    headers = {"WWW-Authenticate": "Bearer"}
+    if path == "/v1/messages":
+        send_json(handler, 401, anthropic.error_body("authentication_error", message), headers)
+    else:
+        send_json(handler, 401, {"error": {"message": message, "type": "invalid_api_key"}}, headers)
 
 
 def _health(handler: RequestHandler) -> None:
@@ -67,7 +91,7 @@ def _admin_config_get(handler: RequestHandler) -> None:
 
 
 # Seuls reglages modifiables par POST /admin/config.
-CONFIG_KEYS = ("autoload",)
+CONFIG_KEYS = ("autoload", "publish", "api_key")
 
 
 def _admin_config_set(handler: RequestHandler) -> None:
@@ -77,11 +101,12 @@ def _admin_config_set(handler: RequestHandler) -> None:
             message = f"reglage inconnu ou non modifiable : {key}"
             send_error_json(handler, 400, "invalid_request_error", message)
             return
-    autoload = body.get("autoload")
-    if not isinstance(autoload, bool):
-        send_error_json(handler, 400, "invalid_request_error", "autoload : un booleen attendu")
+    # Validation complete dans Engine.update_config : une valeur refusee ne change rien.
+    try:
+        handler.server.engine.update_config(**body)
+    except ValueError as err:
+        send_error_json(handler, 400, "invalid_request_error", str(err))
         return
-    handler.server.engine.set_autoload(autoload)
     send_json(handler, 200, handler.server.engine.public_config())
 
 
@@ -325,6 +350,11 @@ class RequestHandler(BaseHTTPRequestHandler):
         if path.startswith("/admin/") and not _is_loopback(self.client_address[0]):
             send_error_json(self, 403, "forbidden", "reserve aux appels locaux")
             return
+        # Controle d'acces avant la lecture du corps et avant le routage.
+        api_key = self.server.engine.config.api_key
+        if api_key and path.startswith("/v1/") and not _key_matches(self, api_key):
+            _send_unauthorized(self, path)
+            return
         if method == "POST" and not self._read_body():
             return
         self.query = {key: values[0] for key, values in parse_qs(parts.query).items()}
@@ -362,6 +392,9 @@ def make_server(engine: Engine, host: str, port: int) -> _Server:
     """Construit le serveur sans le lancer. `port=0` : port libre, lu dans `server_address[1]`."""
     server = _Server((host, port), RequestHandler)
     server.engine = engine
+    # Adresse reelle d'ecoute : `/admin/state` compare la configuration a ces valeurs.
+    engine.listen_host = host
+    engine.listen_port = server.server_address[1]
     return server
 
 
@@ -371,6 +404,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default=cfg.host)
     parser.add_argument("--port", type=int, default=cfg.port)
     args = parser.parse_args(argv)
+    # Pas d'ecoute reseau sans secret : refus avant toute creation de moteur ou chargement de modele.
+    exposed = not (_is_loopback(args.host) or args.host == "localhost")
+    if exposed and not cfg.api_key and not cfg.cluster_secret:
+        sys.stderr.write(
+            f"refus d'écouter sur {args.host} sans clé d'API ni secret de grappe : "
+            "définir api_key dans la configuration, ou écouter sur 127.0.0.1\n"
+        )
+        return 2
     engine = Engine(cfg, config_path=default_path())
     engine.startup()
     server = make_server(engine, args.host, args.port)

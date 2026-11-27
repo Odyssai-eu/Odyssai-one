@@ -72,4 +72,5 @@ def save(config: Config, path: Path | str | None = None) -> None:
     payload["models_dir"] = str(payload["models_dir"])
     tmp = path.with_name(path.name + ".tmp")
     tmp.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+    os.chmod(tmp, 0o600)  # le fichier porte la cle d'API et le secret de grappe
     os.replace(tmp, path)

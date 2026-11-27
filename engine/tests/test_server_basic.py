@@ -89,7 +89,11 @@ def test_admin_state_without_runner(start_server):
         "tps": None,
         "error": None,
     }
-    assert _json(base + "/admin/state") == (200, expected)
+    status, state = _json(base + "/admin/state")
+    # restart_required et endpoint : couverts dans test_auth.py.
+    state.pop("restart_required")
+    state.pop("endpoint")
+    assert (status, state) == (200, expected)
 
 
 def test_admin_state_with_runner_and_error(start_server):
@@ -106,7 +110,11 @@ def test_admin_state_with_runner_and_error(start_server):
         "tps": 41.5,
         "error": "x",
     }
-    assert _json(base + "/admin/state") == (200, expected)
+    status, state = _json(base + "/admin/state")
+    # restart_required et endpoint : couverts dans test_auth.py.
+    state.pop("restart_required")
+    state.pop("endpoint")
+    assert (status, state) == (200, expected)
 
 
 @pytest.mark.parametrize(

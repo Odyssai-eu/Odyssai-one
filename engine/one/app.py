@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import ipaddress
+import socket
 import sys
 import threading
 from collections.abc import Callable, Iterator
 from dataclasses import asdict
 from pathlib import Path
+from typing import Any
 
 from one import VERSION, models
 from one.activity import Activity
@@ -18,6 +21,35 @@ from one.supervisor import Runner, RunnerError, runner_command
 SECRET_KEYS = ("api_key", "cluster_secret")
 
 LOADED_STATES = ("ready", "busy")
+
+# Adresses d'ecoute : publier = toutes les interfaces ; sinon boucle locale seule.
+PUBLISHED_HOST = "0.0.0.0"
+LOCAL_HOST = "127.0.0.1"
+API_KEY_MIN_LENGTH = 16
+
+# Valeur par defaut de `update_config` : reglage absent de la requete (distinct de None, qui efface).
+_UNSET: Any = object()
+
+
+def is_loopback(host: str) -> bool:
+    """Vrai pour une adresse de bouclage IPv4 ou IPv6, y compris ::ffff:127.x.x.x."""
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return addr.is_loopback
+
+
+def local_ip() -> str:
+    """Adresse IPv4 de la machine sur le reseau local. Aucun paquet emis : un UDP connecte suffit."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("192.0.2.1", 9))
+            return sock.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
 
 
 class Busy(Exception):
@@ -56,6 +88,9 @@ class Engine:
         self.config = config
         # Fichier ou la configuration est ecrite. None : rien n'est ecrit sur disque.
         self.config_path = config_path
+        # Adresse reelle du serveur, posee par `make_server`. None tant qu'aucun serveur n'existe.
+        self.listen_host: str | None = None
+        self.listen_port: int | None = None
         self.runner = runner
         self.model_id = model_id
         # Dossier absolu du modele charge : son nom porte le nom du modele, meme quand l'id est une empreinte.
@@ -98,7 +133,23 @@ class Engine:
             "queue": runner.queue_depth if runner is not None else 0,
             "tps": runner.last_tps if runner is not None else None,
             "error": self.error,
+            "restart_required": self.restart_required(),
+            "endpoint": self.endpoint(),
         }
+
+    def restart_required(self) -> bool:
+        """Vrai si la configuration demande une autre adresse que celle ou le serveur ecoute."""
+        if self.listen_host is None or self.listen_port is None:
+            return False
+        return self.config.host != self.listen_host or self.config.port != self.listen_port
+
+    def endpoint(self) -> str | None:
+        """URL de l'API telle qu'un autre poste la joint. None sans serveur."""
+        if self.listen_host is None or self.listen_port is None:
+            return None
+        if is_loopback(self.listen_host):
+            return f"http://{LOCAL_HOST}:{self.listen_port}/v1"
+        return f"http://{local_ip()}:{self.listen_port}/v1"
 
     # --- cycle de vie du modele -------------------------------------------------------------
 
@@ -125,11 +176,41 @@ class Engine:
         for key in SECRET_KEYS:
             data.pop(key, None)
         data["models_dir"] = str(self.config.models_dir)
+        data["api_key_set"] = bool(self.config.api_key)
+        data["published"] = self.config.host == PUBLISHED_HOST
         return data
 
     def set_autoload(self, value: bool) -> None:
         with self._lock:
             self.config.autoload = value
+            self._save_config()
+
+    def update_config(self, autoload: Any = _UNSET, publish: Any = _UNSET, api_key: Any = _UNSET) -> None:
+        """Applique les reglages donnes (absents = inchanges) et sauve une seule fois.
+
+        Tout est valide avant la moindre modification : une valeur refusee ne change rien.
+        `api_key` None efface la cle. Leve ValueError (message pour le client) si la demande est invalide.
+        """
+        if autoload is _UNSET and publish is _UNSET and api_key is _UNSET:
+            raise ValueError("au moins une clé requise : autoload, publish ou api_key")
+        if autoload is not _UNSET and not isinstance(autoload, bool):
+            raise ValueError("autoload : un booléen attendu")
+        if publish is not _UNSET and not isinstance(publish, bool):
+            raise ValueError("publish : un booléen attendu")
+        if api_key is not _UNSET and api_key is not None:
+            if not isinstance(api_key, str) or len(api_key) < API_KEY_MIN_LENGTH:
+                raise ValueError(f"api_key : une chaîne d'au moins {API_KEY_MIN_LENGTH} caractères, ou null")
+        with self._lock:
+            host = self.config.host
+            if publish is not _UNSET:
+                host = PUBLISHED_HOST if publish else LOCAL_HOST
+            key = self.config.api_key if api_key is _UNSET else api_key
+            if host == PUBLISHED_HOST and not key and not self.config.cluster_secret:
+                raise ValueError("une clé d'API est requise pour publier")
+            if autoload is not _UNSET:
+                self.config.autoload = autoload
+            self.config.host = host
+            self.config.api_key = key
             self._save_config()
 
     def startup(self) -> None:

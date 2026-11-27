@@ -60,3 +60,9 @@ def test_odyssai_one_home_env_var(tmp_path, monkeypatch):
     assert default_path() == tmp_path / "config.json"
     cfg = load()
     assert isinstance(cfg, Config)
+
+
+def test_saved_config_is_readable_by_its_owner_only(tmp_path):
+    path = tmp_path / "config.json"
+    save(Config(api_key="k" * 20), path)
+    assert path.stat().st_mode & 0o777 == 0o600
