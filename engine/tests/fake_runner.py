@@ -13,7 +13,9 @@ Usage: fake_runner.py MODE
                un `overlap` est écrit si un gen arrive pendant un autre). Champs de requête :
                n_tokens (3), delay (0,02 s entre tokens), die_after (sortie après k tokens),
                fail (erreur au lieu de générer), echo_tool_calls (recopié dans done),
-               token_text (texte de chaque token, défaut "t<i>"), prompt_tokens (7, recopié
+               token_text (texte de chaque token, défaut "t<i>"), token_texts (liste, un texte
+               par token : prime sur token_text ; n_tokens vaut alors sa longueur par défaut),
+               prompt_tokens (7, recopié
                dans done), echo_request (true : done porte "echo", la commande gen reçue sans
                la clé cmd). Le done d'une génération terminée porte aussi "ntoks" (tokens émis).
                Consignes par session_id : si session_id vaut "test:<json>", les champs du JSON
@@ -49,7 +51,8 @@ def run_job(cmd, flag, jobs, jobs_lock):
     if cmd.get("fail"):
         finish({"event": "error", "id": rid, "error": "boom"})
         return
-    n = cmd.get("n_tokens", 3)
+    texts = cmd.get("token_texts")
+    n = cmd.get("n_tokens", len(texts) if texts is not None else 3)
     delay = cmd.get("delay", 0.02)
     die_after = cmd.get("die_after")
     emitted = 0
@@ -59,7 +62,8 @@ def run_job(cmd, flag, jobs, jobs_lock):
         if flag.is_set():
             finish({"event": "done", "id": rid, "finish_reason": "cancelled"})
             return
-        emit({"event": "token", "id": rid, "text": cmd.get("token_text", f"t{i}")})
+        text = texts[i] if texts is not None else cmd.get("token_text", f"t{i}")
+        emit({"event": "token", "id": rid, "text": text})
         emitted += 1
         if i < n - 1:
             time.sleep(delay)

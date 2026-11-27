@@ -8,8 +8,9 @@ import urllib.error
 import urllib.request
 
 import pytest
+from one import reasoning
 from one.app import Engine
-from one.chat import BadRequest, RunnerFailure, build_response, build_runner_request
+from one.chat import BadRequest, RunnerFailure, build_response, build_runner_request, thinking_params
 from one.config import Config
 
 MODEL_ID = "fake-model"
@@ -225,3 +226,108 @@ def test_build_response_default_usage_and_finish_reason():
     assert out["choices"][0]["message"] == {"role": "assistant", "content": ""}
     assert out["created"] == 7
     assert out["object"] == "chat.completion"
+
+
+# --- Reflexion : reasoning_content, HTTP sur le faux runner ------------------------------------
+
+THINK_MODEL = "qwen3-test"  # hors table : le modele ecrit lui-meme <think>
+
+
+@pytest.fixture
+def think_base(runner, serve):
+    """Serveur dont le modele est `qwen3-test` : les balises <think> sont separees."""
+    return serve(Engine(Config(), runner=runner, model_id=THINK_MODEL))
+
+
+def test_reasoning_is_separated_from_content(think_base):
+    texts = ["<think>", "rai", "sonnement</think>", "391"]
+    status, payload = post(think_base, body(session_id=directive(token_texts=texts)))
+    assert status == 200
+    message = payload["choices"][0]["message"]
+    assert message == {"role": "assistant", "content": "391", "reasoning_content": "raisonnement"}
+
+
+def test_reasoning_key_absent_when_there_is_none(think_base):
+    status, payload = post(think_base, body(session_id=directive(token_texts=["391"])))
+    assert status == 200
+    message = payload["choices"][0]["message"]
+    assert message == {"role": "assistant", "content": "391"}
+
+
+def test_tool_call_with_only_reasoning_has_null_content(think_base):
+    calls = [{"id": "call_1", "type": "function", "function": {"name": "meteo", "arguments": "{}"}}]
+    sid = directive(token_texts=["<think>il faut la meteo</think>"], echo_tool_calls=calls)
+    status, payload = post(think_base, body(session_id=sid))
+    assert status == 200
+    choice = payload["choices"][0]
+    assert choice["message"]["content"] is None
+    assert choice["message"]["reasoning_content"] == "il faut la meteo"
+    assert choice["message"]["tool_calls"] == calls
+    assert choice["finish_reason"] == "tool_calls"
+
+
+def test_thinking_controls_reach_runner(think_base, runner):
+    sid = directive(echo_request=True)
+    status, _ = post(think_base, body(enable_thinking=True, reasoning_effort="high", session_id=sid))
+    assert status == 200
+    echo = last_done(runner)["echo"]
+    assert echo["enable_thinking"] is True
+    assert echo["reasoning_effort"] == "high"
+
+
+@pytest.mark.parametrize(
+    "extra, expected",
+    [
+        ({"thinking": False}, False),
+        ({"thinking": True}, True),
+        ({"thinking": {"type": "enabled"}}, True),
+        ({"thinking": {"type": "disabled"}}, False),
+        ({"enable_thinking": False, "thinking": True}, False),
+    ],
+    ids=["bool-off", "bool-on", "objet-enabled", "objet-disabled", "enable-prime-sur-alias"],
+)
+def test_thinking_alias_reaches_runner(think_base, runner, extra, expected):
+    status, _ = post(think_base, body(session_id=directive(echo_request=True), **extra))
+    assert status == 200
+    assert last_done(runner)["echo"]["enable_thinking"] is expected
+
+
+def test_reasoning_effort_is_translated_for_the_model(serve, runner):
+    base = serve(Engine(Config(), runner=runner, model_id="mistral-large-4"))
+    status, _ = post(base, body(reasoning_effort="xhigh", session_id=directive(echo_request=True)))
+    assert status == 200
+    assert last_done(runner)["echo"]["reasoning_effort"] == "high"
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"enable_thinking": "oui"}, {"thinking": 1}, {"reasoning_effort": 3}],
+    ids=["enable-thinking-texte", "thinking-entier", "effort-entier"],
+)
+def test_wrong_type_thinking_fields_are_400(think_base, extra):
+    status, payload = post(think_base, body(**extra))
+    assert status == 400
+    assert payload["error"]["type"] == "invalid_request_error"
+
+
+def test_build_response_separates_reasoning_with_splitter():
+    events = [
+        {"event": "token", "id": "r", "text": "<think>rai"},
+        {"event": "token", "id": "r", "text": "sonnement</think>"},
+        {"event": "token", "id": "r", "text": "réponse"},
+        {"event": "done", "id": "r", "finish_reason": "stop", "ntoks": 3},
+    ]
+    out = build_response("chatcmpl-r", "m", events, 1, reasoning.Splitter(THINK_MODEL))
+    message = out["choices"][0]["message"]
+    assert message == {"role": "assistant", "content": "réponse", "reasoning_content": "raisonnement"}
+
+
+def test_build_runner_request_mapping_and_alias():
+    req = build_runner_request(
+        body(thinking={"type": "disabled"}, reasoning_effort="xhigh"), "mistral-large-4"
+    )
+    assert req["enable_thinking"] is False
+    assert req["reasoning_effort"] == "high"
+    assert "reasoning_effort" not in build_runner_request(body(reasoning_effort=""))
+    assert thinking_params(body(enable_thinking=True, reasoning_effort="low")) == (True, "low")
+    assert thinking_params(body()) == (None, None)

@@ -1,0 +1,97 @@
+"""Separation reflexion / reponse : `one.reasoning.Splitter` et `map_effort`, sans serveur.
+
+Les attentes decrivent ce que fait `vendor.think` pour ces noms de modele, elles ne le redefinissent pas.
+"""
+
+import pytest
+from one import reasoning
+
+QWEN = "qwen3-0.6b-4bit"  # hors table : le modele ecrit lui-meme <think>
+LING = "ling-3-2-air-q8h16-gs32"  # le template pre-ouvre <think>
+MINIMAX = "minimax-m3"  # balises <mm:think> / </mm:think>
+TEXT = "<think>raisonnement</think>réponse"
+
+
+def run(splitter, chunks):
+    """Donne chaque morceau au splitter, puis le flush. Rend (reflexion, reponse, pieces emises)."""
+    reasoning_parts, content_parts = [], []
+    for chunk in chunks:
+        reasoning_text, content_text = splitter.feed(chunk)
+        reasoning_parts.append(reasoning_text)
+        content_parts.append(content_text)
+    reasoning_text, content_text = splitter.flush()
+    reasoning_parts.append(reasoning_text)
+    content_parts.append(content_text)
+    emitted = [piece for piece in reasoning_parts + content_parts if piece]
+    return "".join(reasoning_parts), "".join(content_parts), emitted
+
+
+def cut(text: str, size: int) -> list[str]:
+    return [text[i : i + size] for i in range(0, len(text), size)]
+
+
+def test_single_text_is_split_without_markers():
+    splitter = reasoning.Splitter(QWEN)
+    reasoning_text, content_text = splitter.feed(TEXT)
+    flushed_reasoning, flushed_content = splitter.flush()
+    assert reasoning_text + flushed_reasoning == "raisonnement"
+    assert content_text + flushed_content == "réponse"
+
+
+@pytest.mark.parametrize("size", [1, 2, 3, 5])
+def test_cut_text_gives_same_result_and_no_marker_fragment(size):
+    reasoning_text, content_text, emitted = run(reasoning.Splitter(QWEN), cut(TEXT, size))
+    assert (reasoning_text, content_text) == ("raisonnement", "réponse")
+    for piece in emitted:
+        assert "<" not in piece and ">" not in piece, piece
+
+
+def test_model_that_pre_opens_think_with_thinking_on():
+    reasoning_text, content_text, _ = run(reasoning.Splitter(LING, True), ["raisonnement</think>391"])
+    assert (reasoning_text, content_text) == ("raisonnement", "391")
+
+
+def test_pre_open_model_with_thinking_unset_is_split_the_same():
+    reasoning_text, content_text, _ = run(reasoning.Splitter(LING, None), ["raisonnement</think>391"])
+    assert (reasoning_text, content_text) == ("raisonnement", "391")
+
+
+def test_pre_open_model_with_thinking_off_has_no_reasoning():
+    reasoning_text, content_text, _ = run(reasoning.Splitter(LING, False), ["391"])
+    assert (reasoning_text, content_text) == ("", "391")
+
+
+def test_stream_without_any_marker_is_all_content_and_nothing_held():
+    splitter = reasoning.Splitter(QWEN)
+    assert splitter.feed("bonjour le monde") == ("", "bonjour le monde")
+    assert splitter.flush() == ("", "")
+
+
+@pytest.mark.parametrize("tail", ["a <", "a <thi"], ids=["chevron-isole", "prefixe-de-balise"])
+def test_trailing_partial_marker_is_released_at_flush(tail):
+    reasoning_text, content_text, _ = run(reasoning.Splitter(QWEN), [tail])
+    assert reasoning_text == ""
+    assert content_text == tail
+
+
+def test_model_specific_markers_are_split():
+    reasoning_text, content_text, _ = run(
+        reasoning.Splitter(MINIMAX, True), ["raisonnement</mm:think>réponse"]
+    )
+    assert (reasoning_text, content_text) == ("raisonnement", "réponse")
+
+
+def test_model_writing_its_own_think_is_split_even_when_filter_is_off():
+    # enable_thinking=False sur qwen3 : le filtre est inactif, mais le decoupage tourne toujours.
+    reasoning_text, content_text, _ = run(reasoning.Splitter(QWEN, False), [TEXT])
+    assert (reasoning_text, content_text) == ("raisonnement", "réponse")
+
+
+def test_map_effort_empty_is_none():
+    assert reasoning.map_effort(QWEN, "") is None
+    assert reasoning.map_effort(QWEN, None) is None
+
+
+def test_map_effort_translates_through_vendored_table():
+    assert reasoning.map_effort("mistral-large-4", "xhigh") == "high"
+    assert reasoning.map_effort(QWEN, "high") == "high"

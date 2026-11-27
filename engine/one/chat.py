@@ -11,6 +11,8 @@ import json
 import uuid
 from collections.abc import Iterable, Iterator
 
+from one import reasoning
+
 # Champs de la requete OpenAI transmis au runner tels quels, seulement s'ils sont presents et non None.
 # `stream` et `stream_options` ne sont jamais transmis : le streaming vit dans le serveur.
 PASSTHROUGH_KEYS = ("tools", "tool_choice", "temperature", "top_p", "stop", "session_id")
@@ -39,8 +41,42 @@ def sse(obj: dict) -> bytes:
     return b"data: " + json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n\n"
 
 
-def build_runner_request(body: dict) -> dict:
-    """Valide le corps d'une requete chat et construit la commande `gen` du runner."""
+def _enable_thinking(body: dict) -> bool | None:
+    """`enable_thinking` (booleen), ou son alias `thinking` (booleen ou `{"type": "enabled"|"disabled"}`)."""
+    if body.get("enable_thinking") is not None:
+        value = body["enable_thinking"]
+        if not isinstance(value, bool):
+            raise BadRequest("enable_thinking : un booleen attendu")
+        return value
+    thinking = body.get("thinking")
+    if thinking is None or isinstance(thinking, bool):
+        return thinking
+    if isinstance(thinking, dict):
+        # Un autre type (`adaptive`) laisse le modele sur son reglage par defaut.
+        return {"enabled": True, "disabled": False}.get(thinking.get("type"))
+    raise BadRequest('thinking : un booleen, ou un objet {"type": "enabled" | "disabled"} attendu')
+
+
+def _reasoning_effort(body: dict) -> str | None:
+    """`reasoning_effort` brut, tel que demande ; chaine vide : absent."""
+    value = body.get("reasoning_effort")
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise BadRequest("reasoning_effort : une chaine attendue")
+    return value or None
+
+
+def thinking_params(body: dict) -> tuple[bool | None, str | None]:
+    """(enable_thinking, reasoning_effort brut) lus comme `build_runner_request`, pour le `Splitter`."""
+    return _enable_thinking(body), _reasoning_effort(body)
+
+
+def build_runner_request(body: dict, model: str | None = None) -> dict:
+    """Valide le corps d'une requete chat et construit la commande `gen` du runner.
+
+    `model` : nom du modele charge, pour traduire `reasoning_effort` dans son vocabulaire.
+    """
     messages = body.get("messages")
     if not isinstance(messages, list) or not messages:
         raise BadRequest("messages : une liste non vide est requise")
@@ -53,20 +89,56 @@ def build_runner_request(body: dict) -> dict:
         max_tokens = body.get("max_completion_tokens")
     if max_tokens is not None:
         req["max_tokens"] = max_tokens
+    enable_thinking = _enable_thinking(body)
+    if enable_thinking is not None:
+        req["enable_thinking"] = enable_thinking
+    effort = reasoning.map_effort(model, _reasoning_effort(body))
+    if effort is not None and effort != "":
+        req["reasoning_effort"] = effort
     return req
 
 
-def build_response(request_id: str, model: str, events: Iterable[dict], created: int) -> dict:
-    """Consomme les evenements du runner jusqu'au terminal et rend une reponse `chat.completion`."""
-    parts: list[str] = []
+def _split(splitter, text: str) -> tuple[str, str]:
+    """(reasoning, content) d'un texte. Sans splitter : tout est reponse."""
+    if splitter is None:
+        return "", text
+    return splitter.feed(text)
+
+
+def _flush(splitter) -> tuple[str, str]:
+    """(reasoning, content) du reliquat. Sans splitter : rien."""
+    if splitter is None:
+        return "", ""
+    return splitter.flush()
+
+
+def build_response(request_id: str, model: str, events: Iterable[dict], created: int, splitter=None) -> dict:
+    """Consomme les evenements du runner jusqu'au terminal et rend une reponse `chat.completion`.
+
+    `splitter` : sépare la réflexion (`reasoning_content`) de la réponse (`content`). None : inchangé.
+    """
+    content_parts: list[str] = []
+    reasoning_parts: list[str] = []
     for event in events:
         kind = event.get("event")
         if kind == "token":
-            parts.append(event.get("text") or "")
+            reasoning_text, content_text = _split(splitter, event.get("text") or "")
+            reasoning_parts.append(reasoning_text)
+            content_parts.append(content_text)
         elif kind == "error":
             raise RunnerFailure(str(event.get("error", "erreur du runner")))
         elif kind == "done":
-            return _completion(request_id, model, "".join(parts), event, created)
+            reasoning_text, content_text = _flush(splitter)
+            reasoning_parts.append(reasoning_text)
+            content_parts.append(content_text)
+            return _completion(
+                request_id,
+                model,
+                "".join(content_parts),
+                "".join(reasoning_parts),
+                event,
+                created,
+            )
     raise RunnerFailure("le runner n'a pas rendu de fin")
 
 
@@ -76,10 +148,13 @@ def stream_chunks(
     events: Iterable[dict],
     created: int,
     include_usage: bool,
+    splitter=None,
 ) -> Iterator[dict]:
     """Rend les fragments `chat.completion.chunk` a envoyer, dans l'ordre : role, tokens, tool calls,
     fragment final, usage eventuel. Sur erreur du runner (ou fin sans terminal), rend un seul objet
     `{"error": ...}` et s'arrete.
+
+    `splitter` : chaque token donne au plus un fragment `reasoning_content`, puis un fragment `content`.
     """
     yield _envelope(
         "chat.completion.chunk", request_id, model, created, [_choice({"role": "assistant", "content": ""})]
@@ -87,18 +162,35 @@ def stream_chunks(
     for event in events:
         kind = event.get("event")
         if kind == "token":
-            text = event.get("text") or ""
-            if text:
-                yield _envelope(
-                    "chat.completion.chunk", request_id, model, created, [_choice({"content": text})]
-                )
+            reasoning_text, content_text = _split(splitter, event.get("text") or "")
+            yield from _delta_chunks(request_id, model, created, reasoning_text, content_text)
         elif kind == "error":
             yield _error_chunk(str(event.get("error", "erreur du runner")))
             return
         elif kind == "done":
+            reasoning_text, content_text = _flush(splitter)
+            yield from _delta_chunks(request_id, model, created, reasoning_text, content_text)
             yield from _tail_chunks(request_id, model, event, created, include_usage)
             return
     yield _error_chunk("le runner n'a pas rendu de fin")
+
+
+def _delta_chunks(
+    request_id: str, model: str, created: int, reasoning_text: str, content_text: str
+) -> Iterator[dict]:
+    """Fragments de texte : la reflexion d'abord, puis la reponse. Rien pour un texte vide."""
+    if reasoning_text:
+        yield _envelope(
+            "chat.completion.chunk",
+            request_id,
+            model,
+            created,
+            [_choice({"reasoning_content": reasoning_text})],
+        )
+    if content_text:
+        yield _envelope(
+            "chat.completion.chunk", request_id, model, created, [_choice({"content": content_text})]
+        )
 
 
 def _tail_chunks(
@@ -140,8 +232,12 @@ def _usage(done: dict) -> dict:
     }
 
 
-def _completion(request_id: str, model: str, content: str, done: dict, created: int) -> dict:
+def _completion(
+    request_id: str, model: str, content: str, reasoning_text: str, done: dict, created: int
+) -> dict:
     message: dict = {"role": "assistant", "content": content}
+    if reasoning_text:
+        message["reasoning_content"] = reasoning_text
     finish_reason = done.get("finish_reason") or "stop"
     tool_calls = done.get("tool_calls")
     if tool_calls:

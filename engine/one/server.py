@@ -15,7 +15,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from one import VERSION, chat
+from one import VERSION, chat, reasoning
 from one.app import Busy, Engine, Stopped, TooLarge
 from one.config import default_path
 from one.config import load as load_config
@@ -169,19 +169,21 @@ def _chat_completions(handler: RequestHandler) -> None:
     if handler.body is None:
         send_error_json(handler, 400, "invalid_request_error", "corps JSON requis")
         return
+    model = engine.think_model()
     try:
-        req = chat.build_runner_request(handler.body)
+        req = chat.build_runner_request(handler.body, model)
     except chat.BadRequest as err:
         send_error_json(handler, 400, "invalid_request_error", str(err))
         return
+    splitter = reasoning.Splitter(model, *chat.thinking_params(handler.body))
     if chat.wants_stream(handler.body):
-        _stream_chat(handler, engine, req, handler.body)
+        _stream_chat(handler, engine, req, handler.body, splitter)
         return
     events = _open_events(handler, engine, req)
     if events is None:
         return
     try:
-        payload = chat.build_response(req["id"], engine.model_id, events, int(time.time()))
+        payload = chat.build_response(req["id"], engine.model_id, events, int(time.time()), splitter)
     except chat.RunnerFailure as err:
         send_error_json(handler, 500, "runner_error", str(err))
         return
@@ -192,12 +194,16 @@ def _chat_completions(handler: RequestHandler) -> None:
 CLIENT_GONE = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
 
 
-def _stream_chat(handler: RequestHandler, engine: Engine, req: dict, body: dict) -> None:
+def _stream_chat(
+    handler: RequestHandler, engine: Engine, req: dict, body: dict, splitter: reasoning.Splitter
+) -> None:
     """Reponse SSE : une trame par fragment, puis [DONE]. Sans Content-Length : fin = fermeture."""
     events = _open_events(handler, engine, req)
     if events is None:
         return
-    chunks = chat.stream_chunks(req["id"], engine.model_id, events, int(time.time()), chat.wants_usage(body))
+    chunks = chat.stream_chunks(
+        req["id"], engine.model_id, events, int(time.time()), chat.wants_usage(body), splitter
+    )
     try:
         handler.send_response(200)
         handler.send_header("Content-Type", "text/event-stream; charset=utf-8")

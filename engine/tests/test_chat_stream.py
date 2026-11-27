@@ -8,6 +8,7 @@ import json
 import time
 from urllib.parse import urlsplit
 
+import pytest
 from one.app import Engine
 from one.chat import stream_chunks
 from one.config import Config
@@ -243,3 +244,64 @@ def test_chunks_iterator_without_terminal_is_error():
 def test_chunks_empty_text_token_is_ignored():
     out = run([tok(""), tok(None), {"event": "done", "id": "r", "finish_reason": "stop"}])
     assert [c["choices"][0]["delta"] for c in out] == [{"role": "assistant", "content": ""}, {}]
+
+
+# --- Reflexion en streaming : fragments reasoning_content, HTTP sur le faux runner ----------------
+
+THINK_MODEL = "qwen3-test"  # hors table : le modele ecrit lui-meme <think>
+
+
+@pytest.fixture
+def think_base(runner, serve):
+    """Serveur dont le modele est `qwen3-test` : les balises <think> sont separees."""
+    return serve(Engine(Config(), runner=runner, model_id=THINK_MODEL))
+
+
+def deltas(items: list) -> list[dict]:
+    """Les `delta` des fragments de texte : sans [DONE], sans le role initial ni le fragment final."""
+    return [c["choices"][0]["delta"] for c in items[1:-2]]
+
+
+def test_reasoning_fragments_come_before_content(think_base):
+    texts = ["<think>", "rai", "sonnement</", "think>", "391"]
+    items = stream(think_base, body(stream=True, session_id=directive(token_texts=texts)))
+    assert items[-1] == "[DONE]"
+    pieces = deltas(items)
+    kinds = [next(iter(delta)) for delta in pieces]
+    assert kinds == ["reasoning_content", "reasoning_content", "content"]
+    assert [delta["reasoning_content"] for delta in pieces[:-1]] == ["rai", "sonnement"]
+    assert pieces[-1] == {"content": "391"}
+    final = items[-2]["choices"][0]
+    assert final == {"index": 0, "delta": {}, "finish_reason": "stop"}
+
+
+def test_tag_cut_between_tokens_is_never_visible(think_base):
+    texts = ["<thi", "nk>raison", "nement</th", "ink>réponse"]
+    items = stream(think_base, body(stream=True, session_id=directive(token_texts=texts)))
+    assert items[-1] == "[DONE]"
+    pieces = deltas(items)
+    for delta in pieces:
+        for value in delta.values():
+            assert "<" not in value and ">" not in value, value
+    reasoning_text = "".join(d.get("reasoning_content", "") for d in pieces)
+    content_text = "".join(d.get("content", "") for d in pieces)
+    assert (reasoning_text, content_text) == ("raisonnement", "réponse")
+
+
+def test_plain_stream_has_no_reasoning_fragment(think_base):
+    items = stream(think_base, body(stream=True, session_id=directive(token_texts=["bon", "jour"])))
+    assert all("reasoning_content" not in d for d in deltas(items))
+    assert [d["content"] for d in deltas(items)] == ["bon", "jour"]
+
+
+def test_tool_call_after_reasoning_only(think_base):
+    calls = [{"id": "call_1", "type": "function", "function": {"name": "meteo", "arguments": "{}"}}]
+    sid = directive(token_texts=["<think>il faut la meteo</think>"], echo_tool_calls=calls)
+    items = stream(think_base, body(stream=True, session_id=sid))
+    assert items[-1] == "[DONE]"
+    pieces = deltas(items)
+    assert pieces == [
+        {"reasoning_content": "il faut la meteo"},
+        {"tool_calls": [{"index": 0, **calls[0]}]},
+    ]
+    assert items[-2]["choices"][0]["finish_reason"] == "tool_calls"

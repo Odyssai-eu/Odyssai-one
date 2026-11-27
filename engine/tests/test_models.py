@@ -278,3 +278,18 @@ def test_models_local_is_refused_outside_loopback(local, monkeypatch):
     monkeypatch.setattr(server, "_is_loopback", lambda host: False)
     status, obj = js(base, "GET", "/admin/models/local")
     assert (status, obj["error"]["type"]) == (403, "forbidden")
+
+
+def test_model_path_is_set_by_load_and_cleared_by_unload(local):
+    base, engine, root = local
+    folder = model(root / "mlx-community" / "qwen3-4bit", mode="gen")
+    assert engine.model_path is None
+    status, _ = js(base, "POST", "/admin/load", {"model": "mlx-community/qwen3-4bit"})
+    assert status == 202
+    assert engine.wait_loaded(TIMEOUT)
+    assert engine.model_path == str(folder.resolve())
+    assert engine.think_model() == str(folder.resolve())
+    status, _ = js(base, "POST", "/admin/unload")
+    assert status == 200
+    assert engine.model_path is None
+    assert engine.think_model() is None

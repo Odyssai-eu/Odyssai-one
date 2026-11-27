@@ -51,12 +51,15 @@ class Engine:
         load_timeout_s: float = 600.0,
         ram_bytes: Callable[[], int] | None = None,
         config_path: Path | None = None,
+        model_path: str | None = None,
     ):
         self.config = config
         # Fichier ou la configuration est ecrite. None : rien n'est ecrit sur disque.
         self.config_path = config_path
         self.runner = runner
         self.model_id = model_id
+        # Dossier absolu du modele charge : son nom porte le nom du modele, meme quand l'id est une empreinte.
+        self.model_path = model_path
         self.error: str | None = None
         self.runner_factory = runner_factory or _default_runner_factory
         self.load_timeout_s = load_timeout_s
@@ -74,6 +77,10 @@ class Engine:
 
     def loaded(self) -> bool:
         return self.runner is not None and self.model_id is not None and self.runner.state in LOADED_STATES
+
+    def think_model(self) -> str | None:
+        """Nom servant a choisir les balises think : le chemin du modele, sinon son id."""
+        return self.model_path or self.model_id
 
     def models(self) -> list[dict]:
         if not self.loaded():
@@ -172,7 +179,7 @@ class Engine:
         try:
             with self._lock:
                 old, old_id = self.runner, self.model_id
-                self.runner, self.model_id, self.error = None, None, None
+                self.runner, self.model_id, self.model_path, self.error = None, None, None, None
             if old is not None:
                 old.stop()
                 self.activity.add("unload", {"model": old_id})
@@ -181,6 +188,7 @@ class Engine:
             with self._lock:
                 self.runner = runner
                 self.model_id = model_id
+                self.model_path = path
             try:
                 runner.start(self.load_timeout_s)
             except RunnerError as err:
@@ -214,6 +222,7 @@ class Engine:
             runner.stop()
             self.runner = None
             self.model_id = None
+            self.model_path = None
             self.config.model = None
             self._save_config()
             self.activity.add("unload", {"model": model_id})
