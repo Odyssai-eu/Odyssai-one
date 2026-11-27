@@ -4,19 +4,24 @@ Un pair Bonjour est un replica de notre grappe si son TXT `cluster` porte l'empr
 son TXT `role` vaut `replica`. Chaque tour interroge ces pairs en parallele (`GET /cluster/state`, signe).
 Un replica n'apparait dans la liste qu'apres une reponse, ou apres `UNREACHABLE_AFTER` echecs consecutifs
 (il est alors `unreachable`, avec le dernier etat connu).
+
+`Fleet` pousse ensuite le modele charge sur le master vers chaque replica (synchronisation puis chargement),
+une sequence par replica, dans son propre thread. La phase de chaque replica vit dans son entree du registre.
 """
 
 from __future__ import annotations
 
+import http.client
 import json
 import threading
 import time
+import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from one import discovery
+from one import discovery, models
 from one.cluster_auth import signed_request
 
 # Echecs consecutifs avant qu'un replica passe `unreachable`.
@@ -26,9 +31,20 @@ STATE_FIELDS = ("runner", "model", "queue", "tps", "free_disk_bytes", "ram_bytes
 # Attente maximale de `stop()`. Une passe deja en cours finit en arriere-plan (thread daemon).
 STOP_WAIT_S = 0.9
 POLL_THREAD_NAME = "replica-poll"
+# Phases d'un replica vu du master (`Fleet`).
+PHASES = ("idle", "syncing", "loading", "ready", "error")
+# Etats du runner d'un replica pour lesquels un modele est charge.
+LOADED_RUNNERS = ("ready", "busy")
+# Echecs reseau consecutifs de la synchronisation ou du chargement avant `error` (`unreachable`).
+SYNC_FAILURES_MAX = 3
+FLEET_THREAD_PREFIX = "fleet-"
 
 # (pair, secret) -> etat du replica. Leve une exception en cas d'echec.
 PeerFetch = Callable[[dict, str], dict]
+
+
+class PeerUnreachable(OSError):
+    """Le replica ne repond pas, ou pas avec un objet JSON. Un echec reseau, rien de plus."""
 
 
 def fetch_state(peer: dict, secret: str, timeout_s: float) -> dict:
@@ -41,6 +57,30 @@ def fetch_state(peer: dict, secret: str, timeout_s: float) -> dict:
     return obj
 
 
+def http_call(
+    secret: str, peer: dict, method: str, path: str, body: dict | None, timeout_s: float
+) -> tuple[int, dict]:
+    """Requete signee vers un replica. Rend (statut, corps JSON) pour toute reponse HTTP, erreur comprise.
+
+    Leve `PeerUnreachable` si le replica ne repond pas ou si sa reponse n'est pas un objet JSON.
+    """
+    url = f"http://{peer['host']}:{peer['port']}{path}"
+    data = None if body is None else json.dumps(body).encode("utf-8")
+    request = signed_request(secret, method, url, data)
+    try:
+        try:
+            with urllib.request.urlopen(request, timeout=timeout_s) as resp:
+                status, raw = resp.status, resp.read()
+        except urllib.error.HTTPError as err:
+            status, raw = err.code, err.read()
+        obj = json.loads(raw.decode("utf-8"))
+    except (OSError, http.client.HTTPException, ValueError) as err:
+        raise PeerUnreachable(str(err)) from None
+    if not isinstance(obj, dict):
+        raise PeerUnreachable("réponse : objet JSON attendu")
+    return status, obj
+
+
 @dataclass
 class _Entry:
     name: str
@@ -49,6 +89,15 @@ class _Entry:
     status: str = "pending"  # pending (jamais joint, pas encore en echec), ok, unreachable
     failures: int = 0
     state: dict[str, Any] = field(default_factory=lambda: dict.fromkeys(STATE_FIELDS))
+    # Phase vue par `Fleet` : voir PHASES. Les octets ne valent quelque chose que pendant `syncing`.
+    phase: str = "idle"
+    bytes_done: int = 0
+    bytes_total: int = 0
+    error: str | None = None
+    # Horloge monotone : debut du sondage qui a donne `state`, et pose de `phase`. Un etat sonde avant
+    # la pose de la phase ne dit rien sur elle (voir `state_is_fresh`).
+    state_at: float = 0.0
+    phase_at: float = 0.0
 
 
 class Registry:
@@ -61,12 +110,15 @@ class Registry:
         interval_s: float = 5.0,
         timeout_s: float = 3.0,
         fetch: PeerFetch | None = None,
+        on_round: Callable[[], None] | None = None,
     ):
         self._peers = peers
         self._secret = secret
         self.interval_s = interval_s
         self.timeout_s = timeout_s
         self._fetch: PeerFetch = fetch or (lambda peer, key: fetch_state(peer, key, timeout_s))
+        # Appele en fin de chaque tour, hors du verrou du registre (le sondage d'un tour est fini).
+        self._on_round = on_round
         self._lock = threading.Lock()
         # Un seul tour a la fois : `poll_once` appele a la main pendant que la boucle tourne reste coherent.
         self._poll_lock = threading.Lock()
@@ -83,12 +135,15 @@ class Registry:
             replicas = self._cluster_replicas(secret) if secret else []
             with self._lock:
                 self._sync_entries(replicas)
+            started = time.monotonic()
             answers = self._query_all(replicas, secret) if replicas else {}
             with self._lock:
                 for peer in replicas:
                     entry = self._entries.get(peer["name"])
                     if entry is not None:
-                        self._record(entry, answers.get(peer["name"]))
+                        self._record(entry, answers.get(peer["name"]), started)
+            if self._on_round is not None:
+                self._on_round()
 
     def _cluster_replicas(self, secret: str) -> list[dict]:
         """Pairs Bonjour de notre grappe dont le TXT annonce le role `replica`."""
@@ -136,7 +191,7 @@ class Registry:
         if isinstance(answer, dict):
             box["answer"] = answer
 
-    def _record(self, entry: _Entry, answer: dict | None) -> None:
+    def _record(self, entry: _Entry, answer: dict | None, started: float = 0.0) -> None:
         """Applique le resultat d'un tour a un replica. Sous `_lock`."""
         if answer is None:
             entry.failures += 1
@@ -146,6 +201,7 @@ class Registry:
         entry.failures = 0
         entry.status = "ok"
         entry.state = {key: answer.get(key) for key in STATE_FIELDS}
+        entry.state_at = started
 
     # --- boucle de sondage ---------------------------------------------------------------------------
 
@@ -189,6 +245,37 @@ class Registry:
         with self._lock:
             self._entries.clear()
 
+    def state_is_fresh(self, name: str) -> bool:
+        """Vrai si l'etat sonde du replica a ete demande APRES la pose de sa phase courante."""
+        with self._lock:
+            entry = self._entries.get(name)
+            return entry is not None and entry.state_at > entry.phase_at
+
+    def set_phase(
+        self,
+        name: str,
+        phase: str,
+        *,
+        error: str | None = None,
+        bytes_done: int | None = None,
+        bytes_total: int | None = None,
+    ) -> None:
+        """Pose la phase d'un replica. `error` vaut None sauf si donne ; octets gardes sauf si donnes.
+        Passer en `idle` remet les octets a zero. Sans effet si le replica n'est plus au registre."""
+        with self._lock:
+            entry = self._entries.get(name)
+            if entry is None:
+                return
+            entry.phase = phase
+            entry.phase_at = time.monotonic()
+            entry.error = error
+            if phase == "idle":
+                entry.bytes_done = entry.bytes_total = 0
+            if bytes_done is not None:
+                entry.bytes_done = bytes_done
+            if bytes_total is not None:
+                entry.bytes_total = bytes_total
+
     # --- lecture -------------------------------------------------------------------------------------
 
     @staticmethod
@@ -199,6 +286,10 @@ class Registry:
             "port": entry.port,
             "status": entry.status,
             **{key: entry.state.get(key) for key in STATE_FIELDS},
+            "phase": entry.phase,
+            "bytes_done": entry.bytes_done,
+            "bytes_total": entry.bytes_total,
+            "error": entry.error,
         }
 
     def list(self) -> list[dict]:
@@ -216,3 +307,302 @@ class Registry:
             if entry is None or entry.status == "pending":
                 return None
             return self._view(entry)
+
+
+# --- orchestration : synchronisation et chargement des replicas (cote master) ---------------------------
+
+
+class _Cancelled(Exception):
+    """La sequence a ete annulee : elle s'arrete sans rien ecrire dans la phase."""
+
+
+class _Ended(Exception):
+    """La sequence s'est terminee sur une erreur deja ecrite dans la phase."""
+
+
+@dataclass
+class _Job:
+    name: str
+    model_id: str
+    cancel: threading.Event = field(default_factory=threading.Event)
+    thread: threading.Thread | None = None
+
+
+def _ok(status: int) -> bool:
+    return 200 <= status < 300
+
+
+def _error_type(status: int, obj: dict) -> str:
+    """Type d'erreur rendu par le replica (`{"error": {"type": ...}}`), sinon le statut HTTP."""
+    err = obj.get("error")
+    kind = err.get("type") if isinstance(err, dict) else None
+    return kind if isinstance(kind, str) and kind else f"http_{status}"
+
+
+def _count(value: Any, default: int) -> int:
+    return value if type(value) is int else default
+
+
+def _shows(view: dict, model_id: str) -> bool:
+    return view.get("runner") in LOADED_RUNNERS and view.get("model") == model_id
+
+
+class Fleet:
+    """Pousse le modele charge sur le master vers chaque replica `ok` : synchronisation, puis chargement.
+
+    Une sequence par replica, dans un thread `fleet-<nom>`. Une nouvelle demande pour un replica annule la
+    sequence en cours (elle finit avant que la suivante ne parle au replica). Les replicas sont independants.
+    Le transport `call(peer, method, path, body) -> (statut, JSON)` est injectable ; il leve `OSError` si le
+    replica ne repond pas. Par defaut, requetes signees avec le secret de grappe.
+    """
+
+    def __init__(
+        self,
+        registry: Registry,
+        secret: Callable[[], str | None],
+        master_port: Callable[[], int | None],
+        *,
+        call: Callable[[dict, str, str, dict | None], tuple[int, dict]] | None = None,
+        sync_poll_s: float = 1.0,
+        load_timeout_s: float = 600.0,
+        timeout_s: float = 5.0,
+    ):
+        self._registry = registry
+        self._secret = secret
+        self._master_port = master_port
+        self._call = call or self._signed_call
+        self.sync_poll_s = sync_poll_s
+        self.load_timeout_s = load_timeout_s
+        self.timeout_s = timeout_s
+        self._lock = threading.Lock()
+        self._jobs: dict[str, _Job] = {}
+        # Modele que le master veut sur ses replicas, avec sa taille : None tant que rien n'est voulu.
+        self._wanted: tuple[str, int] | None = None
+
+    def _signed_call(self, peer: dict, method: str, path: str, body: dict | None) -> tuple[int, dict]:
+        secret = self._secret()
+        if not secret:
+            raise PeerUnreachable("aucun secret de grappe")
+        return http_call(secret, peer, method, path, body, self.timeout_s)
+
+    # --- ordres du master ----------------------------------------------------------------------------
+
+    def propagate(self, model_id: str, total_bytes: int) -> None:
+        """Le master a charge `model_id` (`total_bytes` octets) : sequence pour chaque replica `ok`."""
+        with self._lock:
+            self._wanted = (model_id, total_bytes)
+            for view in self._registry.list():
+                if view["status"] == "ok":
+                    self._start_locked(view, model_id, total_bytes)
+
+    def refuse(self, reason: str) -> None:
+        """Modele non servable : rien n'est voulu, chaque replica `ok` passe en erreur."""
+        with self._lock:
+            self._wanted = None
+            jobs = self._cancel_all_locked()
+            for view in self._registry.list():
+                if view["status"] == "ok":
+                    self._registry.set_phase(view["name"], "error", error=reason)
+        self._join(jobs)
+
+    def unload_all(self) -> None:
+        """Le master decharge : annule les sequences, phases a `idle`, decharge chaque replica `ok`."""
+        with self._lock:
+            self._wanted = None
+            jobs = self._cancel_all_locked()
+            views = self._registry.list()
+            for view in views:
+                self._registry.set_phase(view["name"], "idle")
+        self._join(jobs)
+        threads = [
+            threading.Thread(
+                target=self._unload_one,
+                args=(view,),
+                name=f"{FLEET_THREAD_PREFIX}unload-{view['name']}",
+                daemon=True,
+            )
+            for view in views
+            if view["status"] == "ok"
+        ]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(self.timeout_s + 1.0)
+
+    def _unload_one(self, view: dict) -> None:
+        """Un echec de dechargement d'un replica n'a pas d'effet sur le master ni sur les autres."""
+        try:
+            self._call(view, "POST", "/cluster/unload", {})
+        except Exception:
+            pass
+
+    def stop(self) -> None:
+        """Annule toutes les sequences, attend leurs threads, et oublie le modele voulu."""
+        with self._lock:
+            self._wanted = None
+            jobs = self._cancel_all_locked()
+            for job in jobs:
+                self._registry.set_phase(job.name, "idle")
+        self._join(jobs)
+
+    def reconcile(self) -> None:
+        """A chaque tour du registre : lance la sequence des replicas `ok` en `idle` (apparus, ou remis en
+        `idle`) ; repasse en `idle` un replica `ready` qui ne montre plus le modele voulu. Un `error` n'est
+        jamais relance ici."""
+        with self._lock:
+            if self._wanted is None:
+                return
+            model_id, total = self._wanted
+            for view in self._registry.list():
+                name, phase = view["name"], view["phase"]
+                if view["status"] != "ok" or name in self._jobs:
+                    continue
+                if phase in ("syncing", "loading"):
+                    # Sequence absente sans phase finale (arret interrompu) : repartira au tour suivant.
+                    self._registry.set_phase(name, "idle")
+                elif phase == "ready" and not _shows(view, model_id):
+                    # Un sondage parti avant le passage a `ready` montre encore l'ancien etat : on attend
+                    # un etat demande apres, sinon le replica serait recharge pour rien.
+                    if self._registry.state_is_fresh(name):
+                        self._registry.set_phase(name, "idle")
+                elif phase == "idle":
+                    self._start_locked(view, model_id, total)
+
+    # --- sequences -----------------------------------------------------------------------------------
+
+    def _start_locked(self, view: dict, model_id: str, total: int) -> None:
+        """Lance la sequence d'un replica, en annulant celle qui tourne. Sous `_lock`."""
+        name = view["name"]
+        previous = self._jobs.get(name)
+        if previous is not None:
+            previous.cancel.set()
+        job = _Job(name, model_id)
+        self._jobs[name] = job
+        job.thread = threading.Thread(
+            target=self._run,
+            args=(job, dict(view), total, previous),
+            name=f"{FLEET_THREAD_PREFIX}{name}",
+            daemon=True,
+        )
+        job.thread.start()
+
+    def _cancel_all_locked(self) -> list[_Job]:
+        """Annule et oublie toutes les sequences ; rend les jobs a attendre hors du verrou. Sous `_lock`."""
+        jobs = list(self._jobs.values())
+        for job in jobs:
+            job.cancel.set()
+        self._jobs.clear()
+        return jobs
+
+    def _join(self, jobs: list[_Job]) -> None:
+        for job in jobs:
+            thread = job.thread
+            if thread is not None and thread is not threading.current_thread():
+                thread.join(self.timeout_s + 1.0)
+
+    def _run(self, job: _Job, peer: dict, total: int, previous: _Job | None) -> None:
+        try:
+            # La sequence precedente, annulee, finit avant que celle-ci ne parle au replica.
+            if previous is not None and previous.thread is not None:
+                previous.thread.join(self.timeout_s + 1.0)
+            self._sequence(job, peer, total)
+        except (_Cancelled, _Ended):
+            pass
+        except Exception:  # bug local : ce replica passe en erreur, la flotte continue
+            try:
+                self._fail(job, "erreur_interne")
+            except (_Cancelled, _Ended):
+                pass
+        finally:
+            with self._lock:
+                if self._jobs.get(job.name) is job:
+                    del self._jobs[job.name]
+
+    def _sequence(self, job: _Job, peer: dict, total: int) -> None:
+        model_id = job.model_id
+        # Garde-fou RAM : un modele qui ne tient pas dans ce replica n'est pas envoye.
+        ram = peer.get("ram_bytes")
+        if ram is not None and not models.fits(total, ram):
+            self._fail(job, "model_too_large")
+        # 1. Synchronisation : le replica tire le modele du master.
+        self._mark(job, "syncing", bytes_done=0, bytes_total=total)
+        status, obj = self._ask(
+            job, peer, "POST", "/cluster/sync", {"id": model_id, "port": self._master_port()}
+        )
+        if status is None:
+            self._fail(job, "unreachable")
+        if not _ok(status):
+            self._fail(job, _error_type(status, obj))
+        failures = 0
+        while True:
+            self._pause(job)
+            status, obj = self._ask(job, peer, "GET", "/cluster/sync")
+            if status is None or not _ok(status):
+                failures += 1
+                if failures >= SYNC_FAILURES_MAX:
+                    self._fail(job, "unreachable")
+                continue
+            failures = 0
+            state = obj.get("state")
+            self._mark(
+                job,
+                "syncing",
+                bytes_done=_count(obj.get("bytes_done"), 0),
+                bytes_total=_count(obj.get("bytes_total"), total),
+            )
+            if state == "done":
+                break
+            if state in ("error", "cancelled"):
+                self._fail(job, str(obj.get("error") or state))
+        # 2. Chargement : le replica charge le modele qu'il vient de recevoir.
+        status, obj = self._ask(job, peer, "POST", "/cluster/load", {"id": model_id})
+        if status is None:
+            self._fail(job, "unreachable")
+        if not _ok(status):
+            self._fail(job, _error_type(status, obj))
+        self._mark(job, "loading")
+        deadline = time.monotonic() + self.load_timeout_s
+        failures = 0
+        while True:
+            if time.monotonic() >= deadline:
+                self._fail(job, "load_timeout")
+            self._pause(job)
+            status, obj = self._ask(job, peer, "GET", "/cluster/state")
+            if status is None or not _ok(status):
+                failures += 1
+                if failures >= SYNC_FAILURES_MAX:
+                    self._fail(job, "unreachable")
+                continue
+            failures = 0
+            if obj.get("runner") == "error":
+                self._fail(job, str(obj.get("error") or "erreur du runner"))
+            if _shows(obj, model_id):
+                self._mark(job, "ready")
+                return
+
+    def _ask(
+        self, job: _Job, peer: dict, method: str, path: str, body: dict | None = None
+    ) -> tuple[int | None, dict]:
+        """Une requete au replica. Leve `_Cancelled` si annulee ; un replica muet rend (None, {})."""
+        if job.cancel.is_set():
+            raise _Cancelled()
+        try:
+            return self._call(peer, method, path, body)
+        except OSError:
+            return None, {}
+
+    def _pause(self, job: _Job) -> None:
+        """Attente entre deux tours de sondage. Reveillee par l'annulation."""
+        if job.cancel.wait(self.sync_poll_s):
+            raise _Cancelled()
+
+    def _mark(self, job: _Job, phase: str, **fields: Any) -> None:
+        """Pose la phase du replica, sauf si la sequence a ete annulee entre-temps."""
+        with self._lock:
+            if job.cancel.is_set():
+                raise _Cancelled()
+            self._registry.set_phase(job.name, phase, **fields)
+
+    def _fail(self, job: _Job, error: str) -> None:
+        self._mark(job, "error", error=error)
+        raise _Ended()

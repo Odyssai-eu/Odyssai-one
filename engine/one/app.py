@@ -20,7 +20,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from one import VERSION, discovery, models
+from one import VERSION, discovery, models, sync_master
 from one.activity import Activity
 from one.catalog import Catalog
 from one.cluster_auth import (
@@ -38,7 +38,7 @@ from one.cluster_auth import (
 from one.config import ROLES, Config
 from one.config import save as write_config
 from one.download import Downloads, UnknownModel, _default_free
-from one.replicas import Registry
+from one.replicas import Fleet, Registry
 from one.supervisor import Runner, RunnerError, runner_command
 from one.sync_replica import Puller
 
@@ -200,6 +200,8 @@ class Engine:
         dns_sd: str | None = None,
         node_name: str | None = None,
         replica_interval_s: float = 5.0,
+        fleet_sync_poll_s: float = 1.0,
+        fleet_load_timeout_s: float = 600.0,
     ):
         self.config = config
         # Fichier ou la configuration est ecrite. None : rien n'est ecrit sur disque.
@@ -245,6 +247,15 @@ class Engine:
             peers=lambda: self.peers(),
             secret=lambda: self.config.cluster_secret,
             interval_s=replica_interval_s,
+            on_round=lambda: self.fleet.reconcile(),
+        )
+        # Pousse le modele charge vers les replicas (role master seulement, voir `_load_worker`).
+        self.fleet = Fleet(
+            self.replicas,
+            secret=lambda: self.config.cluster_secret,
+            master_port=lambda: self.listen_port,
+            sync_poll_s=fleet_sync_poll_s,
+            load_timeout_s=fleet_load_timeout_s,
         )
 
     @property
@@ -359,6 +370,9 @@ class Engine:
         """Change le role, sauve, republie le TXT Bonjour, demarre ou arrete le sondage. Leve ValueError."""
         if role not in ROLES:
             raise ValueError(f"role invalide : {role!r} (attendu : {', '.join(ROLES)})")
+        if role == "replica":
+            # Un replica ne pousse plus rien : la flotte s'arrete et oublie le modele voulu.
+            self.fleet.stop()
         with self._lock:
             self.config.role = role
             self._save_config()
@@ -670,6 +684,7 @@ class Engine:
         return model_id
 
     def _load_worker(self, path: str, model_id: str, ref: str, allow_code: bool) -> None:
+        loaded = False
         try:
             # Avec `allow_code`, l'empreinte est prise avant le runner : elle couvre le code approuve.
             digest: str | None = None
@@ -708,10 +723,38 @@ class Engine:
                 # Chargement reussi avec `allow_code` : le code tel qu'approuve est inscrit au registre.
                 if digest is not None:
                     self._remember_code(Path(path), digest)
+            loaded = True
         finally:
             with self._lock:
                 self._loading = False
             self._refresh_advertisement()
+        # Hors du chargement : le manifeste peut hacher de gros fichiers, sans bloquer un load ni un unload.
+        if loaded and self.config.role == "master":
+            self._propagate(Path(path))
+
+    def _shareable_id(self, path: Path) -> str | None:
+        """Id du modele de `models_dir` installe a `path`, ou None : le master ne sert que ceux-la."""
+        target = path.resolve()
+        for item in models.scan(self.config.models_dir):
+            if Path(item["path"]).resolve() == target:
+                return item["id"]
+        return None
+
+    def _propagate(self, path: Path) -> None:
+        """Master : pousse le modele charge vers les replicas. Erreur d'E/S : journal, replicas refuses."""
+        try:
+            shareable = self._shareable_id(path)
+            if shareable is None:
+                self.fleet.refuse("model_not_shareable")
+                return
+            total = sync_master.manifest(shareable, path)["total_bytes"]
+            with self._lock:
+                still_loaded = self.loaded() and self.model_id == shareable
+            if still_loaded:
+                self.fleet.propagate(shareable, total)
+        except OSError as err:
+            self.activity.add("error", {"message": f"propagation vers les replicas impossible : {err}"})
+            self.fleet.refuse("manifest_unreadable")
 
     def wait_loaded(self, timeout: float) -> bool:
         """Attend la fin du chargement en cours, au plus `timeout` s. Vrai si plus rien ne charge."""
@@ -725,16 +768,19 @@ class Engine:
             if self._loading:
                 raise Busy("un chargement est en cours")
             runner, model_id = self.runner, self.model_id
-            if runner is None:
-                return
-            runner.stop()
-            self.runner = None
-            self.model_id = None
-            self.model_path = None
-            self.config.model = None
-            self._save_config()
-            self.activity.add("unload", {"model": model_id})
-        self._refresh_advertisement()
+            if runner is not None:
+                runner.stop()
+                self.runner = None
+                self.model_id = None
+                self.model_path = None
+                self.config.model = None
+                self._save_config()
+                self.activity.add("unload", {"model": model_id})
+        if runner is not None:
+            self._refresh_advertisement()
+        # Master : les replicas se dechargent aussi. Leur echec ne fait pas echouer celui du master.
+        if self.config.role == "master":
+            self.fleet.unload_all()
 
     def cancel(self, request_id: str | None = None) -> None:
         with self._lock:
@@ -766,6 +812,7 @@ class Engine:
         Appele a l'arret du serveur, avant d'arreter le runner.
         """
         self._stop_discovery()
+        self.fleet.stop()
         self.downloads.shutdown(5)
         self.wait_loaded(5)
         with self._lock:

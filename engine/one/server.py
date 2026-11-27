@@ -148,6 +148,11 @@ def _admin_load(handler: RequestHandler) -> None:
     if not isinstance(allow_code, bool):
         send_error_json(handler, 400, "invalid_request_error", "allow_code : un booleen attendu")
         return
+    _start_load(handler, model, force, allow_code)
+
+
+def _start_load(handler: RequestHandler, model: str, force: bool, allow_code: bool) -> None:
+    """Lance un chargement : 202 si accepte, codes d'erreur communs a `/admin/load` et `/cluster/load`."""
     try:
         model_id = handler.server.engine.load(model, force=force, allow_code=allow_code)
     except ValueError as err:
@@ -189,6 +194,37 @@ def _admin_load(handler: RequestHandler) -> None:
 def _admin_unload(handler: RequestHandler) -> None:
     try:
         handler.server.engine.unload()
+    except Busy as err:
+        send_error_json(handler, 409, "busy", str(err))
+        return
+    send_json(handler, 200, {"status": "absent"})
+
+
+def _cluster_load(handler: RequestHandler) -> None:
+    """Replica, route signee : charge un modele de sa liste locale (celui qu'il vient de recevoir).
+
+    Comme `/admin/load`, sans `force` ni `allow_code` : un modele recu du master est deja de confiance.
+    """
+    engine = handler.server.engine
+    if engine.config.role != "replica":
+        send_error_json(handler, 409, "not_replica", "seul un replica charge un modèle reçu du master")
+        return
+    model_id = (handler.body or {}).get("id")
+    local_ids = {item["id"] for item in models.scan(engine.config.models_dir)}
+    if not isinstance(model_id, str) or model_id not in local_ids:
+        send_error_json(handler, 400, "invalid_request_error", "id : modèle de la liste locale requis")
+        return
+    _start_load(handler, model_id, False, False)
+
+
+def _cluster_unload(handler: RequestHandler) -> None:
+    """Replica, route signee : decharge le modele, comme `/admin/unload`."""
+    engine = handler.server.engine
+    if engine.config.role != "replica":
+        send_error_json(handler, 409, "not_replica", "seul un replica décharge un modèle reçu du master")
+        return
+    try:
+        engine.unload()
     except Busy as err:
         send_error_json(handler, 409, "busy", str(err))
         return
@@ -646,6 +682,8 @@ ROUTES: dict[tuple[str, str], Callable[[RequestHandler], None]] = {
     ("GET", "/cluster/model/file"): _cluster_model_file,
     ("POST", "/cluster/sync"): _cluster_sync_start,
     ("GET", "/cluster/sync"): _cluster_sync_state,
+    ("POST", "/cluster/load"): _cluster_load,
+    ("POST", "/cluster/unload"): _cluster_unload,
     ("POST", "/v1/chat/completions"): _chat_completions,
     ("POST", "/v1/messages"): _messages,
 }
