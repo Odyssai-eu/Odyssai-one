@@ -57,6 +57,9 @@ def _chat_completions(handler: RequestHandler) -> None:
     except chat.BadRequest as err:
         send_error_json(handler, 400, "invalid_request_error", str(err))
         return
+    if chat.wants_stream(handler.body):
+        _stream_chat(handler, engine, req, handler.body)
+        return
     try:
         events = engine.runner.generate(req)
     except RunnerError as err:
@@ -68,6 +71,37 @@ def _chat_completions(handler: RequestHandler) -> None:
         send_error_json(handler, 500, "runner_error", str(err))
         return
     send_json(handler, 200, payload)
+
+
+# Erreurs d'ecriture qui signifient : le client est parti.
+CLIENT_GONE = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
+
+
+def _stream_chat(handler: RequestHandler, engine: Engine, req: dict, body: dict) -> None:
+    """Reponse SSE : une trame par fragment, puis [DONE]. Sans Content-Length : fin = fermeture."""
+    try:
+        events = engine.runner.generate(req)
+    except RunnerError as err:
+        send_error_json(handler, 503, "no_model_loaded", str(err))
+        return
+    chunks = chat.stream_chunks(req["id"], engine.model_id, events, int(time.time()), chat.wants_usage(body))
+    try:
+        handler.send_response(200)
+        handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
+        handler.send_header("Cache-Control", "no-cache")
+        handler.send_header("Connection", "close")
+        handler.end_headers()
+        for obj in chunks:
+            handler.wfile.write(chat.sse(obj))
+            handler.wfile.flush()
+        handler.wfile.write(chat.SSE_DONE)
+        handler.wfile.flush()
+    except CLIENT_GONE:
+        # Le client est parti : on annule, puis on vide la file d'evenements sans rien ecrire.
+        chunks.close()
+        engine.runner.cancel(req["id"])
+        for _ in events:
+            pass
 
 
 ROUTES: dict[tuple[str, str], Callable[[RequestHandler], None]] = {

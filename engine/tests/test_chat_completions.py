@@ -1,21 +1,17 @@
-"""Chat completions non streame : contrat HTTP sur un vrai Runner (faux runner, mode gen)."""
+"""Chat completions non streame : contrat HTTP sur un vrai Runner (faux runner, mode gen).
+
+Fixtures `runner`, `serve`, `base` : dans conftest.py.
+"""
 
 import json
-import sys
-import threading
 import urllib.error
 import urllib.request
-from pathlib import Path
 
 import pytest
 from one.app import Engine
 from one.chat import BadRequest, RunnerFailure, build_response, build_runner_request
 from one.config import Config
-from one.server import make_server
-from one.supervisor import Runner
 
-ROOT = Path(__file__).resolve().parents[2]
-FAKE = ROOT / "engine" / "tests" / "fake_runner.py"
 MODEL_ID = "fake-model"
 TIMEOUT = 5
 MESSAGES = [{"role": "user", "content": "salut"}]
@@ -24,40 +20,6 @@ MESSAGES = [{"role": "user", "content": "salut"}]
 def directive(**fields) -> str:
     """session_id porteur de consignes pour le faux runner (voir sa docstring)."""
     return "test:" + json.dumps(fields)
-
-
-@pytest.fixture
-def runner():
-    """Un vrai Runner lance sur le faux runner en mode gen, pret a generer."""
-    made = Runner([sys.executable, str(FAKE), "gen"], {"MLX_WORLD_SIZE": "1"})
-    made.start(timeout_s=10)
-    yield made
-    made.stop(grace_s=2)
-
-
-@pytest.fixture
-def serve():
-    """Lance un serveur sur un Engine et rend son URL de base. Arret propre a la fin du test."""
-    started = []
-
-    def start(engine: Engine) -> str:
-        server = make_server(engine, "127.0.0.1", 0)
-        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
-        thread.start()
-        started.append((server, thread))
-        return f"http://127.0.0.1:{server.server_address[1]}"
-
-    yield start
-    for server, thread in started:
-        server.shutdown()
-        server.server_close()
-        thread.join(timeout=TIMEOUT)
-
-
-@pytest.fixture
-def base(runner, serve):
-    """URL d'un serveur dont le modele charge est le faux runner."""
-    return serve(Engine(Config(), runner=runner, model_id=MODEL_ID))
 
 
 def post(base: str, payload=None, raw: bytes | None = None):
@@ -179,9 +141,8 @@ def test_no_runner_is_503(serve):
         {"model": "x"},
         {"model": "x", "messages": []},
         {"model": "x", "messages": "salut"},
-        {"model": "x", "messages": MESSAGES, "stream": True},
     ],
-    ids=["sans-messages", "messages-vide", "messages-pas-liste", "stream-vrai"],
+    ids=["sans-messages", "messages-vide", "messages-pas-liste"],
 )
 def test_invalid_body_is_400(base, payload):
     status, result = post(base, payload)
@@ -223,8 +184,8 @@ def test_build_request_max_tokens_precedence():
 
 @pytest.mark.parametrize(
     "bad",
-    [{}, {"messages": "x"}, {"messages": []}, {"messages": MESSAGES, "stream": True}],
-    ids=["vide", "pas-liste", "liste-vide", "stream"],
+    [{}, {"messages": "x"}, {"messages": []}],
+    ids=["vide", "pas-liste", "liste-vide"],
 )
 def test_build_request_rejects_bad_body(bad):
     with pytest.raises(BadRequest):

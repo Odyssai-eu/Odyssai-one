@@ -19,6 +19,8 @@ Usage: fake_runner.py MODE
                Consignes par session_id : si session_id vaut "test:<json>", les champs du JSON
                sont fusionnés dans la commande gen reçue, avant tout le reste. Permet à un test
                HTTP de piloter le faux runner sans élargir la requête du serveur.
+               Chaque commande `cancel` reçue (mode gen) est tracée par
+               {"event":"got","cmd":"cancel","id":...}, pour qu'un test voie que l'annulation est arrivée.
 """
 
 import json
@@ -105,6 +107,7 @@ def serve_gen():
             emit({"event": "bye"})
             return
         if kind == "cancel":
+            emit({"event": "got", "cmd": "cancel", "id": cmd.get("id")})
             with jobs_lock:
                 flag = jobs.get(cmd.get("id"))
             if flag is not None:
