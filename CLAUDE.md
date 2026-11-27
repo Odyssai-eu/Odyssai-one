@@ -22,6 +22,9 @@ entitlement.
 - **`engine/vendor/` ne se modifie jamais a la main.** C'est une copie d'OdyssAI-X figee par
   `scripts/sync_core.py`, verifiee par `engine/tests/test_vendor.py`. Un amenagement de modele se
   corrige dans OdyssAI-X, puis se rapatrie.
+  `engine/vendor/think.py` est genere : `sync_core.py` extrait la logique think de `api.py`
+  d'OdyssAI-X (symboles de `THINK_SEEDS` et leurs dependances). `engine/one/` n'ecrit aucune
+  table de balises.
 - **Pas de distribue.** Ni tensor/pipeline parallel, ni JACCL, ni RDMA, ni SSH entre machines.
 - **Le serveur n'importe ni mlx ni transformers.** Seul le runner les charge : la RAM hors poids reste
   celle du runner.

@@ -1,6 +1,6 @@
 {
   "repo": "Odyssai-eu/OdyssAI-X",
-  "commit": "321669da6a7bd6c9e885bd76b07d7ec8337df0eb",
+  "commit": "d38d0cdecbbed538e5bf07db29a450292c371090",
   "files": {
     "runner.py": "9754f83d3aa95dcc2606854d82cdacb7ccbc9d72018240e599c8d5a01648f02f",
     "loop_detect.py": "dd4ccff2172b8581feca1c56ee422bce47c9fb010355bb0524e37aabed080dfb",
@@ -20,7 +20,7 @@
     "patches/mlx_vlm_thinking_mode_disabled.patch": "1d43140ad576b94b16bec71a0adce04cead71533c11a4052832083480ef54cd2",
     "patches/pipeline_split_coverage.py": "52cff1c3fc0e5989e2d65bfa6ef9390410bf1a75c71e16ef45582d1b8a569ca9",
     "patches/standard_yarn_rope.py": "6efb54ce1d0814cf5c31fb7fe20eba753c8a89cacdb95df08e123d7a3f3bdeda",
-    "mlx_models/bailing_moe_v3.py": "863efdd3e358bcf7bf41f05964862a87960c8a9d8b80d8443362b1488c9010a4",
+    "mlx_models/bailing_moe_v3.py": "9b95f41b28cd88288e92c4d37c37e6c18ab69f7364b422a2ddd7615b838bd0cc",
     "mlx_models/deepseek_v4.py": "9d88a560c7354c86692e742c99beac8ffc5e2a0b2768c4177f0189455bd25571",
     "mlx_models/dsv4_cache.py": "28826f248d3e3d1480fd86c6a5353277ebc63abb84f38c72461e2688591f4d58",
     "mlx_models/dsv4_hyper_connection.py": "56314d787a8552efea8b67fb24006d499ee932e2bf0ff18a6bee379fa16241e8",
@@ -82,6 +82,7 @@
     "decision/vela3/vela3_labels.py": "1afc4ffce5214d89d99ae7f705e9c8f3d6ff45bb6f19552695727f5df6e719a2",
     "decision/vela3/vela3_methods.py": "13d4c4844f33a98ce942ab1393425c606a704d11203c6eb5a1bf48fe553af189",
     "decision/vela3/vela3_mlx.py": "9bacc11d38de10b03ac57a23b2541d72e344464027fec23e997beddc64c1724d",
-    "decision/vela3/vela3_render.py": "9816f993e81192ad8eba394ed3bf21fac8a801b08398df61d4128d92fa4d0380"
+    "decision/vela3/vela3_render.py": "9816f993e81192ad8eba394ed3bf21fac8a801b08398df61d4128d92fa4d0380",
+    "think.py": "c5ee626309048b9d7605623559738c5edb74701ce517be4506a0a306c6a19f3c"
   }
 }
