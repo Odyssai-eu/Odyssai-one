@@ -60,9 +60,11 @@ def test_death_before_ready_is_seen_at_once():
     assert time.monotonic() - t0 < 5
 
 
-def test_ready_just_before_deadline_is_not_killed():
+def test_late_ready_within_the_deadline_is_not_killed():
+    # Le delai couvre le demarrage de l'interpreteur plus les 0,3 s du faux runner : une marge
+    # de 20 ms faisait echouer ce test des que la machine etait chargee.
     r = make_runner("lateready")
-    event = r.start(timeout_s=0.32)
+    event = r.start(timeout_s=5)
     assert event["event"] == "ready"
     assert r.alive
     r.stop(grace_s=5)

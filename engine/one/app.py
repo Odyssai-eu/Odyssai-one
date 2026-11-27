@@ -5,11 +5,17 @@ from __future__ import annotations
 import sys
 import threading
 from collections.abc import Callable, Iterator
+from dataclasses import asdict
+from pathlib import Path
 
 from one import VERSION, models
 from one.activity import Activity
 from one.config import Config
+from one.config import save as write_config
 from one.supervisor import Runner, RunnerError, runner_command
+
+# Cles de la configuration jamais exposees par `public_config`.
+SECRET_KEYS = ("api_key", "cluster_secret")
 
 LOADED_STATES = ("ready", "busy")
 
@@ -44,8 +50,11 @@ class Engine:
         runner_factory: Callable[[str], Runner] | None = None,
         load_timeout_s: float = 600.0,
         ram_bytes: Callable[[], int] | None = None,
+        config_path: Path | None = None,
     ):
         self.config = config
+        # Fichier ou la configuration est ecrite. None : rien n'est ecrit sur disque.
+        self.config_path = config_path
         self.runner = runner
         self.model_id = model_id
         self.error: str | None = None
@@ -92,6 +101,44 @@ class Engine:
     def local_models(self) -> list[dict]:
         return models.scan(self.config.models_dir)
 
+    # --- configuration persistee --------------------------------------------------------------
+
+    def _save_config(self) -> None:
+        """Ecrit la configuration si `config_path` est defini. Erreur d'ecriture : journal, rien de leve."""
+        if self.config_path is None:
+            return
+        try:
+            write_config(self.config, self.config_path)
+        except OSError as err:
+            self.activity.add("error", {"message": f"ecriture de la configuration impossible : {err}"})
+
+    def public_config(self) -> dict:
+        """La configuration telle qu'exposee en HTTP : sans les secrets."""
+        data = asdict(self.config)
+        for key in SECRET_KEYS:
+            data.pop(key, None)
+        data["models_dir"] = str(self.config.models_dir)
+        return data
+
+    def set_autoload(self, value: bool) -> None:
+        with self._lock:
+            self.config.autoload = value
+            self._save_config()
+
+    def startup(self) -> None:
+        """Recharge le modele de la configuration si l'autoload est actif. Ne leve jamais.
+
+        Modele disparu ou trop gros : l'erreur est gardee dans `self.error`, `config.model` est conserve.
+        """
+        if not self.config.autoload or self.config.model is None:
+            return
+        try:
+            self.load(self.config.model)
+        except (ValueError, TooLarge) as err:
+            with self._lock:
+                self.error = str(err)
+            self.activity.add("error", {"message": str(err)})
+
     def load(self, ref: str, force: bool = False) -> str:
         """Lance le chargement en arriere-plan et rend tout de suite l'id du modele.
 
@@ -115,11 +162,13 @@ class Engine:
                 raise Busy("un chargement est deja en cours")
             self._loading = True
             self.activity.add("load", {"model": model_id})
-            self._thread = threading.Thread(target=self._load_worker, args=(str(path), model_id), daemon=True)
+            self._thread = threading.Thread(
+                target=self._load_worker, args=(str(path), model_id, ref), daemon=True
+            )
             self._thread.start()
         return model_id
 
-    def _load_worker(self, path: str, model_id: str) -> None:
+    def _load_worker(self, path: str, model_id: str, ref: str) -> None:
         try:
             with self._lock:
                 old, old_id = self.runner, self.model_id
@@ -140,6 +189,10 @@ class Engine:
                 self.activity.add("error", {"message": str(err)})
                 return
             self.activity.add("loaded", {"model": model_id})
+            # Seul un chargement reussi change la configuration : la reference telle que recue.
+            with self._lock:
+                self.config.model = ref
+                self._save_config()
         finally:
             with self._lock:
                 self._loading = False
@@ -161,6 +214,8 @@ class Engine:
             runner.stop()
             self.runner = None
             self.model_id = None
+            self.config.model = None
+            self._save_config()
             self.activity.add("unload", {"model": model_id})
 
     def cancel(self, request_id: str | None = None) -> None:

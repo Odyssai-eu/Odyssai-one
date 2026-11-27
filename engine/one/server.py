@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from one import VERSION, chat
 from one.app import Busy, Engine, Stopped, TooLarge
+from one.config import default_path
 from one.config import load as load_config
 from one.supervisor import RunnerError
 
@@ -59,6 +60,29 @@ def _admin_state(handler: RequestHandler) -> None:
 
 def _admin_models_local(handler: RequestHandler) -> None:
     send_json(handler, 200, {"models": handler.server.engine.local_models()})
+
+
+def _admin_config_get(handler: RequestHandler) -> None:
+    send_json(handler, 200, handler.server.engine.public_config())
+
+
+# Seuls reglages modifiables par POST /admin/config.
+CONFIG_KEYS = ("autoload",)
+
+
+def _admin_config_set(handler: RequestHandler) -> None:
+    body = handler.body or {}
+    for key in body:
+        if key not in CONFIG_KEYS:
+            message = f"reglage inconnu ou non modifiable : {key}"
+            send_error_json(handler, 400, "invalid_request_error", message)
+            return
+    autoload = body.get("autoload")
+    if not isinstance(autoload, bool):
+        send_error_json(handler, 400, "invalid_request_error", "autoload : un booleen attendu")
+        return
+    handler.server.engine.set_autoload(autoload)
+    send_json(handler, 200, handler.server.engine.public_config())
 
 
 def _admin_load(handler: RequestHandler) -> None:
@@ -199,6 +223,8 @@ ROUTES: dict[tuple[str, str], Callable[[RequestHandler], None]] = {
     ("GET", "/admin/state"): _admin_state,
     ("GET", "/admin/activity"): _admin_activity,
     ("GET", "/admin/models/local"): _admin_models_local,
+    ("GET", "/admin/config"): _admin_config_get,
+    ("POST", "/admin/config"): _admin_config_set,
     ("POST", "/admin/load"): _admin_load,
     ("POST", "/admin/unload"): _admin_unload,
     ("POST", "/admin/cancel"): _admin_cancel,
@@ -284,7 +310,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default=cfg.host)
     parser.add_argument("--port", type=int, default=cfg.port)
     args = parser.parse_args(argv)
-    engine = Engine(cfg)
+    engine = Engine(cfg, config_path=default_path())
+    engine.startup()
     server = make_server(engine, args.host, args.port)
     try:
         server.serve_forever()
