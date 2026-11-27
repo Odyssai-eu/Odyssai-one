@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from one import VERSION, anthropic, chat, discovery, models, reasoning, sync_master, sync_replica
+from one import VERSION, anthropic, chat, discovery, dispatch, models, reasoning, sync_master, sync_replica
 from one.app import (
     BadCode,
     BadSession,
@@ -94,6 +94,10 @@ def _models(handler: RequestHandler) -> None:
 
 def _admin_state(handler: RequestHandler) -> None:
     send_json(handler, 200, handler.server.engine.state())
+
+
+def _succeeded(status: int | None) -> bool:
+    return status is not None and 200 <= status < 300
 
 
 def _admin_models_local(handler: RequestHandler) -> None:
@@ -320,7 +324,107 @@ def _anthropic_unavailable(handler: RequestHandler, status: int, type_: str, mes
     send_json(handler, status, anthropic.error_body("overloaded_error", message))
 
 
+# Relais : la premiere tentative, puis une seule reprise sur une autre cible (rien n'a ete ecrit au client).
+RELAY_ATTEMPTS = 2
+REPLICAS_DOWN = "aucun modèle disponible : les replicas sont injoignables"
+
+
+def _serve_local(handler: RequestHandler, engine: Engine, local: Callable[[RequestHandler], None]) -> None:
+    """Sert en local une requete dont la cible `LOCAL` a deja ete reservee (`claim`)."""
+    ok = False
+    try:
+        local(handler)
+        ok = _succeeded(handler.status_sent)
+    finally:
+        engine.dispatcher.end(dispatch.LOCAL, ok)
+
+
+def _relay_to(handler: RequestHandler, engine: Engine, path: str, target: str) -> str:
+    """Relaie la requete vers le replica `target` (deja reserve). Rend l'issue de `dispatch.relay`."""
+    peer = engine.replicas.get(target)
+    if peer is None:  # replica retire du registre entre le choix et le relais : compte comme injoignable
+        engine.dispatcher.end(target, False)
+        return "retry"
+    status: dict[str, int | None] = {"code": None}
+
+    def write_head(code: int, headers: list[tuple[str, str]]) -> None:
+        status["code"] = code
+        handler.send_response(code)
+        for name, value in headers:
+            handler.send_header(name, value)
+        handler.end_headers()
+
+    def write_chunk(block: bytes) -> None:
+        handler.wfile.write(block)
+        handler.wfile.flush()
+
+    outcome, ok = "retry", False
+    try:
+        outcome = dispatch.relay(
+            peer,
+            engine.config.cluster_secret or "",
+            path,
+            handler.raw_body,
+            handler.headers,
+            write_head,
+            write_chunk,
+            engine.relay_timeout_s,
+        )
+        ok = outcome == "done" and _succeeded(status["code"])
+    finally:
+        engine.dispatcher.end(target, ok)
+    if outcome != "done":
+        handler.close_connection = True
+    return outcome
+
+
+def _inference(
+    handler: RequestHandler,
+    path: str,
+    local: Callable[[RequestHandler], None],
+    unavailable: Callable[[RequestHandler, str], None],
+) -> None:
+    """Route d'inference publique. Master en mode replica : relais vers la cible choisie. Sinon, local.
+
+    `unavailable` ecrit le 503 au format de la route, quand aucune cible ne repond.
+    """
+    engine = handler.server.engine
+    # Serveur arrete : 503 `server_stopped` par le chemin local, avant tout relais.
+    if not engine.dispatching() or not engine.accepting:
+        local(handler)
+        return
+    session = dispatch.session_of(handler.body, handler.headers)
+    target = engine.dispatcher.claim(session)
+    if target is None:
+        local(handler)
+        return
+    tried: set[str] = set()
+    while target is not None:
+        if target == dispatch.LOCAL:
+            _serve_local(handler, engine, local)
+            return
+        if _relay_to(handler, engine, path, target) != "retry":
+            return
+        tried.add(target)
+        if len(tried) == RELAY_ATTEMPTS:
+            break
+        target = engine.dispatcher.claim(session, frozenset(tried))
+    unavailable(handler, REPLICAS_DOWN)
+
+
+def _chat_unavailable(handler: RequestHandler, message: str) -> None:
+    send_error_json(handler, 503, "no_model_loaded", message)
+
+
+def _messages_unavailable(handler: RequestHandler, message: str) -> None:
+    send_json(handler, 503, anthropic.error_body("overloaded_error", message))
+
+
 def _chat_completions(handler: RequestHandler) -> None:
+    _inference(handler, "/v1/chat/completions", _chat_local, _chat_unavailable)
+
+
+def _chat_local(handler: RequestHandler) -> None:
     engine = handler.server.engine
     if handler.body is None:
         send_error_json(handler, 400, "invalid_request_error", "corps JSON requis")
@@ -395,6 +499,26 @@ def _stream_chat(
 
 def _messages(handler: RequestHandler) -> None:
     """POST /v1/messages (Anthropic Messages) : meme chemin que /v1/chat/completions, format Anthropic."""
+    _inference(handler, "/v1/messages", _messages_local, _messages_unavailable)
+
+
+def _mirror_inference(handler: RequestHandler, local: Callable[[RequestHandler], None]) -> None:
+    """Route miroir signee (`/cluster/v1/*`), replica seulement : meme fonction que la route publique."""
+    if handler.server.engine.config.role != "replica":
+        send_error_json(handler, 409, "not_replica", "seul un replica reçoit une requête relayée")
+        return
+    local(handler)
+
+
+def _cluster_chat_completions(handler: RequestHandler) -> None:
+    _mirror_inference(handler, _chat_local)
+
+
+def _cluster_messages(handler: RequestHandler) -> None:
+    _mirror_inference(handler, _messages_local)
+
+
+def _messages_local(handler: RequestHandler) -> None:
     engine = handler.server.engine
     if handler.body is None:
         send_json(handler, 400, anthropic.error_body("invalid_request_error", "corps JSON requis"))
@@ -647,6 +771,8 @@ def _admin_role(handler: RequestHandler) -> None:
 CLUSTER_OPEN_PATHS = ("/cluster/join/start", "/cluster/join/finish")
 # Corps d'une requete /cluster/* : plafond, au-dela duquel 413.
 CLUSTER_BODY_MAX = 1024 * 1024
+# Corps des routes miroir d'inference (`/cluster/v1/*`) : une requete de chat peut peser lourd.
+CLUSTER_INFER_BODY_MAX = 32 * 1024 * 1024
 # Au-dela du plafond, le corps annonce est vide jusqu'a cette taille avant fermeture.
 DRAIN_MAX = 8 * CLUSTER_BODY_MAX
 
@@ -686,6 +812,8 @@ ROUTES: dict[tuple[str, str], Callable[[RequestHandler], None]] = {
     ("POST", "/cluster/unload"): _cluster_unload,
     ("POST", "/v1/chat/completions"): _chat_completions,
     ("POST", "/v1/messages"): _messages,
+    ("POST", "/cluster/v1/chat/completions"): _cluster_chat_completions,
+    ("POST", "/cluster/v1/messages"): _cluster_messages,
 }
 
 
@@ -698,9 +826,14 @@ class RequestHandler(BaseHTTPRequestHandler):
     query: dict[str, str] = {}  # premiere valeur de chaque parametre de la chaine de requete
     raw_body: bytes = b""  # corps brut, lu une seule fois (signature des routes /cluster/*)
     _raw_read: bool = False
+    status_sent: int | None = None  # statut de la reponse envoyee pour cette requete
 
     def log_message(self, format: str, *args: Any) -> None:
         """Pas de trace par requete sur stderr."""
+
+    def send_response(self, code: int, message: str | None = None) -> None:
+        self.status_sent = code
+        super().send_response(code, message)
 
     def do_GET(self) -> None:
         self._handle("GET")
@@ -718,6 +851,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         self.body = None
         self.raw_body = b""
         self._raw_read = False
+        self.status_sent = None
         parts = urlsplit(self.path)
         path = parts.path
         if path.startswith("/admin/") and not _is_loopback(self.client_address[0]):
@@ -725,7 +859,8 @@ class RequestHandler(BaseHTTPRequestHandler):
             return
         # /cluster/* : corps brut plafonne, puis signature (sauf l'appairage, ouvert).
         if path.startswith("/cluster/"):
-            if not self._read_raw(CLUSTER_BODY_MAX):
+            limit = CLUSTER_INFER_BODY_MAX if path.startswith("/cluster/v1/") else CLUSTER_BODY_MAX
+            if not self._read_raw(limit):
                 return
             if path not in CLUSTER_OPEN_PATHS and not self._cluster_signed(method):
                 return

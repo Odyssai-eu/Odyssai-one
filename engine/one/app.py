@@ -37,6 +37,7 @@ from one.cluster_auth import (
 )
 from one.config import ROLES, Config
 from one.config import save as write_config
+from one.dispatch import Dispatcher
 from one.download import Downloads, UnknownModel, _default_free
 from one.replicas import Fleet, Registry
 from one.supervisor import Runner, RunnerError, runner_command
@@ -202,6 +203,7 @@ class Engine:
         replica_interval_s: float = 5.0,
         fleet_sync_poll_s: float = 1.0,
         fleet_load_timeout_s: float = 600.0,
+        relay_timeout_s: float = 600.0,
     ):
         self.config = config
         # Fichier ou la configuration est ecrite. None : rien n'est ecrit sur disque.
@@ -257,6 +259,10 @@ class Engine:
             sync_poll_s=fleet_sync_poll_s,
             load_timeout_s=fleet_load_timeout_s,
         )
+        # Repartit l'inference entre le runner local et les replicas prets (voir `dispatching`).
+        self.dispatcher = Dispatcher(self.replicas.list, lambda: self.loaded())
+        # Delai de lecture entre deux blocs relayes depuis un replica (la connexion a son propre delai).
+        self.relay_timeout_s = relay_timeout_s
 
     @property
     def node_name(self) -> str:
@@ -269,6 +275,11 @@ class Engine:
 
     def loaded(self) -> bool:
         return self.runner is not None and self.model_id is not None and self.runner.state in LOADED_STATES
+
+    def dispatching(self) -> bool:
+        """Vrai si ce Mac repartit l'inference entre son runner et ses replicas (master, replica, secret)."""
+        config = self.config
+        return config.role == "master" and config.mode == "replica" and bool(config.cluster_secret)
 
     def think_model(self) -> str | None:
         """Nom servant a choisir les balises think : le chemin du modele, sinon son id."""
@@ -294,6 +305,7 @@ class Engine:
             "endpoint": self.endpoint(),
             "cluster": discovery.cluster_tag(self.config.cluster_secret),
             "role": self.config.role,
+            "targets": self.dispatcher.targets() if self.dispatching() else [],
         }
 
     def cluster_state(self) -> dict:
