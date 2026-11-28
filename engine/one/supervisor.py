@@ -15,6 +15,8 @@ from pathlib import Path
 
 DEFAULT_RUNNER = Path(__file__).resolve().parents[1] / "vendor" / "runner.py"
 STDERR_TAIL = 20
+# Delai court accorde aux fils lecteurs pour finir (EOF) avant de fermer les tubes restants.
+STOP_GRACE_S = 2
 TERMINAL_EVENTS = ("done", "error")
 
 
@@ -34,6 +36,16 @@ def runner_command(python: str, model_path: str | Path) -> tuple[list[str], dict
         "MLX_METAL_FAST_SYNCH": "1",
     }
     return [str(python), str(DEFAULT_RUNNER)], env
+
+
+def _fermer(tube) -> None:
+    """Ferme un tube de sous-processus. Sans effet s'il est absent, deja ferme ou casse."""
+    if tube is None:
+        return
+    try:
+        tube.close()
+    except (OSError, ValueError):
+        pass
 
 
 def _iter_queue(q: queue.Queue[dict]) -> Iterator[dict]:
@@ -91,31 +103,38 @@ class Runner:
 
     def _read_stdout(self, proc: subprocess.Popen[str]) -> None:
         assert proc.stdout is not None
-        for line in proc.stdout:
-            try:
-                event = json.loads(line)
-            except ValueError:
-                continue  # le runner et ses bibliotheques ecrivent parfois du texte libre
-            if not isinstance(event, dict):
-                continue
-            with self._lock:
-                if proc is not self._proc:
-                    return  # ancien processus : il ne touche plus au runner courant
-                self._events.append(event)
-                if event.get("event") == "ready":
-                    self._ready.set()
-                self._dispatch(event)
+        try:
+            for line in proc.stdout:
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue  # le runner et ses bibliotheques ecrivent parfois du texte libre
+                if not isinstance(event, dict):
+                    continue
+                with self._lock:
+                    if proc is not self._proc:
+                        return  # ancien processus : il ne touche plus au runner courant
+                    self._events.append(event)
+                    if event.get("event") == "ready":
+                        self._ready.set()
+                    self._dispatch(event)
+        finally:
+            _fermer(proc.stdout)  # le lecteur possede son tube : il le ferme a la fin de sa boucle
         with self._lock:
             if proc is self._proc and self.state not in ("stopping", "absent"):
                 self.state = "error"
                 self._fail_all("runner died")
+        self._liberer(proc)
 
     def _read_stderr(self, proc: subprocess.Popen[str]) -> None:
         assert proc.stderr is not None
-        for line in proc.stderr:
-            with self._lock:
-                self._stderr.append(line)
-                del self._stderr[:-STDERR_TAIL]
+        try:
+            for line in proc.stderr:
+                with self._lock:
+                    self._stderr.append(line)
+                    del self._stderr[:-STDERR_TAIL]
+        finally:
+            _fermer(proc.stderr)  # ferme seulement une fois lu jusqu'a l'EOF : `_stderr_tail` le relit
 
     def _stderr_tail(self) -> str:
         for thread in self._threads:
@@ -123,11 +142,30 @@ class Runner:
         with self._lock:
             return "".join(self._stderr)
 
+    def _liberer(self, proc: subprocess.Popen[str]) -> None:
+        """Ferme stdin d'un processus une fois recolte. A appeler hors `_lock` : les lecteurs le prennent.
+
+        Attend la fin du processus au plus `STOP_GRACE_S`. Un processus encore vivant garde son tube
+        jusqu'au prochain passage ici (arret, demarrage). Stdout et stderr sont fermes par leurs
+        lecteurs a leur EOF : on joint les lecteurs un court instant, sans jamais fermer un tube lu.
+        """
+        try:
+            proc.wait(timeout=STOP_GRACE_S)
+        except subprocess.TimeoutExpired:
+            return
+        for thread in self._threads:
+            if thread is not threading.current_thread():
+                thread.join(timeout=STOP_GRACE_S)
+        with self._lock:
+            _fermer(proc.stdin)
+
     def start(self, timeout_s: float) -> dict:
         if self.alive:
             raise RunnerError("le runner tourne deja")
         self.state = "loading"
         self._ready.clear()
+        if self._proc is not None:
+            self._liberer(self._proc)  # ancien processus : `alive` faux, il est donc recolte
         with self._lock:
             self._events, self._stderr = [], []
             self._active = None
@@ -169,7 +207,9 @@ class Runner:
             self._kill(proc)
         self.state = "error"
         reason = "le runner est mort avant ready" if died else f"delai depasse ({timeout_s}s) avant ready"
-        raise RunnerError(f"{reason}\n{self._stderr_tail()}")
+        tail = self._stderr_tail()  # lit stderr avant que son lecteur ne le ferme
+        self._liberer(proc)
+        raise RunnerError(f"{reason}\n{tail}")
 
     @staticmethod
     def _kill(proc: subprocess.Popen[str]) -> None:
@@ -189,23 +229,24 @@ class Runner:
         """
         proc = self._proc
         with self._lock:
-            if proc is None or proc.poll() is not None:
-                self.state = "absent"
-                self._fail_all("runner stopped")
-                return
-            self.state = "stopping"
+            vivant = proc is not None and proc.poll() is None
+            self.state = "stopping" if vivant else "absent"
             self._fail_all("runner stopped")
-        try:
-            assert proc.stdin is not None
-            proc.stdin.write(json.dumps({"cmd": "stop"}) + "\n")
-            proc.stdin.flush()
-        except (BrokenPipeError, OSError, ValueError):
-            pass  # le runner est sorti entre `poll` et l'ecriture : c'est une fin normale
-        try:
-            proc.wait(timeout=grace_s)
-        except subprocess.TimeoutExpired:
-            self._kill(proc)
-        self.state = "absent"
+        if proc is None:
+            return
+        if vivant:
+            try:
+                assert proc.stdin is not None
+                proc.stdin.write(json.dumps({"cmd": "stop"}) + "\n")
+                proc.stdin.flush()
+            except (BrokenPipeError, OSError, ValueError):
+                pass  # le runner est sorti entre `poll` et l'ecriture : c'est une fin normale
+            try:
+                proc.wait(timeout=grace_s)
+            except subprocess.TimeoutExpired:
+                self._kill(proc)
+            self.state = "absent"
+        self._liberer(proc)
 
     def generate(self, request: dict) -> Iterator[dict]:
         """Met la requete en file et rend ses evenements, du premier jusqu'au terminal inclus.

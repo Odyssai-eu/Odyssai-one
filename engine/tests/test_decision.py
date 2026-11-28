@@ -210,6 +210,15 @@ def test_server_loads_then_ready_then_stops(tmp_path):
     assert srv.state == "absent"
 
 
+def test_server_stop_closes_its_pipes(tmp_path):
+    folder = make_dir(tmp_path, "ok", mode="ok")
+    srv = DecisionServer(sys.executable, folder, free_port(), "alias", script=FAKE)
+    srv.start(TIMEOUT)
+    proc = srv._proc
+    srv.stop()
+    assert proc.stdout.closed and proc.stderr.closed
+
+
 def test_server_load_failure_raises_message_and_leaves_no_process(tmp_path):
     folder = make_dir(tmp_path, "fail", mode="fail")
     srv = DecisionServer(sys.executable, folder, free_port(), "x", script=FAKE)

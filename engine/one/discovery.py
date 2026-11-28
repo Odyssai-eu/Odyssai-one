@@ -81,6 +81,16 @@ def cluster_tag(secret: str | None) -> str:
     return hashlib.sha256(secret.encode("utf-8")).hexdigest()[:8]
 
 
+def _fermer(tube) -> None:
+    """Ferme un tube de sous-processus. Sans effet s'il est absent, deja ferme ou casse."""
+    if tube is None:
+        return
+    try:
+        tube.close()
+    except (OSError, ValueError):
+        pass
+
+
 def _stop_process(proc: subprocess.Popen[str]) -> None:
     """Termine un processus : `terminate`, deux secondes, puis `kill`. Toujours attendu (pas de zombie)."""
     if proc.poll() is not None:
@@ -215,15 +225,18 @@ class Browser:
 
     def _read_browse(self, proc: subprocess.Popen[str]) -> None:
         assert proc.stdout is not None
-        for line in proc.stdout:
-            parsed = parse_browse_line(line)
-            if parsed is None:
-                continue
-            action, _interface, name = parsed
-            if action == "add":
-                self._add(name)
-            else:
-                self._remove(name)
+        try:
+            for line in proc.stdout:
+                parsed = parse_browse_line(line)
+                if parsed is None:
+                    continue
+                action, _interface, name = parsed
+                if action == "add":
+                    self._add(name)
+                else:
+                    self._remove(name)
+        finally:
+            _fermer(proc.stdout)  # le lecteur possede son tube : il le ferme a l'EOF
 
     def _add(self, name: str) -> None:
         with self._lock:
@@ -283,14 +296,17 @@ class Browser:
         def read() -> None:
             nonlocal found
             assert proc.stdout is not None
-            for line in proc.stdout:
-                lines.append(line)
-                # Une ligne `can be reached` n'est complete qu'avec la ligne qui la suit (TXT, ou autre).
-                if found is None and _reach_is_followed(lines):
-                    found = parse_resolve_block(lines)
-                    if found is not None:
-                        done.set()
-                        return
+            try:
+                for line in proc.stdout:
+                    lines.append(line)
+                    # Une ligne `can be reached` n'est complete qu'avec la ligne qui la suit (TXT, ou autre).
+                    if found is None and _reach_is_followed(lines):
+                        found = parse_resolve_block(lines)
+                        if found is not None:
+                            done.set()
+                            return
+            finally:
+                _fermer(proc.stdout)  # le lecteur possede son tube : il le ferme a sa sortie
             done.set()
 
         reader = threading.Thread(target=read, daemon=True)

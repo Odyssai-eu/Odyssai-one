@@ -1,3 +1,4 @@
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -14,6 +15,26 @@ def make_runner(mode, extra=None):
     if extra:
         env.update(extra)
     return Runner([sys.executable, str(FAKE), mode], env)
+
+
+def spy_popen(monkeypatch) -> list[subprocess.Popen]:
+    """Garde chaque `Popen` cree pendant le test. Rend la liste, dont le dernier est le plus recent."""
+    made: list[subprocess.Popen] = []
+    real = subprocess.Popen
+
+    class Spy(real):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            made.append(self)
+
+    monkeypatch.setattr(subprocess, "Popen", Spy)
+    return made
+
+
+def assert_tubes_closed(proc: subprocess.Popen) -> None:
+    assert proc.stdin.closed
+    assert proc.stdout.closed
+    assert proc.stderr.closed
 
 
 def test_ready_received():
@@ -116,3 +137,29 @@ def test_command_that_cannot_be_launched_raises_runner_error():
         r.start(timeout_s=5)
     assert r.state == "error"
     assert not r.alive
+
+
+def test_tubes_closed_after_stop():
+    r = make_runner("ready")
+    r.start(timeout_s=10)
+    proc = r._proc
+    r.stop(grace_s=5)
+    assert_tubes_closed(proc)
+
+
+def test_tubes_closed_after_stop_kills_the_runner(monkeypatch):
+    r = make_runner("ignore")
+    r.start(timeout_s=10)
+    proc = r._proc
+    r.stop(grace_s=0.5)
+    assert proc.returncode == -15  # tue par le superviseur, pas sorti seul
+    assert_tubes_closed(proc)
+
+
+def test_tubes_closed_after_death_before_ready(monkeypatch):
+    made = spy_popen(monkeypatch)
+    r = make_runner("die")
+    with pytest.raises(RunnerError) as exc:
+        r.start(timeout_s=10)
+    assert "faux runner erreur" in str(exc.value)  # la fin de stderr a bien ete lue avant fermeture
+    assert_tubes_closed(made[-1])

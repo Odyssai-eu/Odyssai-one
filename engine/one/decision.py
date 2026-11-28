@@ -38,6 +38,20 @@ class DecisionError(Exception):
     """Le serveur de decision n'a pas demarre (mort, erreur, delai, lancement impossible)."""
 
 
+# Delai accorde aux lecteurs de sortie pour finir (EOF a la mort du processus) avant de rendre la main.
+JOIN_S = 2
+
+
+def _fermer(tube) -> None:
+    """Ferme un tube de sous-processus. Sans effet s'il est absent, deja ferme ou casse."""
+    if tube is None:
+        return
+    try:
+        tube.close()
+    except (OSError, ValueError):
+        pass
+
+
 def _failed(reason: str) -> dict:
     return {"ok": False, "error": reason}
 
@@ -172,6 +186,7 @@ class DecisionServer:
                 if status == 503 and body.get("error"):
                     self._kill(proc)
                     self.state = "error"
+                    self._joindre()
                     raise DecisionError(str(body["error"]))
             if time.monotonic() >= deadline:
                 self._kill(proc)
@@ -215,6 +230,7 @@ class DecisionServer:
         proc = self._proc
         if proc is None or proc.poll() is not None:
             self.state = "absent"
+            self._joindre()
             return
         self.state = "stopping"
         proc.terminate()
@@ -223,20 +239,31 @@ class DecisionServer:
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
+        self._joindre()
         self.state = "absent"
 
     def _read(self, stream) -> None:
-        """Lit une sortie jusqu'a sa fin, en gardant les dernieres lignes. Mort d'un serveur pret : erreur."""
-        for line in stream:
-            with self._lock:
-                self._tail.append(line)
+        """Lit une sortie jusqu'a sa fin, en gardant les dernieres lignes. Mort d'un serveur pret : erreur.
+
+        Le lecteur possede son tube : il le ferme a l'EOF, c'est-a-dire a la sortie du processus.
+        """
+        try:
+            for line in stream:
+                with self._lock:
+                    self._tail.append(line)
+        finally:
+            _fermer(stream)
         with self._lock:
             if self.state == "ready" and self._proc is not None and self._proc.poll() is not None:
                 self.state = "error"
 
-    def _tail_text(self) -> str:
+    def _joindre(self) -> None:
+        """Attend la fin des lecteurs, donc la fermeture de leurs tubes. A appeler hors `_lock`."""
         for thread in self._threads:
-            thread.join(timeout=2)  # le processus est mort : les tubes se vident vite
+            thread.join(timeout=JOIN_S)
+
+    def _tail_text(self) -> str:
+        self._joindre()  # le processus est mort : les tubes se vident vite
         with self._lock:
             return "".join(self._tail)
 

@@ -9,6 +9,7 @@ import json
 import os
 import shlex
 import signal
+import subprocess
 import sys
 import time
 import urllib.error
@@ -402,6 +403,36 @@ def test_stop_leaves_no_dns_sd_process(browsing):
     browser.stop()
     assert alive_pids(state, "B") == []
     assert alive_pids(state, "L") == []
+
+
+def test_stop_closes_the_browse_pipe(browsing):
+    state, make = browsing
+    browser = make()
+    wait_until(lambda: launched(state, "B") == 1, "recherche lancee")
+    proc = browser._proc
+    browser.stop()
+    assert proc.stdout.closed
+
+
+def test_stop_closes_the_resolve_pipes(browsing, monkeypatch):
+    state, make = browsing
+    made: list[subprocess.Popen] = []
+    real = subprocess.Popen
+
+    class Spy(real):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            if "-L" in args[0]:
+                made.append(self)
+
+    monkeypatch.setattr(subprocess, "Popen", Spy)
+    browser = make(timeout=30)
+    wait_until(lambda: launched(state, "B") == 1, "recherche lancee")
+    browse(state, add("Muet"))
+    wait_until(lambda: launched(state, "L") == 1, "resolution lancee")
+
+    browser.stop()
+    assert made and made[-1].stdout.closed
 
 
 def test_missing_dns_sd_gives_empty_peers(tmp_path):
