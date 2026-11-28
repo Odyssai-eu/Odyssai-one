@@ -110,3 +110,66 @@ def test_licenses_are_collected_before_signing_and_copied_to_resources():
 def test_last_line_of_the_script_is_the_ok_echo():
     lines = [line for line in SCRIPT.read_text(encoding="utf-8").splitlines() if line.strip()]
     assert lines[-1].startswith('echo "OK -> $FINAL v$VERSION (build $BUILD)"')
+
+
+MLXVLM_UNUSED_NAMES = [
+    "pyarrow",
+    "datasets",
+    "pandas",
+    "scipy",
+    "opencv-python",
+    "cryptography",
+    "llguidance",
+    "mlx-audio",
+    "sounddevice",
+    "miniaudio",
+    "hf-xet",
+]
+
+
+def _unused_table_lines():
+    text = SCRIPT.read_text(encoding="utf-8")
+    match = re.search(r"^MLXVLM_UNUSED=\(\n(.*?)^\)", text, re.MULTILINE | re.DOTALL)
+    assert match, "MLXVLM_UNUSED introuvable"
+    return match.group(1).splitlines()
+
+
+def test_unused_table_lists_exactly_the_eleven_distributions_with_comments():
+    lines = [line for line in _unused_table_lines() if line.strip()]
+    names = []
+    for line in lines:
+        m = re.match(r'^\s*"([^"]+)"\s*#\s*(.+?)\s*$', line)
+        assert m, f"ligne du tableau sans commentaire : {line!r}"
+        names.append(m.group(1))
+        assert m.group(2).strip(), f"commentaire vide : {line!r}"
+    assert names == MLXVLM_UNUSED_NAMES
+
+
+def test_dry_run_uninstalls_after_the_second_python_install():
+    result = subprocess.run(["bash", str(SCRIPT), "--dry-run"], cwd=ROOT, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = result.stdout.splitlines()
+    install_at = next(
+        i for i, line in enumerate(lines) if "uv pip install" in line and "python-mlxvlm" in line
+    )
+    uninstall_at = next(i for i, line in enumerate(lines) if "uv pip uninstall" in line)
+    assert uninstall_at > install_at
+    for name in MLXVLM_UNUSED_NAMES:
+        assert name in lines[uninstall_at]
+
+
+def test_dry_run_skip_mlxvlm_announces_no_uninstall():
+    result = subprocess.run(
+        ["bash", str(SCRIPT), "--dry-run", "--skip-mlxvlm"], cwd=ROOT, capture_output=True, text=True
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "uv pip uninstall" not in result.stdout
+
+
+def test_uninstall_targets_py_vlm_never_py_main():
+    text = SCRIPT.read_text(encoding="utf-8")
+    lines = [line for line in text.splitlines() if re.search(r"^\s*run uv pip uninstall\b", line)]
+    assert lines, "pas d'appel réel uv pip uninstall dans le script"
+    for line in lines:
+        assert "$PY_VLM" in line
+        assert "$PY_MAIN" not in line

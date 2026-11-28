@@ -19,6 +19,21 @@ IDENTITY="${CODESIGN_IDENTITY:-$DEFAULT_IDENTITY}"
 # Second jeu de paquets (mode decision, backend mlxvlm). Memes pins que MLXVLM_PINS de
 # scripts/decision/install-decision.sh (OdyssAI-X) : a changer ensemble, jamais seul.
 MLXVLM_PINS=("mlx==0.32.3" "mlx-vlm==0.7.8" "transformers==5.19.0")
+# Distributions tirees par les pins mlx-vlm qui ne sont jamais importees par le chemin de decision
+# (trace d'import sur l'app build 7 : d3-mini charge, requete /v1/systemone). Retirees apres l'install.
+MLXVLM_UNUSED=(
+  "pyarrow" # tire par datasets, jamais importe
+  "datasets" # evaluations de mlx-vlm, jamais importe
+  "pandas" # tire par datasets, jamais importe
+  "scipy" # modeles audio et video de mlx-vlm, jamais importe
+  "opencv-python" # decodage video, l'API de decision ne recoit que du texte
+  "cryptography" # jamais importe
+  "llguidance" # sortie structuree de mlx-vlm, jamais importe
+  "mlx-audio" # entree audio de mlx-vlm, jamais importe
+  "sounddevice" # tire par mlx-audio, jamais importe
+  "miniaudio" # tire par mlx-audio, jamais importe
+  "hf-xet" # telechargement Hugging Face, le second Python ne telecharge rien
+)
 
 DRY_RUN=0
 SKIP_MLXVLM=0
@@ -306,10 +321,12 @@ if [ "$SKIP_MLXVLM" -eq 1 ]; then
 elif [ "$DRY_RUN" -eq 1 ]; then
   say "[dry-run] cp -RL de la meme racine uv vers $PY_VLM, puis retrait du marqueur EXTERNALLY-MANAGED"
   say "[dry-run] uv pip install --python $PY_VLM/bin/python3.12 --link-mode=copy ${MLXVLM_PINS[*]}"
+  say "[dry-run] uv pip uninstall --python $PY_VLM/bin/python3.12 ${MLXVLM_UNUSED[*]}"
   say "[dry-run] modules vendorises copies seulement si mlx_lm est installe dans ce Python (les pins mlx-vlm n'installent pas mlx-lm)"
 else
   copy_private_python "$PY_VLM"
   run uv pip install --python "$PY_VLM/bin/python3.12" --link-mode=copy "${MLXVLM_PINS[@]}"
+  run uv pip uninstall --python "$PY_VLM/bin/python3.12" "${MLXVLM_UNUSED[@]}"
   # Les pins mlx-vlm n'installent pas mlx-lm : le second Python ne sert qu'au backend de decision mlxvlm
   # (d1, clef, d3, vela3), qui n'a pas besoin des modules LLM vendorises. Copie seulement si mlx_lm est la.
   if [ -d "$PY_VLM/lib/python3.12/site-packages/mlx_lm" ]; then
