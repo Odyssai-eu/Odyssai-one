@@ -123,7 +123,8 @@ enum ReplicaScenarios {
             onMode: { _ in },
             onModels: {},
             onRestart: {},
-            onQuit: {}
+            onQuit: {},
+            settings: SettingsPanel(launchAtLogin: .unavailable, needsRestart: panel.needsRestart)
         )))
     }
 }

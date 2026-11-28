@@ -1,0 +1,182 @@
+import Foundation
+import Observation
+
+/// Réponse de `GET` et `POST /admin/api-key`. `api_key` est nul quand aucune clé n'existe.
+struct APIKeyResponse: Decodable {
+    let apiKey: String?
+
+    private enum CodingKeys: String, CodingKey {
+        case apiKey = "api_key"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        apiKey = try container.decodeIfPresent(String.self, forKey: .apiKey)
+    }
+}
+
+/// Échec d'une action des réglages qui n'est pas une erreur du serveur.
+public enum SettingsError: Error, LocalizedError, Sendable, Equatable {
+    /// Le serveur a répondu sans clé après une création.
+    case noKey
+
+    public var errorDescription: String? {
+        switch self {
+        case .noKey: "Le moteur n'a pas renvoyé de clé d'API"
+        }
+    }
+}
+
+/// Réglages du menu : lancement au démarrage du Mac (système), rechargement du dernier modèle, publication sur le
+/// réseau et clé d'API (serveur). Les valeurs publiées sont celles du serveur ou du système, jamais une copie
+/// optimiste. Les actions ne relisent pas l'état : c'est l'appelant qui appelle `refresh()`.
+@MainActor
+@Observable
+public final class SettingsStore {
+    /// Statut du lancement au démarrage, lu auprès du système.
+    public private(set) var launchAtLogin: LoginItemStatus
+    /// Rechargement du dernier modèle au lancement du serveur.
+    public private(set) var autoload = false
+    /// Le serveur écoute sur le réseau local (effectif après redémarrage).
+    public private(set) var published = false
+    /// Clé d'API en clair ; ne doit jamais être écrite dans un log.
+    public private(set) var apiKey: String?
+    /// Un changement de configuration attend un redémarrage du moteur.
+    public private(set) var needsRestart = false
+    /// Message de la dernière action échouée ; effacé après `errorDuration`.
+    public private(set) var lastError: String?
+    /// Le serveur ne répond pas à la dernière lecture.
+    public private(set) var isUnreachable = false
+
+    @ObservationIgnored private let client: EngineClient
+    @ObservationIgnored private let loginItem: LoginItem
+    @ObservationIgnored private let restart: @Sendable () async -> Void
+    @ObservationIgnored private let errorDuration: TimeInterval
+    @ObservationIgnored private var errorTask: Task<Void, Never>?
+
+    public init(
+        client: EngineClient,
+        loginItem: LoginItem,
+        errorDuration: TimeInterval = 5,
+        restart: @escaping @Sendable () async -> Void
+    ) {
+        self.client = client
+        self.loginItem = loginItem
+        self.errorDuration = errorDuration
+        self.restart = restart
+        launchAtLogin = loginItem.status()
+    }
+
+    // MARK: - Lecture
+
+    /// Relit la configuration, la clé, l'état du serveur et le statut système. Un serveur injoignable ne change
+    /// que `isUnreachable` : les valeurs affichées restent celles de la dernière lecture réussie.
+    public func refresh() async {
+        launchAtLogin = loginItem.status()
+        do {
+            let config = try await get(EngineConfig.self, "/admin/config")
+            let key = try await get(APIKeyResponse.self, "/admin/api-key").apiKey
+            let state = try await get(ServerState.self, "/admin/state")
+            autoload = config.autoload
+            published = config.published
+            apiKey = key
+            needsRestart = state.restartRequired
+            isUnreachable = false
+        } catch {
+            isUnreachable = true
+        }
+    }
+
+    // MARK: - Actions
+
+    /// Enregistre ou retire le lancement au démarrage, puis relit le statut du système (pas d'optimisme).
+    public func setLaunchAtLogin(_ enabled: Bool) {
+        do {
+            try loginItem.setEnabled(enabled)
+        } catch {
+            showError(error)
+        }
+        launchAtLogin = loginItem.status()
+    }
+
+    public func setAutoload(_ enabled: Bool) async {
+        do {
+            let config = try await post(EngineConfig.self, "/admin/config", body: ["autoload": enabled])
+            autoload = config.autoload
+        } catch {
+            showError(error)
+        }
+    }
+
+    /// Publie ou retire la publication. Sans clé d'API, en crée une d'abord : le serveur refuse la publication sans clé.
+    public func setPublished(_ enabled: Bool) async {
+        do {
+            if enabled, apiKey == nil {
+                let created = try await post(APIKeyResponse.self, "/admin/api-key", body: [:])
+                guard let key = created.apiKey else {
+                    throw SettingsError.noKey
+                }
+                apiKey = key
+            }
+            let config = try await post(EngineConfig.self, "/admin/config", body: ["publish": enabled])
+            published = config.published
+            needsRestart = true
+        } catch {
+            showError(error)
+        }
+    }
+
+    /// Tire une nouvelle clé d'API ; l'ancienne cesse de fonctionner aussitôt.
+    public func renewApiKey() async {
+        do {
+            apiKey = try await post(APIKeyResponse.self, "/admin/api-key", body: [:]).apiKey
+        } catch {
+            showError(error)
+        }
+    }
+
+    /// Redémarre le moteur, attend qu'il réponde, puis relit l'état (le drapeau de redémarrage retombe).
+    public func restartEngine() async {
+        await restart()
+        try? await ReplicaSetup.waitForHealth(client: client, timeout: .seconds(15))
+        await refresh()
+    }
+
+    // MARK: - Transport
+
+    private func get<T: Decodable>(_ type: T.Type, _ path: String) async throws -> T {
+        try JSONDecoder().decode(T.self, from: try await client.get(path))
+    }
+
+    private func post<T: Decodable>(_ type: T.Type, _ path: String, body: [String: any Sendable]) async throws -> T {
+        try JSONDecoder().decode(T.self, from: try await client.post(path, body: body))
+    }
+
+    // MARK: - Erreurs
+
+    private func showError(_ error: Error) {
+        showMessage(redact(CommandCenter.message(for: error)))
+    }
+
+    /// Un message ne doit jamais contenir la clé en clair.
+    private func redact(_ message: String) -> String {
+        guard let key = apiKey, !key.isEmpty else {
+            return message
+        }
+        return message.replacingOccurrences(of: key, with: "••••")
+    }
+
+    private func showMessage(_ message: String) {
+        lastError = message
+        errorTask?.cancel()
+        let duration = errorDuration
+        errorTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(duration))
+            guard !Task.isCancelled else {
+                return
+            }
+            self?.lastError = nil
+            self?.errorTask = nil
+        }
+    }
+}

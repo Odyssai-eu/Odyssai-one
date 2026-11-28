@@ -130,7 +130,7 @@ struct ReplicaSection: View {
             Text("Grappe")
                 .font(.subheadline.bold())
             if panel.needsRestart {
-                restartBanner
+                RestartBanner(action: onRestart)
             }
             roleRow
             if panel.role == "master" {
@@ -150,21 +150,6 @@ struct ReplicaSection: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-    }
-
-    private var restartBanner: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "exclamationmark.triangle.fill")
-                .foregroundStyle(.orange)
-            Text("Redémarrage du moteur nécessaire")
-                .font(.caption)
-                .lineLimit(2)
-            Spacer(minLength: 4)
-            Button("Redémarrer", action: onRestart)
-                .controlSize(.small)
-        }
-        .padding(8)
-        .background(RoundedRectangle(cornerRadius: 6).fill(Color.orange.opacity(0.15)))
     }
 
     private var roleRow: some View {
@@ -297,6 +282,26 @@ struct ReplicaSection: View {
                 Text("Ce Mac ne fera plus partie de la grappe.")
             }
         }
+    }
+}
+
+/// Bandeau orange « Redémarrage du moteur nécessaire » avec son bouton. Partagé par la grappe et les réglages.
+struct RestartBanner: View {
+    let action: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            Text("Redémarrage du moteur nécessaire")
+                .font(.caption)
+                .lineLimit(2)
+            Spacer(minLength: 4)
+            Button("Redémarrer", action: action)
+                .controlSize(.small)
+        }
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.orange.opacity(0.15)))
     }
 }
 

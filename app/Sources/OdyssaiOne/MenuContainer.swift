@@ -11,6 +11,7 @@ struct MenuContainer: View {
     var body: some View {
         let commands = engine.commands
         let replica = engine.replicaStore
+        let settings = engine.settings
         MenuView(
             engine: engine.state,
             dashboard: engine.dashboardModel?.dashboard,
@@ -44,7 +45,58 @@ struct MenuContainer: View {
             },
             onLeave: {
                 Task { await replica?.leave() }
+            },
+            settings: settingsPanel(settings),
+            onLaunchAtLogin: { enabled in
+                settings?.setLaunchAtLogin(enabled)
+                Task { await settings?.refresh() }
+            },
+            onAutoload: { enabled in
+                Task {
+                    await settings?.setAutoload(enabled)
+                    await settings?.refresh()
+                }
+            },
+            onPublish: { enabled in
+                Task {
+                    await settings?.setPublished(enabled)
+                    await settings?.refresh()
+                }
+            },
+            onRenewKey: {
+                Task {
+                    await settings?.renewApiKey()
+                    await settings?.refresh()
+                }
+            },
+            onCreateKey: {
+                Task {
+                    await settings?.renewApiKey()
+                    await settings?.refresh()
+                }
+            },
+            onSettingsRestart: {
+                Task { await settings?.restartEngine() }
             }
+        )
+        .onAppear {
+            Task { await settings?.refresh() }
+        }
+    }
+
+    /// Valeurs de la section « Réglages », tant que le store existe.
+    private func settingsPanel(_ store: SettingsStore?) -> SettingsPanel? {
+        guard let store else {
+            return nil
+        }
+        return SettingsPanel(
+            launchAtLogin: store.launchAtLogin,
+            autoload: store.autoload,
+            published: store.published,
+            apiKey: store.apiKey,
+            needsRestart: store.needsRestart,
+            lastError: store.lastError,
+            isUnreachable: store.isUnreachable
         )
     }
 

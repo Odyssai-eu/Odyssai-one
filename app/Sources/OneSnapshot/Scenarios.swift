@@ -12,6 +12,7 @@ struct Snapshot {
 
     /// Toutes les captures : le menu, puis la fenêtre Modèles et ses feuilles.
     static let all: [Snapshot] = Scenario.all.map { $0.snapshot } + ModelsScenarios.all + ReplicaScenarios.all
+        + SettingsScenarios.all
 }
 
 /// Un scénario : tout ce que le menu reçoit en paramètres, en dur, avec des valeurs d'exemple réalistes.
@@ -36,7 +37,8 @@ struct Scenario {
             onMode: { _ in },
             onModels: {},
             onRestart: {},
-            onQuit: {}
+            onQuit: {},
+            settings: SettingsPanel(launchAtLogin: .unavailable)
         )))
     }
 

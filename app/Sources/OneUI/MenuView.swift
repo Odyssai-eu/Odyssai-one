@@ -30,6 +30,18 @@ public struct MenuView: View {
     public var onNewPairingCode: () -> Void
     public var onJoin: (Peer, String) -> Void
     public var onLeave: () -> Void
+    /// Bloc « Réglages » ; absent quand l'app n'a pas de store de réglages.
+    public var settings: SettingsPanel?
+    /// Section dépliée à l'ouverture (captures et tests visuels).
+    public var settingsExpanded: Bool
+    /// Clé affichée en clair à l'ouverture (captures).
+    public var settingsRevealed: Bool
+    public var onLaunchAtLogin: (Bool) -> Void
+    public var onAutoload: (Bool) -> Void
+    public var onPublish: (Bool) -> Void
+    public var onRenewKey: () -> Void
+    public var onCreateKey: () -> Void
+    public var onSettingsRestart: () -> Void
 
     @State private var confirmReplica = false
     @State private var contentHeight: CGFloat = 0
@@ -52,7 +64,16 @@ public struct MenuView: View {
         onRole: @escaping (String) -> Void = { _ in },
         onNewPairingCode: @escaping () -> Void = {},
         onJoin: @escaping (Peer, String) -> Void = { _, _ in },
-        onLeave: @escaping () -> Void = {}
+        onLeave: @escaping () -> Void = {},
+        settings: SettingsPanel? = nil,
+        settingsExpanded: Bool = false,
+        settingsRevealed: Bool = false,
+        onLaunchAtLogin: @escaping (Bool) -> Void = { _ in },
+        onAutoload: @escaping (Bool) -> Void = { _ in },
+        onPublish: @escaping (Bool) -> Void = { _ in },
+        onRenewKey: @escaping () -> Void = {},
+        onCreateKey: @escaping () -> Void = {},
+        onSettingsRestart: @escaping () -> Void = {}
     ) {
         self.engine = engine
         self.dashboard = dashboard
@@ -71,6 +92,15 @@ public struct MenuView: View {
         self.onNewPairingCode = onNewPairingCode
         self.onJoin = onJoin
         self.onLeave = onLeave
+        self.settings = settings
+        self.settingsExpanded = settingsExpanded
+        self.settingsRevealed = settingsRevealed
+        self.onLaunchAtLogin = onLaunchAtLogin
+        self.onAutoload = onAutoload
+        self.onPublish = onPublish
+        self.onRenewKey = onRenewKey
+        self.onCreateKey = onCreateKey
+        self.onSettingsRestart = onSettingsRestart
     }
 
     public var body: some View {
@@ -162,7 +192,28 @@ public struct MenuView: View {
             }
             Divider()
             ModelsRow(action: onModels)
+            if let settings {
+                Divider()
+                SettingsSection(
+                    panel: settings,
+                    // Le bandeau de la grappe couvre le même drapeau : il ne s'affiche qu'une fois.
+                    showRestart: settings.needsRestart && !(replicaShown && (replica?.needsRestart ?? false)),
+                    expanded: settingsExpanded,
+                    revealed: settingsRevealed,
+                    onLaunchAtLogin: onLaunchAtLogin,
+                    onAutoload: onAutoload,
+                    onPublish: onPublish,
+                    onRenewKey: onRenewKey,
+                    onCreateKey: onCreateKey,
+                    onRestart: onSettingsRestart
+                )
+            }
         }
+    }
+
+    /// Le bloc « Grappe » est affiché (mode replica).
+    private var replicaShown: Bool {
+        replica != nil && dashboard?.state?.mode == "replica"
     }
 
     /// Pied fixe : « Quitter », toujours visible.

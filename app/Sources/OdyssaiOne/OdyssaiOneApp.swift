@@ -76,6 +76,8 @@ final class EngineHost {
     private(set) var setupError: String?
     /// Passage en mode replica en cours (les commandes du menu attendent).
     private(set) var isEnteringReplica = false
+    /// Réglages (lancement au démarrage, chargement, publication, clé) : existe tant que le processus existe.
+    private(set) var settings: SettingsStore?
     @ObservationIgnored private var setupErrorTask: Task<Void, Never>?
 
     init() {
@@ -111,6 +113,11 @@ final class EngineHost {
         launchFailure = nil
         process = engine
         models = ModelsStore(client: EngineClient(baseURL: engine.baseURL, timeout: 10))
+        settings = SettingsStore(
+            client: EngineClient(baseURL: engine.baseURL, timeout: 10),
+            loginItem: SystemLoginItem(),
+            restart: { await engine.restart() }
+        )
         engine.start()
     }
 
@@ -161,6 +168,7 @@ final class EngineHost {
         replicaStore = nil
         models?.stop()
         models = nil
+        settings = nil
         process?.stopForQuit()
     }
 

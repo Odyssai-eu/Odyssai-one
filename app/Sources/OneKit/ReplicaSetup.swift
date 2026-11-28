@@ -41,7 +41,8 @@ public enum ReplicaSetup {
         try await waitForHealth(client: client, timeout: healthTimeout)
     }
 
-    private static func waitForHealth(client: EngineClient, timeout: Duration) async throws {
+    /// Attend que `/health` réponde, au plus `timeout`. Sert aussi au redémarrage depuis les réglages.
+    static func waitForHealth(client: EngineClient, timeout: Duration) async throws {
         let deadline = ContinuousClock.now + timeout
         while true {
             if (try? await client.get("/health")) != nil {
