@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>Odyssai-one</string>
+	<key>CFBundleDisplayName</key>
+	<string>Odyssai-one</string>
+	<key>CFBundleExecutable</key>
+	<string>OdyssaiOne</string>
+	<key>CFBundleIdentifier</key>
+	<string>eu.odyssai.one</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleInfoDictionaryVersion</key>
+	<string>6.0</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@BUILD@</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>14.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>NSHighResolutionCapable</key>
+	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Odyssai-one trouve les autres Mac de votre réseau local pour le mode replica et leur envoie les modèles.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_odyssai-one._tcp</string>
+	</array>
+	<key>NSHumanReadableCopyright</key>
+	<string>Odyssai-one, licence AGPL v3</string>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.developer-tools</string>
+</dict>
+</plist>
