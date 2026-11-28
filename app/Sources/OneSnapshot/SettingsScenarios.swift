@@ -38,11 +38,15 @@ enum SettingsScenarios {
             launchAtLogin: .disabled, autoload: false, published: false, apiKey: key,
             lastError: "Le moteur a refusé la publication : la clé d'API est absente de sa configuration."
         )),
+        menu("settings-legal", SettingsPanel(
+            launchAtLogin: .enabled, autoload: true, published: false, apiKey: key
+        ), licensesAvailable: true),
         Snapshot(name: "settings-renew-confirm", width: 360, view: AnyView(RenewKeyConfirmView(onCancel: {}, onRenew: {}))),
     ]
 
     /// Le menu, section Réglages dépliée, avec des valeurs d'exemple.
-    private static func menu(_ name: String, _ settings: SettingsPanel, revealed: Bool = false) -> Snapshot {
+    private static func menu(_ name: String, _ settings: SettingsPanel, revealed: Bool = false,
+                             licensesAvailable: Bool = false) -> Snapshot {
         let dashboard = Dashboard(state: state, memory: MemoryUsage(
             usedBytes: UInt64(9.6 * Scenario.gib),
             totalBytes: UInt64(32 * Scenario.gib)
@@ -61,7 +65,8 @@ enum SettingsScenarios {
             onQuit: {},
             settings: settings,
             settingsExpanded: true,
-            settingsRevealed: revealed
+            settingsRevealed: revealed,
+            licensesAvailable: licensesAvailable
         )))
     }
 }

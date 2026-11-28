@@ -89,6 +89,9 @@ struct SettingsSection: View {
     let onRenewKey: () -> Void
     let onCreateKey: () -> Void
     let onRestart: () -> Void
+    let licensesAvailable: Bool
+    let onOpenLicenses: () -> Void
+    let onOpenSource: () -> Void
 
     @State private var expanded: Bool
     @State private var revealed: Bool
@@ -98,7 +101,9 @@ struct SettingsSection: View {
     init(panel: SettingsPanel, showRestart: Bool, expanded: Bool, revealed: Bool,
          onLaunchAtLogin: @escaping (Bool) -> Void, onAutoload: @escaping (Bool) -> Void,
          onPublish: @escaping (Bool) -> Void, onRenewKey: @escaping () -> Void,
-         onCreateKey: @escaping () -> Void, onRestart: @escaping () -> Void) {
+         onCreateKey: @escaping () -> Void, onRestart: @escaping () -> Void,
+         licensesAvailable: Bool, onOpenLicenses: @escaping () -> Void,
+         onOpenSource: @escaping () -> Void) {
         self.panel = panel
         self.showRestart = showRestart
         self.onLaunchAtLogin = onLaunchAtLogin
@@ -107,6 +112,9 @@ struct SettingsSection: View {
         self.onRenewKey = onRenewKey
         self.onCreateKey = onCreateKey
         self.onRestart = onRestart
+        self.licensesAvailable = licensesAvailable
+        self.onOpenLicenses = onOpenLicenses
+        self.onOpenSource = onOpenSource
         _expanded = State(initialValue: expanded)
         _revealed = State(initialValue: revealed)
     }
@@ -137,6 +145,12 @@ struct SettingsSection: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
+                LegalRow(
+                    licensesAvailable: licensesAvailable,
+                    onOpenLicenses: onOpenLicenses,
+                    onOpenSource: onOpenSource
+                )
+                .padding(.top, 4)
             }
             .padding(.top, 6)
             .confirmationDialog(SettingsCopy.renewTitle, isPresented: $confirmRenew, titleVisibility: .visible) {
@@ -233,6 +247,36 @@ struct SettingsSection: View {
         pasteboard.clearContents()
         pasteboard.setString(key, forType: .string)
         copied = true
+    }
+}
+
+/// Tout en bas de « Réglages » : liens vers les licences tierces et le code source (AGPL v3).
+/// « Licences » est désactivé tant que le fichier THIRD-PARTY-LICENSES.txt n'est pas dans l'app.
+struct LegalRow: View {
+    let licensesAvailable: Bool
+    let onOpenLicenses: () -> Void
+    let onOpenSource: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                Text("Licences et sources")
+                    .font(.callout)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button("Licences", action: onOpenLicenses)
+                    .buttonStyle(.link)
+                    .disabled(!licensesAvailable)
+                    .help(licensesAvailable ? "Ouvrir les licences des composants tiers" : "Disponible dans l'app installée")
+                Button("Code source", action: onOpenSource)
+                    .buttonStyle(.link)
+                    .help("Ouvrir le dépôt d'Odyssai-one")
+            }
+            .controlSize(.small)
+            Text("Licence AGPL v3")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
     }
 }
 

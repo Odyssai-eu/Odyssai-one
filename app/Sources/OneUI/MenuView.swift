@@ -42,6 +42,10 @@ public struct MenuView: View {
     public var onRenewKey: () -> Void
     public var onCreateKey: () -> Void
     public var onSettingsRestart: () -> Void
+    /// Le fichier THIRD-PARTY-LICENSES.txt existe dans l'app installée.
+    public var licensesAvailable: Bool
+    public var onOpenLicenses: () -> Void
+    public var onOpenSource: () -> Void
 
     @State private var confirmReplica = false
     @State private var contentHeight: CGFloat = 0
@@ -73,7 +77,10 @@ public struct MenuView: View {
         onPublish: @escaping (Bool) -> Void = { _ in },
         onRenewKey: @escaping () -> Void = {},
         onCreateKey: @escaping () -> Void = {},
-        onSettingsRestart: @escaping () -> Void = {}
+        onSettingsRestart: @escaping () -> Void = {},
+        licensesAvailable: Bool = false,
+        onOpenLicenses: @escaping () -> Void = {},
+        onOpenSource: @escaping () -> Void = {}
     ) {
         self.engine = engine
         self.dashboard = dashboard
@@ -101,6 +108,9 @@ public struct MenuView: View {
         self.onRenewKey = onRenewKey
         self.onCreateKey = onCreateKey
         self.onSettingsRestart = onSettingsRestart
+        self.licensesAvailable = licensesAvailable
+        self.onOpenLicenses = onOpenLicenses
+        self.onOpenSource = onOpenSource
     }
 
     public var body: some View {
@@ -205,7 +215,10 @@ public struct MenuView: View {
                     onPublish: onPublish,
                     onRenewKey: onRenewKey,
                     onCreateKey: onCreateKey,
-                    onRestart: onSettingsRestart
+                    onRestart: onSettingsRestart,
+                    licensesAvailable: licensesAvailable,
+                    onOpenLicenses: onOpenLicenses,
+                    onOpenSource: onOpenSource
                 )
             }
         }

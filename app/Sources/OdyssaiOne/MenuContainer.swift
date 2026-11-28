@@ -12,6 +12,9 @@ struct MenuContainer: View {
         let commands = engine.commands
         let replica = engine.replicaStore
         let settings = engine.settings
+        let licensesURL = Legal.licensesURL(resourceURL: Bundle.main.resourceURL, fileExists: {
+            FileManager.default.fileExists(atPath: $0)
+        })
         MenuView(
             engine: engine.state,
             dashboard: engine.dashboardModel?.dashboard,
@@ -77,6 +80,15 @@ struct MenuContainer: View {
             },
             onSettingsRestart: {
                 Task { await settings?.restartEngine() }
+            },
+            licensesAvailable: licensesURL != nil,
+            onOpenLicenses: {
+                if let licensesURL {
+                    NSWorkspace.shared.open(licensesURL)
+                }
+            },
+            onOpenSource: {
+                NSWorkspace.shared.open(Legal.sourceURL)
             }
         )
         .onAppear {

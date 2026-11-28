@@ -1,0 +1,15 @@
+Odyssai-one
+Copyright (C) 2026 Dupont Sophie
+
+Odyssai-one est distribue sous la licence GNU Affero General Public License version 3
+(AGPL v3). Le texte complet de la licence est dans le fichier LICENSE.
+
+Sources : https://github.com/Odyssai-eu/Odyssai-one
+
+L'application embarque des composants tiers (Python, mlx, mlx-lm, mlx-vlm, transformers et
+leurs dependances, modules vendorises) dont les licences et les avis sont repris dans le
+fichier THIRD-PARTY-LICENSES.txt.
+
+Le coeur moteur (engine/vendor/) vient d'OdyssAI-X : c'est une copie figee, dont la
+provenance et les empreintes sont dans engine/vendor/SOURCE.json. Les licences des
+fichiers vendorises (Apache-2.0, MIT) accompagnent leur code dans engine/vendor/.

@@ -3,7 +3,7 @@
 #
 #   scripts/build_app.sh [--dry-run] [--skip-mlxvlm] [--out <dossier>]
 #
-#   --dry-run       affiche les treize etapes, n'execute rien, ne touche ni dist/ ni .build-number
+#   --dry-run       affiche les quatorze etapes, n'execute rien, ne touche ni dist/ ni .build-number
 #   --skip-mlxvlm   n'embarque pas le second Python (mlx-vlm, mode decision) : build de developpement
 #   --out <dossier> sortie (defaut : dist/ a la racine du depot ; un chemin relatif part de la racine)
 #
@@ -194,6 +194,28 @@ sign_bundle() {
   say "identite : $sign_id ; Mach-O signes un par un : $count (+ binaire principal, + bundle)"
 }
 
+# Licences tierces : une seule liste, produite par le Python embarque principal (stdlib seule) sur les
+# site-packages de chaque Python du bundle. Licence Python : lib/python3.12/LICENSE.txt, que l'elagage ne
+# retire pas ; sinon celle de la racine uv (intacte, jamais modifiee). LICENSE et NOTICE sont copies a cote.
+collect_licenses() {
+  local lic="$PY_MAIN/lib/python3.12/LICENSE.txt" sp_args=()
+  if [ ! -f "$lic" ]; then
+    lic="$PY_ROOT/lib/python3.12/LICENSE.txt"
+  fi
+  if [ ! -f "$lic" ]; then
+    echo "LICENSE.txt du Python embarque introuvable" >&2
+    exit 1
+  fi
+  sp_args=(--site-packages "$PY_MAIN/lib/python3.12/site-packages")
+  if [ "$SKIP_MLXVLM" -eq 0 ]; then
+    sp_args+=(--site-packages "$PY_VLM/lib/python3.12/site-packages")
+  fi
+  run "$PY_MAIN/bin/python3.12" "$ROOT/scripts/collect_licenses.py" "${sp_args[@]}" \
+    --vendor "$ROOT/engine/vendor" --python-license "$lic" --output "$RES/THIRD-PARTY-LICENSES.txt"
+  run cp "$ROOT/LICENSE" "$ROOT/NOTICE" "$RES/"
+  say "licences : $RES/THIRD-PARTY-LICENSES.txt ($(wc -c < "$RES/THIRD-PARTY-LICENSES.txt" | tr -d ' ') octets), LICENSE, NOTICE"
+}
+
 if [ "$DRY_RUN" -eq 1 ]; then
   echo "MODE --dry-run : aucune commande n'est executee, aucun fichier n'est modifie."
 fi
@@ -318,13 +340,21 @@ if [ "$SKIP_MLXVLM" -eq 0 ]; then
   prune_python "$PY_VLM"
 fi
 
-step 9 "Verification d'import avant signature (environnement vide)"
+step 9 "Licences tierces : THIRD-PARTY-LICENSES.txt, LICENSE et NOTICE dans Resources"
+if [ "$DRY_RUN" -eq 1 ]; then
+  say "[dry-run] python scripts/collect_licenses.py --site-packages <python>/lib/python3.12/site-packages (+ python-mlxvlm si present) --vendor engine/vendor --python-license lib/python3.12/LICENSE.txt --output Contents/Resources/THIRD-PARTY-LICENSES.txt"
+  say "[dry-run] cp LICENSE NOTICE vers Contents/Resources/"
+else
+  collect_licenses
+fi
+
+step 10 "Verification d'import avant signature (environnement vide)"
 check_import "$PY_MAIN/bin/python3.12" "import mlx.core, mlx_lm, transformers, numpy, tiktoken; import mlx_lm.models.glm5_next"
 if [ "$SKIP_MLXVLM" -eq 0 ]; then
   check_import "$PY_VLM/bin/python3.12" "import mlx.core, mlx_vlm, transformers"
 fi
 
-step 10 "Signature (hardened runtime, Mach-O un par un)"
+step 11 "Signature (hardened runtime, Mach-O un par un)"
 if [ "$DRY_RUN" -eq 1 ]; then
   say "[dry-run] identite : $IDENTITY si presente au trousseau (security find-identity -v -p codesigning), sinon ad hoc (-)"
   say "[dry-run] chaque fichier Mach-O (file -b), du plus profond au moins profond : codesign --force --options runtime --timestamp --sign ..."
@@ -333,7 +363,7 @@ else
   sign_bundle
 fi
 
-step 11 "Verification de la signature"
+step 12 "Verification de la signature"
 if [ "$DRY_RUN" -eq 1 ]; then
   say "[dry-run] codesign --verify --deep --strict --verbose=2 $APP"
   say "[dry-run] spctl --assess --type execute -vv $APP (informatif)"
@@ -344,7 +374,7 @@ else
   spctl --assess --type execute -vv "$APP" 2>&1 || true
 fi
 
-step 12 "Installation dans $OUT et tailles"
+step 13 "Installation dans $OUT et tailles"
 if [ "$DRY_RUN" -eq 1 ]; then
   say "[dry-run] mv bundle de travail vers $FINAL (remplace l'ancien)"
   say "[dry-run] du -sh $FINAL, Contents/Resources/python, python-mlxvlm (si present), engine"
@@ -361,7 +391,7 @@ else
   fi
 fi
 
-step 13 "Resume"
+step 14 "Resume"
 if [ "$DRY_RUN" -eq 1 ]; then
   say "[dry-run] la ligne OK serait affichee ici"
   exit 0
