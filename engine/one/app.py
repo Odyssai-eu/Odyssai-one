@@ -151,6 +151,12 @@ class DecisionModelNeedsDecisionMode(LoadRefused):
     type = "decision_model_needs_decision_mode"
 
 
+class CompressedTensorsRefused(LoadRefused):
+    """Checkpoint compressed-tensors (format vLLM) d'une famille que le runner MLX ne decode pas : refuse."""
+
+    type = "compressed_tensors_refused"
+
+
 class DecisionModelLoaded(Exception):
     """Inference de generation demandee en mode decision (modele charge ou non). Renvoyee en 400."""
 
@@ -835,6 +841,9 @@ class Engine:
         path = models.resolve(self.config.models_dir, ref)
         if path is None:
             raise ValueError(f"dossier de modele introuvable : {ref}")
+        refusal = models.compressed_tensors_refusal(path)
+        if refusal is not None:
+            raise CompressedTensorsRefused(refusal)
         decision_target = self._decision_target(path)
         if not self._loader_ignores_model_code(path, decision_target):
             if models.has_custom_code(path) and not self.code_trusted(path) and not allow_code:

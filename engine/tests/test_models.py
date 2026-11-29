@@ -302,3 +302,72 @@ def test_scan_ignores_partial_download_folders(tmp_path):
         (folder / "config.json").write_text("{}")
         (folder / "model.safetensors").write_bytes(b"x")
     assert [item["id"] for item in models.scan(tmp_path)] == ["acme/done"]
+
+
+# --- checkpoints compressed-tensors (format vLLM) : refus sur les familles stock ------------------
+
+FP8 = {"quant_method": "compressed-tensors", "format": "float-quantized"}
+
+
+def test_compressed_tensors_stock_family_is_refused(tmp_path):
+    folder = model(
+        tmp_path / "qwen3-fp8", config=json.dumps({"model_type": "qwen3", "quantization_config": FP8})
+    )
+    message = models.compressed_tensors_refusal(folder)
+    assert message is not None
+    assert "'qwen3'" in message and "mlx_lm.convert" in message
+
+
+def test_plain_stock_family_without_quantization_config_is_accepted(tmp_path):
+    folder = model(tmp_path / "qwen3-bf16", config=json.dumps({"model_type": "qwen3"}))
+    assert models.compressed_tensors_refusal(folder) is None
+
+
+def test_compressed_tensors_outside_the_list_is_accepted(tmp_path):
+    folder = model(
+        tmp_path / "other", config=json.dumps({"model_type": "k2_horizon", "quantization_config": FP8})
+    )
+    assert models.compressed_tensors_refusal(folder) is None
+
+
+@pytest.mark.parametrize(
+    "quant",
+    ["compressed-tensors", ["compressed-tensors"], 3, None],
+    ids=["texte", "liste", "entier", "absent"],
+)
+def test_malformed_quantization_config_does_not_crash(tmp_path, quant):
+    config = (
+        {"model_type": "qwen3"} if quant is None else {"model_type": "qwen3", "quantization_config": quant}
+    )
+    folder = model(tmp_path / "bad", config=json.dumps(config))
+    assert models.compressed_tensors_refusal(folder) is None
+
+
+def test_non_text_model_type_does_not_crash(tmp_path):
+    folder = model(
+        tmp_path / "bad-type", config=json.dumps({"model_type": ["qwen3"], "quantization_config": FP8})
+    )
+    assert models.compressed_tensors_refusal(folder) is None
+
+
+def test_load_of_compressed_tensors_is_422_and_changes_nothing(local):
+    base, engine, root = local
+    model(
+        root / "qwen3-fp8", config=json.dumps({"model_type": "qwen3", "quantization_config": FP8}), mode="gen"
+    )
+    status, obj = js(base, "POST", "/admin/load", {"model": "qwen3-fp8"})
+    assert status == 422
+    assert obj["error"]["type"] == "compressed_tensors_refused"
+    assert "mlx_lm.convert" in obj["error"]["message"]
+    s = state(base)
+    assert (s["runner"], s["model"]) == ("absent", None)
+
+
+def test_local_list_shows_compressed_tensors_model(local):
+    base, _, root = local
+    model(
+        root / "qwen3-fp8", config=json.dumps({"model_type": "qwen3", "quantization_config": "pas un dict"})
+    )
+    status, obj = js(base, "GET", "/admin/models/local")
+    assert status == 200
+    assert [item["id"] for item in obj["models"]] == ["qwen3-fp8"]

@@ -32,6 +32,26 @@ CODE_CONFIG_FILES = (
 )
 
 
+# Familles stock dont le runner MLX ne decode pas un checkpoint compressed-tensors (FP8, ...) :
+# il lit les poids comme des octets bruts. Un tel checkpoint est refuse au chargement
+# (voir `compressed_tensors_refusal`).
+NO_COMPRESSED_TENSORS = frozenset(
+    {
+        "qwen2",
+        "qwen3",
+        "qwen3_moe",
+        "llama",
+        "mistral",
+        "mixtral",
+        "gemma2",
+        "gemma3",
+        "gemma4",
+        "phi3",
+        "cohere",
+    }
+)
+
+
 def _visible(name: str) -> bool:
     return not name.startswith(".") and not name.endswith(PARTIAL_SUFFIX)
 
@@ -195,6 +215,24 @@ def ram_bytes() -> int:
 
 def fits(size_bytes: int, ram_bytes: int) -> bool:
     return size_bytes <= RAM_FRACTION * ram_bytes
+
+
+def compressed_tensors_refusal(folder: Path) -> str | None:
+    """Message de refus si le modele de `folder` est un checkpoint compressed-tensors d'une famille de
+    `NO_COMPRESSED_TENSORS`, None sinon. Ne leve jamais : un `quantization_config` ou un `model_type` mal
+    formes ne refusent rien (la liste locale les affiche tels quels).
+    """
+    config = _read_config(Path(folder))
+    quant = config.get("quantization_config")
+    if not isinstance(quant, dict) or quant.get("quant_method") != "compressed-tensors":
+        return None
+    model_type = config.get("model_type")
+    if not isinstance(model_type, str) or model_type not in NO_COMPRESSED_TENSORS:
+        return None
+    return (
+        "checkpoint quantifié pour vLLM (compressed-tensors, ex. FP8) : le module "
+        f"'{model_type}' ne le décode pas — charger une conversion MLX (mlx_lm.convert depuis le bf16)"
+    )
 
 
 def resolve(models_dir: Path | str, ref: str) -> Path | None:
