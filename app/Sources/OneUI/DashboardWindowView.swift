@@ -440,8 +440,8 @@ public struct DashboardWindowView: View {
             Card {
                 SettingsSection(
                     panel: settings,
-                    // Le bandeau de la grappe couvre le même drapeau : il ne s'affiche qu'une fois.
-                    showRestart: settings.needsRestart && !(replica?.needsRestart ?? false),
+                    // Le bandeau de la grappe vit sur un autre onglet : celui-ci s'affiche toujours.
+                    showRestart: settings.needsRestart,
                     revealed: settingsRevealed,
                     onLaunchAtLogin: onLaunchAtLogin,
                     onAutoload: onAutoload,
