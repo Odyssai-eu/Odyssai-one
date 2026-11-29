@@ -25,7 +25,7 @@ from one.download import Downloads, NotEnoughDisk
 
 # Nouvelles tentatives sur coupure reseau, par fichier (en plus de la tentative initiale).
 RETRIES = 5
-# Plafond de taille d'un manifeste, comme celui du catalogue.
+# Plafond de taille d'un manifeste.
 MAX_MANIFEST = 5 * 1024 * 1024
 _HEX64 = re.compile(r"[0-9a-fA-F]{64}")
 # `hote:port` ou `[adresse IPv6]:port`, tel que le serveur le construit.
@@ -52,7 +52,7 @@ def _safe_rel(path: object, max_segments: int | None = None) -> bool:
 
 
 def valid_model_id(model_id: object) -> bool:
-    """Identifiant de modele : un chemin relatif sur d'au plus deux segments (meme regle que le catalogue)."""
+    """Identifiant de modele : chemin relatif sur d'au plus deux segments (`dossier` ou `editeur/dossier`)."""
     return _safe_rel(model_id, 2)
 
 

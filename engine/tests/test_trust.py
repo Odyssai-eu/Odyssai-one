@@ -61,8 +61,8 @@ def file_sha(path: Path) -> str:
 
 
 def origin(folder: Path, files: dict[str, str]) -> None:
-    """Ecrit l'origine d'un telechargement du catalogue. Documentaire : elle ne donne aucune confiance."""
-    write(folder / models.ORIGIN_NAME, json.dumps({"source": "catalog", "id": folder.name, "files": files}))
+    """Ecrit l'origine d'un telechargement (source `url`). Documentaire : elle ne donne aucune confiance."""
+    write(folder / models.ORIGIN_NAME, json.dumps({"source": "url", "id": folder.name, "files": files}))
 
 
 def registry(home: Path) -> dict:
@@ -99,7 +99,7 @@ def state(base: str) -> dict:
 
 
 def served_entry(served: dict, server_base: str, model_id: str, files: dict[str, bytes]) -> dict:
-    """Entree de catalogue dont les fichiers sont servis par `files_server` (sous `model_id/`)."""
+    """Entree de modele (source `url`) dont les fichiers sont servis par `files_server` (sous `model_id/`)."""
     for name, data in files.items():
         served[f"{model_id}/{name}"] = data
     return {

@@ -85,10 +85,7 @@ private final class ModelsTestServer {
                 "restart_required": false, "endpoint": NSNull(), "cluster": "", "role": "", "targets": [],
             ] as [String: Any]],
             "GET /admin/models/local": ["status": 200, "body": ["models": []] as [String: Any]],
-            "GET /admin/catalog": ["status": 200, "body": [
-                "models": [], "fetched_at": NSNull(), "stale": false, "error": NSNull(),
-            ] as [String: Any]],
-            "GET /admin/downloads": ["status": 200, "body": ["downloads": []] as [String: Any]],
+            "GET /admin/config": ["status": 200, "body": configDict(modelsDir: "/Users/test/models")],
         ]
         try server.writeScript()
 
@@ -174,10 +171,12 @@ private func localDict(_ id: String) -> [String: Any] {
     ]
 }
 
-private func catalogDict(_ id: String, name: String, fits: Bool = true, minRAM: Int = 8) -> [String: Any] {
+/// Sous-ensemble utile de `GET /admin/config`, avec le dossier des modèles.
+private func configDict(modelsDir: String?) -> [String: Any] {
     [
-        "id": id, "name": name, "family": "qwen3", "size_bytes": 2_400_000_000, "min_ram_gb": minRAM,
-        "modes": ["normal"], "source": NSNull(), "notes": "", "installed": false, "fits": fits,
+        "mode": "normal", "host": "127.0.0.1", "port": 8686, "autoload": true, "model": NSNull(),
+        "api_key_set": false, "published": false,
+        "models_dir": modelsDir.map { $0 as Any } ?? NSNull(),
     ]
 }
 
@@ -210,22 +209,64 @@ struct ModelsStoreTests {
     private let qwen = "mlx-community/Qwen3-4B-4bit"
     private let big = "mlx-community/Llama-3.3-70B-4bit"
 
-    @Test("refresh peuple les lignes à partir du local et du catalogue")
+    @Test("refresh peuple les lignes à partir du dossier")
     func refreshPopulatesRows() async throws {
         let server = try await ModelsTestServer.start()
         defer { server.stop() }
         try server.set("GET /admin/models/local", ["models": [localDict(qwen)]])
-        try server.set("GET /admin/catalog", [
-            "models": [catalogDict(qwen, name: "Qwen3 4B")], "fetched_at": 1_795_820_000.5, "stale": false, "error": NSNull(),
-        ])
         let store = makeStore(server)
 
         await store.refresh()
 
-        #expect(store.rows.map(\.name) == ["Qwen3 4B"])
+        #expect(store.rows.map(\.id) == [qwen])
         #expect(store.rows.first?.status == .installed)
         #expect(store.isUnreachable == false)
-        #expect(store.fetchedAt == Date(timeIntervalSince1970: 1_795_820_000.5))
+    }
+
+    @Test("refresh lit models_dir dans GET /admin/config à chaque passage")
+    func refreshReadsModelsDir() async throws {
+        let server = try await ModelsTestServer.start()
+        defer { server.stop() }
+        let store = makeStore(server)
+
+        await store.refresh()
+        #expect(store.modelsDir == "/Users/test/models")
+
+        try server.set("GET /admin/config", configDict(modelsDir: "/Volumes/Externe/modeles"))
+        await store.refresh()
+        #expect(store.modelsDir == "/Volumes/Externe/modeles")
+    }
+
+    @Test("fenêtre ouverte : un modèle posé dans le dossier apparaît sans relancer l'app")
+    func periodicRefreshSeesNewModel() async throws {
+        let server = try await ModelsTestServer.start()
+        defer { server.stop() }
+        let store = makeStore(server)
+
+        store.start()
+        #expect(store.rows.isEmpty)
+
+        try server.set("GET /admin/models/local", ["models": [localDict(qwen)]])
+        let appeared = await waitUntil { store.rows.map(\.id) == [self.qwen] }
+        store.stop()
+
+        #expect(appeared)
+    }
+
+    @Test("fenêtre fermée : la relecture périodique s'arrête")
+    func stopEndsPolling() async throws {
+        let server = try await ModelsTestServer.start()
+        defer { server.stop() }
+        let store = makeStore(server)
+
+        store.start()
+        _ = await waitUntil { server.requests().count >= 2 }
+        store.stop()
+        try await Task.sleep(for: .milliseconds(150))
+        let afterStop = server.requests().count
+        try await Task.sleep(for: .milliseconds(300))
+
+        #expect(server.requests().count == afterStop)
     }
 
     @Test("load : 202, pas de confirmation, corps force et allow_code à false")
@@ -337,73 +378,6 @@ struct ModelsStoreTests {
         #expect(store.prompt == .error("Un chargement est déjà en cours."))
     }
 
-    @Test("download : downloading, puis installed quand le serveur rend done et liste le modèle")
-    func downloadThenInstalled() async throws {
-        let server = try await ModelsTestServer.start()
-        defer { server.stop() }
-        try server.set("GET /admin/catalog", ["models": [catalogDict(qwen, name: "Qwen3 4B")], "fetched_at": NSNull(), "stale": false, "error": NSNull()])
-        try server.set("POST /admin/download", status: 202, [
-            "id": qwen, "state": "verifying", "bytes_done": 0, "bytes_total": 2_400_000_000, "error": NSNull(),
-        ])
-        let store = makeStore(server)
-        await store.refresh()
-        #expect(store.rows.first?.status == .downloadable)
-
-        await store.download(id: qwen)
-        #expect(store.rows.first?.status == .downloading(fraction: 0, stateText: "Vérification…"))
-
-        try server.set("GET /admin/downloads", ["downloads": [
-            ["id": qwen, "state": "running", "bytes_done": 1_008_000_000, "bytes_total": 2_400_000_000, "error": NSNull()],
-        ]])
-        let inProgress = await waitUntil {
-            if case .downloading(_, "42 %") = store.rows.first?.status {
-                return true
-            }
-            return false
-        }
-        #expect(inProgress)
-
-        try server.set("GET /admin/downloads", ["downloads": [
-            ["id": qwen, "state": "done", "bytes_done": 2_400_000_000, "bytes_total": 2_400_000_000, "error": NSNull()],
-        ]])
-        try server.set("GET /admin/models/local", ["models": [localDict(qwen)]])
-        let installed = await waitUntil { store.rows.first?.status == .installed }
-        #expect(installed)
-        store.stop()
-    }
-
-    @Test("cancelDownload envoie la route d'annulation avec l'id")
-    func cancelCallsRoute() async throws {
-        let server = try await ModelsTestServer.start()
-        defer { server.stop() }
-        try server.set("POST /admin/download/cancel", ["cancelled": true])
-        let store = makeStore(server)
-
-        await store.cancelDownload(id: qwen)
-
-        let last = server.posts(to: "/admin/download/cancel").last
-        #expect(last?.body["id"] as? String == qwen)
-        #expect(store.prompt == nil)
-    }
-
-    @Test("507 : erreur qui donne l'espace manquant en Go")
-    func notEnoughDisk() async throws {
-        let server = try await ModelsTestServer.start()
-        defer { server.stop() }
-        try server.set("POST /admin/download", status: 507, errorDict(
-            "not_enough_disk", "Espace disque insuffisant.", ["needed_bytes": 2_400_000_000, "free_bytes": 1_000_000_000]
-        ))
-        let store = makeStore(server)
-
-        await store.download(id: qwen)
-
-        guard case .error(let message) = store.prompt else {
-            Issue.record("erreur attendue, reçu \(String(describing: store.prompt))")
-            return
-        }
-        #expect(message.contains("1,4 Go"))
-    }
-
     @Test("serveur absent : isUnreachable")
     func unreachableServer() async throws {
         let server = try await ModelsTestServer.start()
@@ -413,21 +387,5 @@ struct ModelsStoreTests {
         await store.refresh()
 
         #expect(store.isUnreachable)
-    }
-
-    @Test("refreshCatalog met à jour catalogStale et catalogError")
-    func refreshCatalogUpdatesStale() async throws {
-        let server = try await ModelsTestServer.start()
-        defer { server.stop() }
-        try server.set("POST /admin/catalog/refresh", [
-            "models": [], "fetched_at": 1_795_820_000.5, "stale": true, "error": "délai dépassé",
-        ])
-        let store = makeStore(server)
-
-        await store.refreshCatalog()
-
-        #expect(store.catalogStale == true)
-        #expect(store.catalogError == "délai dépassé")
-        #expect(store.fetchedAt != nil)
     }
 }

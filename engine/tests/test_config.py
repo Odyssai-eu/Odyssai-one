@@ -2,7 +2,7 @@ import json
 from pathlib import Path
 
 import pytest
-from one.config import Config, default_path, load, save
+from one.config import Config, default_models_dir, default_path, load, save
 
 
 def test_defaults_without_file(tmp_path):
@@ -11,9 +11,8 @@ def test_defaults_without_file(tmp_path):
     assert cfg.model is None
     assert cfg.port == 8686
     assert cfg.host == "127.0.0.1"
-    assert cfg.autoload is False
+    assert cfg.autoload is True
     assert cfg.api_key is None
-    assert cfg.catalog_url.endswith("models.json")
     assert cfg.role == "replica"
     assert cfg.cluster_secret is None
 
@@ -60,6 +59,36 @@ def test_odyssai_one_home_env_var(tmp_path, monkeypatch):
     assert default_path() == tmp_path / "config.json"
     cfg = load()
     assert isinstance(cfg, Config)
+
+
+def test_autoload_is_on_by_default(tmp_path):
+    assert Config().autoload is True
+    assert load(tmp_path / "absent.json").autoload is True
+
+
+def test_a_config_with_the_retired_catalog_url_still_loads(tmp_path):
+    path = tmp_path / "config.json"
+    path.write_text(
+        json.dumps({"mode": "replica", "catalog_url": "https://exemple.org/models.json", "port": 9001}),
+        encoding="utf-8",
+    )
+    cfg = load(path)
+    assert (cfg.mode, cfg.port) == ("replica", 9001)
+    assert not hasattr(cfg, "catalog_url")
+
+
+def test_models_dir_defaults_to_the_user_folder_without_env_var(tmp_path, monkeypatch):
+    monkeypatch.delenv("ODYSSAI_ONE_HOME", raising=False)
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    assert default_models_dir() == tmp_path / "odyssai-one" / "models"
+    assert Config().models_dir == tmp_path / "odyssai-one" / "models"
+
+
+def test_models_dir_follows_odyssai_one_home_when_set(tmp_path, monkeypatch):
+    monkeypatch.setenv("ODYSSAI_ONE_HOME", str(tmp_path / "home"))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "ailleurs")
+    assert default_models_dir() == tmp_path / "home" / "models"
+    assert Config().models_dir == tmp_path / "home" / "models"
 
 
 def test_saved_config_is_readable_by_its_owner_only(tmp_path):

@@ -239,7 +239,7 @@ def test_post_config_sets_autoload_and_persists_it(engines, serve, root, config_
 
 
 def test_post_config_refuses_bad_bodies_and_changes_nothing(engines, serve, root, config_path):
-    engine = engines(Config(models_dir=root), config_path=config_path)
+    engine = engines(Config(models_dir=root, autoload=False), config_path=config_path)
     base = serve(engine)
 
     status, obj = js(base, "POST", "/admin/config", {"autoload": "yes"})
@@ -258,7 +258,7 @@ def test_post_config_refuses_bad_bodies_and_changes_nothing(engines, serve, root
 
 
 def test_config_is_refused_outside_loopback(engines, serve, root, monkeypatch):
-    engine = engines(Config(models_dir=root))
+    engine = engines(Config(models_dir=root, autoload=False))
     base = serve(engine)
     monkeypatch.setattr(server, "_is_loopback", lambda host: False)
     assert js(base, "GET", "/admin/config")[0] == 403

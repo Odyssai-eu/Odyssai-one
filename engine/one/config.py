@@ -12,7 +12,6 @@ MODES = ("normal", "replica", "decision")
 ROLES = ("master", "replica")
 # Secret de grappe : 32 octets en hexadecimal.
 SECRET_RE = re.compile(r"[0-9a-fA-F]{64}")
-DEFAULT_CATALOG_URL = "https://raw.githubusercontent.com/Odyssai-eu/odyssai-one-models/main/models.json"
 
 
 def default_home() -> Path:
@@ -27,16 +26,23 @@ def default_path() -> Path:
     return default_home() / "config.json"
 
 
+def default_models_dir() -> Path:
+    """Dossier des modeles : `<ODYSSAI_ONE_HOME>/models` si la variable est posee,
+    sinon `~/odyssai-one/models`."""
+    if os.environ.get("ODYSSAI_ONE_HOME"):
+        return default_home() / "models"
+    return Path.home() / "odyssai-one" / "models"
+
+
 @dataclass
 class Config:
     mode: str = "normal"
     model: str | None = None
     port: int = 8686
     host: str = "127.0.0.1"
-    autoload: bool = False
+    autoload: bool = True
     api_key: str | None = None
-    models_dir: Path = field(default_factory=lambda: default_home() / "models")
-    catalog_url: str = DEFAULT_CATALOG_URL
+    models_dir: Path = field(default_factory=default_models_dir)
     role: str = "replica"
     cluster_secret: str | None = None
 
@@ -63,6 +69,8 @@ def load(path: Path | str | None = None) -> Config:
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError(f"config invalide : {path} doit contenir un objet JSON")
+    # Cles inconnues ecartees avant la construction : une cle retiree d'une version precedente est ignoree
+    # sans erreur.
     known = {f.name for f in fields(Config)}
     kwargs = {k: v for k, v in data.items() if k in known}
     if "models_dir" in kwargs and kwargs["models_dir"] is not None:

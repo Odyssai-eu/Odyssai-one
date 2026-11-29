@@ -23,7 +23,6 @@ from typing import Any
 
 from one import VERSION, decision, discovery, models, sync_master
 from one.activity import Activity
-from one.catalog import Catalog
 from one.cluster_auth import (
     JoinFailed,
     Pairing,
@@ -40,7 +39,7 @@ from one.config import MODES, ROLES, Config
 from one.config import save as write_config
 from one.decision import NO_MODEL_CODE_BACKENDS, DecisionError, DecisionServer
 from one.dispatch import Dispatcher
-from one.download import Downloads, UnknownModel, _default_free
+from one.download import DownloadBusy, Downloads, _default_free
 from one.replicas import Fleet, Registry
 from one.supervisor import Runner, RunnerError, runner_command
 from one.sync_replica import Puller
@@ -48,11 +47,8 @@ from one.sync_replica import Puller
 # Cles de la configuration jamais exposees par `public_config`.
 SECRET_KEYS = ("api_key", "cluster_secret")
 
-# Fichier du cache du catalogue, dans le dossier `cache_dir` de l'Engine.
-CATALOG_CACHE_NAME = "catalog.json"
 # Registre du code approuve : {chemin resolu du modele: empreinte du code}, a cote de la configuration.
 TRUSTED_CODE_NAME = "trusted-code.json"
-GIB = 1024**3
 
 LOADED_STATES = ("ready", "busy")
 
@@ -238,6 +234,31 @@ def _default_runner_factory(path: str) -> Runner:
     return Runner(*runner_command(sys.executable, path))
 
 
+def _models_dir_path(raw: Any) -> Path:
+    """Chemin demande pour le dossier des modeles : une chaine, absolue apres `~`, pas un fichier.
+
+    Ne touche pas au disque. Leve ValueError (message pour le client).
+    """
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError("models_dir : une chaîne de caractères attendue")
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        raise ValueError(f"models_dir : chemin absolu attendu (ou commençant par ~) : {raw}")
+    if path.exists() and not path.is_dir():
+        raise ValueError(f"models_dir : {path} existe et n'est pas un dossier")
+    return path
+
+
+def _create_models_dir(path: Path) -> None:
+    """Cree le dossier des modeles s'il manque, et verifie qu'il est inscriptible. Leve ValueError."""
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+    except OSError as err:
+        raise ValueError(f"models_dir : création impossible : {path} ({err})") from None
+    if not os.access(path, os.W_OK):
+        raise ValueError(f"models_dir : dossier non inscriptible : {path}")
+
+
 class Engine:
     def __init__(
         self,
@@ -249,7 +270,6 @@ class Engine:
         ram_bytes: Callable[[], int] | None = None,
         config_path: Path | None = None,
         model_path: str | None = None,
-        cache_dir: Path | None = None,
         dns_sd: str | None = None,
         node_name: str | None = None,
         replica_interval_s: float = 5.0,
@@ -263,11 +283,9 @@ class Engine:
         self.config = config
         # Fichier ou la configuration est ecrite. None : rien n'est ecrit sur disque.
         self.config_path = config_path
-        # Catalogue des modeles. `cache_dir` None : aucun cache disque.
-        cache_file = cache_dir / CATALOG_CACHE_NAME if cache_dir is not None else None
-        self.catalog = Catalog(config.catalog_url, cache_file)
-        # Telechargements des modeles du catalogue, dans le dossier des modeles. Un modele installe avec
-        # du code est inscrit au registre de confiance avant que l'installation ne soit `done`.
+        # Telechargements de modeles, dans le dossier des modeles (reception depuis le master, mode replica).
+        # Un modele installe avec du code est inscrit au registre de confiance avant que l'installation ne
+        # soit `done`.
         self.downloads = Downloads(config.models_dir, on_installed=self._trust_installed)
         # Reception d'un modele du master (mode replica). Le meme `downloads` : un transfert a la fois.
         self.puller = Puller(self.downloads, secret=lambda: self.config.cluster_secret)
@@ -516,28 +534,6 @@ class Engine:
     def local_models(self) -> list[dict]:
         return models.scan(self.config.models_dir, trusted=self.code_trusted)
 
-    def catalog_view(self) -> dict:
-        """Catalogue pour l'app : chaque modele dit s'il est installe et s'il tient dans la RAM entiere."""
-        snap = self.catalog.snapshot()
-        installed = {item["id"] for item in self.local_models()}
-        ram = self.ram_bytes()
-        views = []
-        for entry in snap["models"]:
-            min_ram = entry["min_ram_gb"]
-            views.append(
-                {
-                    **entry,
-                    "installed": entry["id"] in installed,
-                    "fits": min_ram is None or min_ram * GIB <= ram,
-                }
-            )
-        return {
-            "models": views,
-            "fetched_at": snap["fetched_at"],
-            "stale": snap["stale"],
-            "error": snap["error"],
-        }
-
     # --- configuration persistee --------------------------------------------------------------
 
     def _save_config(self) -> None:
@@ -723,14 +719,21 @@ class Engine:
             self.config.autoload = value
             self._save_config()
 
-    def update_config(self, autoload: Any = _UNSET, publish: Any = _UNSET, api_key: Any = _UNSET) -> None:
+    def update_config(
+        self,
+        autoload: Any = _UNSET,
+        publish: Any = _UNSET,
+        api_key: Any = _UNSET,
+        models_dir: Any = _UNSET,
+    ) -> None:
         """Applique les reglages donnes (absents = inchanges) et sauve une seule fois.
 
         Tout est valide avant la moindre modification : une valeur refusee ne change rien.
-        `api_key` None efface la cle. Leve ValueError (message pour le client) si la demande est invalide.
+        `api_key` None efface la cle. `models_dir` : chemin du dossier des modeles, effet immediat, sans
+        redemarrage. Leve ValueError (message pour le client) si la demande est invalide.
         """
-        if autoload is _UNSET and publish is _UNSET and api_key is _UNSET:
-            raise ValueError("au moins une clé requise : autoload, publish ou api_key")
+        if all(value is _UNSET for value in (autoload, publish, api_key, models_dir)):
+            raise ValueError("au moins une clé requise : autoload, publish, api_key ou models_dir")
         if autoload is not _UNSET and not isinstance(autoload, bool):
             raise ValueError("autoload : un booléen attendu")
         if publish is not _UNSET and not isinstance(publish, bool):
@@ -738,6 +741,7 @@ class Engine:
         if api_key is not _UNSET and api_key is not None:
             if not isinstance(api_key, str) or len(api_key) < API_KEY_MIN_LENGTH:
                 raise ValueError(f"api_key : une chaîne d'au moins {API_KEY_MIN_LENGTH} caractères, ou null")
+        folder = None if models_dir is _UNSET else _models_dir_path(models_dir)
         with self._lock:
             host = self.config.host
             if publish is not _UNSET:
@@ -745,6 +749,15 @@ class Engine:
             key = self.config.api_key if api_key is _UNSET else api_key
             if host == PUBLISHED_HOST and not key and not self.config.cluster_secret:
                 raise ValueError("une clé d'API est requise pour publier")
+            if folder is not None:
+                if self.downloads.busy:
+                    raise ValueError("models_dir : un transfert de modèle est en cours, réessayer après")
+                _create_models_dir(folder)
+                try:
+                    self.downloads.set_models_dir(folder)
+                except DownloadBusy as err:
+                    raise ValueError(f"models_dir : {err}") from None
+                self.config.models_dir = folder
             if autoload is not _UNSET:
                 self.config.autoload = autoload
             self.config.host = host
@@ -755,10 +768,13 @@ class Engine:
         """Recharge le modele de la configuration si l'autoload est actif. Ne leve jamais.
 
         Modele disparu ou trop gros : l'erreur est gardee dans `self.error`, `config.model` est conserve.
-        Le catalogue charge son cache d'abord, puis se rafraichit en arriere-plan, sans attendre le reseau.
+        Le dossier des modeles est cree s'il manque : l'utilisateur doit pouvoir l'ouvrir des le premier
+        lancement. Un echec de creation n'empeche pas le serveur de demarrer.
         """
-        self.catalog.load_cache()
-        threading.Thread(target=self.catalog.refresh, name="catalog-refresh", daemon=True).start()
+        try:
+            self.config.models_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as err:
+            self.activity.add("error", {"message": f"dossier des modèles : création impossible ({err})"})
         if not self.config.autoload or self.config.model is None:
             return
         try:
@@ -963,13 +979,6 @@ class Engine:
         with self._lock:
             self.accepting = True
             self.activity.add("start")
-
-    def download(self, model_id: str) -> dict:
-        """Lance le telechargement d'un modele du catalogue. Leve `UnknownModel` si l'id n'y est pas."""
-        entry = self.catalog.get(model_id)
-        if entry is None:
-            raise UnknownModel(f"modèle inconnu du catalogue : {model_id}")
-        return self.downloads.start(entry)
 
     def shutdown(self) -> None:
         """Annule un telechargement en cours, puis attend un chargement (chacun au plus 5 s).

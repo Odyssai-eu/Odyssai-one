@@ -38,6 +38,8 @@ public struct MenuView: View {
     public var settingsRevealed: Bool
     public var onLaunchAtLogin: (Bool) -> Void
     public var onAutoload: (Bool) -> Void
+    /// « Choisir… » à côté du dossier des modèles.
+    public var onChooseModelsDir: () -> Void
     public var onPublish: (Bool) -> Void
     public var onRenewKey: () -> Void
     public var onCreateKey: () -> Void
@@ -74,6 +76,7 @@ public struct MenuView: View {
         settingsRevealed: Bool = false,
         onLaunchAtLogin: @escaping (Bool) -> Void = { _ in },
         onAutoload: @escaping (Bool) -> Void = { _ in },
+        onChooseModelsDir: @escaping () -> Void = {},
         onPublish: @escaping (Bool) -> Void = { _ in },
         onRenewKey: @escaping () -> Void = {},
         onCreateKey: @escaping () -> Void = {},
@@ -104,6 +107,7 @@ public struct MenuView: View {
         self.settingsRevealed = settingsRevealed
         self.onLaunchAtLogin = onLaunchAtLogin
         self.onAutoload = onAutoload
+        self.onChooseModelsDir = onChooseModelsDir
         self.onPublish = onPublish
         self.onRenewKey = onRenewKey
         self.onCreateKey = onCreateKey
@@ -212,6 +216,7 @@ public struct MenuView: View {
                     revealed: settingsRevealed,
                     onLaunchAtLogin: onLaunchAtLogin,
                     onAutoload: onAutoload,
+                    onChooseModelsDir: onChooseModelsDir,
                     onPublish: onPublish,
                     onRenewKey: onRenewKey,
                     onCreateKey: onCreateKey,

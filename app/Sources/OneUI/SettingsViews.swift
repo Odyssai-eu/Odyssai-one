@@ -7,6 +7,8 @@ public struct SettingsPanel: Sendable, Equatable {
     public var launchAtLogin: LoginItemStatus
     public var autoload: Bool
     public var published: Bool
+    /// Dossier des modèles ; nil tant que le moteur ne l'a pas rendu.
+    public var modelsDir: String?
     /// Clé d'API en clair, nil quand il n'y en a pas.
     public var apiKey: String?
     public var needsRestart: Bool
@@ -16,8 +18,9 @@ public struct SettingsPanel: Sendable, Equatable {
 
     public init(
         launchAtLogin: LoginItemStatus = .disabled,
-        autoload: Bool = false,
+        autoload: Bool = true,
         published: Bool = false,
+        modelsDir: String? = nil,
         apiKey: String? = nil,
         needsRestart: Bool = false,
         lastError: String? = nil,
@@ -26,6 +29,7 @@ public struct SettingsPanel: Sendable, Equatable {
         self.launchAtLogin = launchAtLogin
         self.autoload = autoload
         self.published = published
+        self.modelsDir = modelsDir
         self.apiKey = apiKey
         self.needsRestart = needsRestart
         self.lastError = lastError
@@ -85,6 +89,7 @@ struct SettingsSection: View {
     let showRestart: Bool
     let onLaunchAtLogin: (Bool) -> Void
     let onAutoload: (Bool) -> Void
+    let onChooseModelsDir: () -> Void
     let onPublish: (Bool) -> Void
     let onRenewKey: () -> Void
     let onCreateKey: () -> Void
@@ -100,6 +105,7 @@ struct SettingsSection: View {
 
     init(panel: SettingsPanel, showRestart: Bool, expanded: Bool, revealed: Bool,
          onLaunchAtLogin: @escaping (Bool) -> Void, onAutoload: @escaping (Bool) -> Void,
+         onChooseModelsDir: @escaping () -> Void,
          onPublish: @escaping (Bool) -> Void, onRenewKey: @escaping () -> Void,
          onCreateKey: @escaping () -> Void, onRestart: @escaping () -> Void,
          licensesAvailable: Bool, onOpenLicenses: @escaping () -> Void,
@@ -108,6 +114,7 @@ struct SettingsSection: View {
         self.showRestart = showRestart
         self.onLaunchAtLogin = onLaunchAtLogin
         self.onAutoload = onAutoload
+        self.onChooseModelsDir = onChooseModelsDir
         self.onPublish = onPublish
         self.onRenewKey = onRenewKey
         self.onCreateKey = onCreateKey
@@ -127,6 +134,7 @@ struct SettingsSection: View {
                 }
                 launchRow
                 SettingToggle(title: "Recharger le dernier modèle", isOn: panel.autoload, onChange: onAutoload)
+                modelsDirRow
                 SettingToggle(title: "Publier sur le réseau local", isOn: panel.published, onChange: onPublish)
                 Text(SettingsCopy.publishHelp)
                     .font(.caption)
@@ -178,6 +186,26 @@ struct SettingsSection: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+    }
+
+    /// Libellé, puis chemin tronqué au milieu et « Choisir… » sur la ligne suivante.
+    private var modelsDirRow: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Dossier des modèles")
+                .font(.callout)
+            HStack(spacing: 8) {
+                Text(panel.modelsDir ?? "Non défini")
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+                    .help(panel.modelsDir ?? "")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button("Choisir…", action: onChooseModelsDir)
+                    .controlSize(.small)
             }
         }
     }

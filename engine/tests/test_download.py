@@ -1,4 +1,4 @@
-"""Telechargements : fichiers du catalogue dans models_dir, reprise, empreintes, disque, annulation, routes.
+"""Telechargements : fichiers d'un modele dans models_dir, reprise, empreintes, disque, annulation, routes.
 
 Un serveur HTTP de test sur 127.0.0.1 sert les fichiers (en memoire) ; le test regle ses reponses : reprise
 ou non, coupure apres N octets, lenteur, 404, compteur de requetes. Aucun test ne contacte Internet.
@@ -23,8 +23,6 @@ from one.app import Engine
 from one.config import Config
 from one.download import DownloadBusy, Downloads, NotEnoughDisk, file_url, sha256_file
 from one.models import HashCancelled
-
-pytestmark = pytest.mark.usefixtures("catalog_net")
 
 TIMEOUT = 5
 GIB = 1024**3
@@ -124,7 +122,7 @@ def srv():
 
 
 def make_entry(base: str, model_id: str, files: dict[str, bytes], corrupt: set[str] = frozenset()) -> dict:
-    """Entree de catalogue de type `url`. Les tailles et empreintes viennent des octets servis.
+    """Entree de modele de source `url`. Les tailles et empreintes viennent des octets servis.
 
     `corrupt` : chemins dont l'empreinte annoncee est fausse (le contenu servi reste le bon).
     """
@@ -192,9 +190,10 @@ def test_file_url_for_a_url_source_joins_base_and_path():
     assert file_url(entry, "config.json") == "https://exemple.org/m/config.json"
 
 
-def test_file_url_for_an_hf_source_uses_the_resolve_form():
-    entry = {"source": {"type": "hf", "repo": "acme/modele", "revision": "main"}}
-    assert file_url(entry, "config.json") == "https://huggingface.co/acme/modele/resolve/main/config.json"
+@pytest.mark.parametrize("source", [{"type": "hf", "repo": "acme/modele", "revision": "main"}, {}])
+def test_file_url_refuses_any_source_but_url(source):
+    with pytest.raises(ValueError, match="source non prise en charge"):
+        file_url({"source": source}, "config.json")
 
 
 def test_file_url_encodes_each_segment_of_the_path():
@@ -234,7 +233,7 @@ def test_full_download_of_three_files_including_a_subfolder(srv, make_downloads,
         assert (final / path).read_bytes() == data
     origin = json.loads((final / ".odyssai-one-origin.json").read_text(encoding="utf-8"))
     assert origin == {
-        "source": "catalog",
+        "source": "url",
         "id": "acme/Petit",
         "files": {path: sha256_file_bytes(data) for path, data in files.items()},
     }
@@ -507,149 +506,54 @@ def call(base: str, method: str, path: str, payload=None) -> tuple[int, dict]:
         conn.close()
 
 
-FREE = {"bytes": 100 * GIB}
-
-
 @pytest.fixture
-def api(serve, srv, tmp_path, monkeypatch):
-    """Serveur de l'app. Le catalogue vient du serveur de test ; les URL des fichiers pointent dessus.
-
-    Le catalogue refuse les sources http (`validate` exige https), donc `file_url` est redirige vers le
-    serveur de test pour ces entrees. La regle d'URL est testee a part, sur les entrees construites.
-    """
+def api(serve, tmp_path):
+    """Serveur de l'app. Son dossier de modeles est `tmp_path/models`. Rend (base, models_dir, engine)."""
     models_dir = tmp_path / "models"
-    manifest_entries = {
-        "acme/Petit": {"config.json": SMALL, "model.safetensors": SAFE, "tokenizer/vocab.json": NESTED},
-        "acme/Gros": {"model.safetensors": HUGE},
-    }
-    for model_id, files in manifest_entries.items():
-        for path, data in files.items():
-            srv.files[f"{model_id}/{path}"] = data
-    srv.block = 16384
-    srv.files["models.json"] = json.dumps(
-        {
-            "schema": 1,
-            "models": [
-                {
-                    "id": model_id,
-                    "source": {"type": "hf", "repo": model_id},
-                    "files": [
-                        {"path": path, "size": len(data), "sha256": sha256_file_bytes(data)}
-                        for path, data in files.items()
-                    ],
-                }
-                for model_id, files in manifest_entries.items()
-            ],
-        }
-    ).encode("utf-8")
-
-    def local(entry: dict, path: str) -> str:
-        return f"{srv.base}/{entry['id']}/{quote(path)}"
-
-    monkeypatch.setattr(download_mod, "file_url", local)
-    engine = Engine(
-        Config(models_dir=models_dir, catalog_url=srv.url("models.json")),
-        cache_dir=tmp_path / "cache",
-        ram_bytes=lambda: RAM,
-    )
-    engine.downloads = Downloads(
-        models_dir, timeout_s=TIMEOUT, chunk_size=CHUNK, free_bytes=lambda path: FREE["bytes"]
-    )
+    engine = Engine(Config(models_dir=models_dir), ram_bytes=lambda: RAM)
     base = serve(engine)
-    status, _ = call(base, "POST", "/admin/catalog/refresh")
-    assert status == 200
     yield base, models_dir, engine
     engine.downloads.shutdown(TIMEOUT)
 
 
-def test_http_download_then_the_model_is_listed_locally(api):
-    base, models_dir, engine = api
-    status, state = call(base, "POST", "/admin/download", {"id": "acme/Petit"})
-    assert status == 202
-    assert state["id"] == "acme/Petit"
-    assert engine.downloads.wait(TIMEOUT)
-    deadline = time.monotonic() + TIMEOUT
-    while True:
-        status, obj = call(base, "GET", "/admin/downloads")
-        assert status == 200
-        if obj["downloads"][0]["state"] == "done" or time.monotonic() > deadline:
-            break
-        time.sleep(0.01)
-    assert obj["downloads"][0]["state"] == "done"
-    assert (models_dir / "acme" / "Petit" / "config.json").read_bytes() == SMALL
-    _, local = call(base, "GET", "/admin/models/local")
-    assert [item["id"] for item in local["models"]] == ["acme/Petit"]
-
-
-def test_http_unknown_id_is_404(api):
+def test_the_retired_catalog_and_download_routes_answer_404(api):
     base, _, _ = api
-    status, obj = call(base, "POST", "/admin/download", {"id": "acme/Inconnu"})
-    assert status == 404
-    assert obj["error"]["type"] == "unknown_model"
+    for method, path in (
+        ("GET", "/admin/catalog"),
+        ("POST", "/admin/catalog/refresh"),
+        ("POST", "/admin/download"),
+        ("POST", "/admin/download/cancel"),
+    ):
+        status, obj = call(base, method, path, {} if method == "POST" else None)
+        assert status == 404, path
 
 
-@pytest.mark.parametrize("payload", [{}, {"id": 3}, {"id": ""}], ids=["absent", "non-chaine", "vide"])
-def test_http_download_without_a_valid_id_is_400(api, payload):
-    base, _, _ = api
-    status, obj = call(base, "POST", "/admin/download", payload)
-    assert status == 400
-    assert obj["error"]["type"] == "invalid_request_error"
-
-
-def test_http_second_download_while_one_runs_is_409(api, srv):
-    base, _, engine = api
-    srv.delay_s = 0.02
-    status, _ = call(base, "POST", "/admin/download", {"id": "acme/Gros"})
-    assert status == 202
-    status, obj = call(base, "POST", "/admin/download", {"id": "acme/Petit"})
-    assert status == 409
-    assert obj["error"]["type"] == "busy"
-    status, obj = call(base, "POST", "/admin/download/cancel", {"id": "acme/Gros"})
-    assert (status, obj) == (200, {"cancelled": True})
-    assert engine.downloads.wait(TIMEOUT)
-
-
-def test_http_not_enough_disk_is_507_with_both_sizes(api):
-    base, _, _ = api
-    FREE["bytes"] = 1000
-    try:
-        status, obj = call(base, "POST", "/admin/download", {"id": "acme/Petit"})
-    finally:
-        FREE["bytes"] = 100 * GIB
-    assert status == 507
-    error = obj["error"]
-    assert error["type"] == "not_enough_disk"
-    needed = len(SMALL) + len(SAFE) + len(NESTED) + 2 * GIB
-    assert (error["needed_bytes"], error["free_bytes"]) == (needed, 1000)
-
-
-def test_http_cancel_reports_true_then_the_state_is_cancelled(api, srv):
-    base, _, engine = api
-    srv.delay_s = 0.02
-    call(base, "POST", "/admin/download", {"id": "acme/Gros"})
-    status, obj = call(base, "POST", "/admin/download/cancel", {"id": "acme/Gros"})
-    assert (status, obj) == (200, {"cancelled": True})
-    assert engine.downloads.wait(TIMEOUT)
-    assert wait_state(engine.downloads, "acme/Gros", "cancelled")["state"] == "cancelled"
-
-
-def test_http_cancel_without_id_is_400(api):
-    base, _, _ = api
-    status, obj = call(base, "POST", "/admin/download/cancel", {})
-    assert status == 400
-    assert obj["error"]["type"] == "invalid_request_error"
-
-
-def test_download_routes_are_refused_outside_loopback(api, monkeypatch):
+def test_download_status_route_is_refused_outside_loopback(api, monkeypatch):
     base, _, _ = api
     monkeypatch.setattr(server, "_is_loopback", lambda host: False)
-    for method, path, payload in (
-        ("POST", "/admin/download", {"id": "acme/Petit"}),
-        ("GET", "/admin/downloads", None),
-        ("POST", "/admin/download/cancel", {"id": "acme/Petit"}),
-    ):
-        status, obj = call(base, method, path, payload)
-        assert (status, obj["error"]["type"]) == (403, "forbidden")
+    status, obj = call(base, "GET", "/admin/downloads")
+    assert (status, obj["error"]["type"]) == (403, "forbidden")
+
+
+def test_set_models_dir_refuses_while_busy_then_the_next_download_goes_to_the_new_folder(
+    srv, make_downloads, tmp_path
+):
+    srv.delay_s = 0.02
+    srv.files["acme/Gros/model.safetensors"] = HUGE
+    srv.files["acme/Petit/config.json"] = SMALL
+    downloads = make_downloads()
+    downloads.start(make_entry(f"{srv.base}/acme/Gros", "acme/Gros", {"model.safetensors": HUGE}))
+    with pytest.raises(DownloadBusy):
+        downloads.set_models_dir(tmp_path / "autre")
+    assert downloads.models_dir != tmp_path / "autre"
+    assert downloads.cancel("acme/Gros")
+    assert downloads.wait(TIMEOUT)
+    new = tmp_path / "autre"
+    downloads.set_models_dir(new)
+    assert downloads.models_dir == new
+    downloads.start(make_entry(f"{srv.base}/acme/Petit", "acme/Petit", {"config.json": SMALL}))
+    assert downloads.wait(TIMEOUT)
+    assert (new / "acme" / "Petit" / "config.json").read_bytes() == SMALL
 
 
 # --- verification dans le thread : `start` rend la main, etat `verifying` --------------------------
@@ -825,25 +729,26 @@ def test_sha256_file_stops_between_blocks_when_cancelled(tmp_path):
     assert sha256_file(target, threading.Event()) == hashlib.sha256(bytes(3 * 1024 * 1024)).hexdigest()
 
 
-def test_http_download_answers_202_while_hashing_and_list_shows_verifying(api, srv):
+def test_start_answers_at_once_while_hashing_and_the_status_route_shows_verifying(api, srv):
     base, models_dir, engine = api
     partial = models_dir / "acme" / "Gros.partial"
     partial.mkdir(parents=True)
     (partial / "model.safetensors").write_bytes(HUGE)
+    srv.files["acme/Gros/model.safetensors"] = HUGE
     gate = threading.Event()
     engine.downloads.shutdown(TIMEOUT)
     engine.downloads = Downloads(
         models_dir,
         timeout_s=TIMEOUT,
         chunk_size=CHUNK,
-        free_bytes=lambda path: FREE["bytes"],
+        free_bytes=lambda path: 100 * GIB,
         hasher=recording([], gate),
     )
+    entry = make_entry(f"{srv.base}/acme/Gros", "acme/Gros", {"model.safetensors": HUGE})
     try:
         began = time.monotonic()
-        status, state = call(base, "POST", "/admin/download", {"id": "acme/Gros"})
+        state = engine.downloads.start(entry)
         assert time.monotonic() - began < 0.5
-        assert status == 202
         assert state["state"] == "verifying"
         status, obj = call(base, "GET", "/admin/downloads")
         assert (status, obj["downloads"][0]["state"]) == (200, "verifying")
@@ -851,5 +756,5 @@ def test_http_download_answers_202_while_hashing_and_list_shows_verifying(api, s
         gate.set()
     assert engine.downloads.wait(TIMEOUT)
     assert wait_state(engine.downloads, "acme/Gros", "done")["state"] == "done"
-    assert srv.hits["acme/Gros/model.safetensors"] == 0  # hits de catalogue (models.json) mis a part
+    assert srv.hits["acme/Gros/model.safetensors"] == 0
     assert (models_dir / "acme" / "Gros" / "model.safetensors").read_bytes() == HUGE

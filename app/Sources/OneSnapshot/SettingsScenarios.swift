@@ -10,6 +10,9 @@ enum SettingsScenarios {
     /// Clé d'exemple, longue : vérifie qu'elle ne fait pas grandir le menu.
     private static let key = "odsk_9f3b2c1e7a5d4f80b6e2c9a1d3f57b48"
 
+    /// Dossier d'exemple, assez long pour vérifier la troncature au milieu.
+    private static let folder = "/Users/exemple/Library/Application Support/Odyssai-one/models/mlx-community"
+
     private static let state = ServerState(
         version: "1.0.0",
         mode: "normal",
@@ -23,23 +26,23 @@ enum SettingsScenarios {
     static let all: [Snapshot] = [
         menu("settings-default", SettingsPanel(launchAtLogin: .unavailable)),
         menu("settings-published", SettingsPanel(
-            launchAtLogin: .enabled, autoload: true, published: true, apiKey: key
+            launchAtLogin: .enabled, autoload: true, published: true, modelsDir: folder, apiKey: key
         )),
         menu("settings-key-visible", SettingsPanel(
-            launchAtLogin: .enabled, autoload: true, published: true, apiKey: key
+            launchAtLogin: .enabled, autoload: true, published: true, modelsDir: folder, apiKey: key
         ), revealed: true),
         menu("settings-needs-restart", SettingsPanel(
-            launchAtLogin: .disabled, autoload: false, published: true, apiKey: key, needsRestart: true
+            launchAtLogin: .disabled, autoload: false, published: true, modelsDir: folder, apiKey: key, needsRestart: true
         )),
         menu("settings-approval", SettingsPanel(
-            launchAtLogin: .requiresApproval, autoload: true, apiKey: key
+            launchAtLogin: .requiresApproval, autoload: true, modelsDir: folder, apiKey: key
         )),
         menu("settings-error", SettingsPanel(
-            launchAtLogin: .disabled, autoload: false, published: false, apiKey: key,
+            launchAtLogin: .disabled, autoload: false, published: false, modelsDir: folder, apiKey: key,
             lastError: "Le moteur a refusé la publication : la clé d'API est absente de sa configuration."
         )),
         menu("settings-legal", SettingsPanel(
-            launchAtLogin: .enabled, autoload: true, published: false, apiKey: key
+            launchAtLogin: .enabled, autoload: true, published: false, modelsDir: folder, apiKey: key
         ), licensesAvailable: true),
         Snapshot(name: "settings-renew-confirm", width: 360, view: AnyView(RenewKeyConfirmView(onCancel: {}, onRenew: {}))),
     ]

@@ -14,12 +14,19 @@ que le chemin single-node.
 | replica | plusieurs Macs servent le meme modele derriere un Mac master, qui leur copie le modele |
 | decision | sert un modele de decision (classement, routage) |
 
+## Modeles
+
+Pas de catalogue ni de telechargement depuis Hugging Face : l'app sert les modeles presents dans un dossier.
+Les modeles se posent dans `~/odyssai-one/models` (ou `<ODYSSAI_ONE_HOME>/models` si la variable est definie),
+un dossier par modele ou un dossier par editeur. Le dossier se change dans les reglages, sans redemarrage ; il
+est cree s'il manque. En mode replica, un Mac recoit le modele de son master, au lieu de le telecharger.
+
 ## Arborescence
 
 | Chemin | Contenu |
 |---|---|
 | `engine/vendor/` | coeur moteur copie d'OdyssAI-X (`scripts/sync_core.py`), jamais modifie a la main |
-| `engine/one/` | code propre a Odyssai-one : superviseur du runner, serveur HTTP, catalogue, replica |
+| `engine/one/` | code propre a Odyssai-one : superviseur du runner, serveur HTTP, replica |
 | `engine/tests/` | tests pytest, sans chargement de modele |
 | `app/` | app menu bar Swift |
 | `scripts/` | vendorisation, build de l'app, dmg |

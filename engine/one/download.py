@@ -8,9 +8,9 @@ thread verifie les fichiers deja presents (etat `verifying`), et ne passe a `run
 telecharger. Aucune exception ne sort du thread : tout echec finit dans l'etat `error`, et une annulation dans
 l'etat `cancelled`.
 
-Le meme moteur sert au catalogue et a la synchronisation depuis le master (`sync_replica`). Les differences
-sont portees par `start` : l'URL de chaque fichier, l'ouverture de la requete (signature), l'origine ecrite a
-la fin, le nombre de nouvelles tentatives sur erreur reseau, et le dossier installe a reutiliser (`reuse`).
+Le moteur sert a la synchronisation depuis le master (`sync_replica`). Les options de `start` portent ce qui
+varie : l'URL de chaque fichier, l'ouverture de la requete (signature), l'origine ecrite a la fin, le nombre
+de nouvelles tentatives sur erreur reseau, et le dossier installe a reutiliser (`reuse`).
 """
 
 from __future__ import annotations
@@ -26,9 +26,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote
-
-from one.catalog import USER_AGENT, allowed_url
+from urllib.parse import quote, urlsplit
 
 # `sha256_file`, `HashCancelled` et `ORIGIN_NAME` vivent dans `models`. L'origine documente le
 # telechargement, sans confiance.
@@ -39,6 +37,9 @@ MARGIN_BYTES = 2 * 1024**3
 PARTIAL_SUFFIX = ".partial"
 # Attente maximale entre deux tentatives sur erreur reseau.
 RETRY_CAP_S = 30
+USER_AGENT = "odyssai-one"
+# Seules ces machines locales peuvent etre jointes en http (tests et developpement).
+LOCAL_HOSTS = ("127.0.0.1", "localhost")
 
 
 class NotEnoughDisk(Exception):
@@ -52,10 +53,6 @@ class NotEnoughDisk(Exception):
 
 class DownloadBusy(Exception):
     """Un telechargement tourne deja. Renvoyee en 409."""
-
-
-class UnknownModel(Exception):
-    """Id absent du catalogue. Renvoyee en 404."""
 
 
 class _Halt(Exception):
@@ -80,13 +77,21 @@ class _Source:
     retries: int
 
 
+def allowed_url(url: str) -> bool:
+    """Vrai pour https, et pour http vers une machine locale seulement (tests et developpement)."""
+    parts = urlsplit(url)
+    if parts.scheme == "https":
+        return True
+    return parts.scheme == "http" and parts.hostname in LOCAL_HOSTS
+
+
 def file_url(entry: dict, path: str) -> str:
-    """URL d'un fichier du modele. Chaque segment du chemin est encode."""
-    quoted = "/".join(quote(segment) for segment in path.split("/"))
+    """URL d'un fichier : `base_url` de la source `url`, suivi du chemin. Chaque segment est encode."""
     source = entry["source"]
-    if source["type"] == "url":
-        return f"{source['base_url'].rstrip('/')}/{quoted}"
-    return f"https://huggingface.co/{source['repo']}/resolve/{source['revision']}/{quoted}"
+    if source.get("type") != "url":
+        raise ValueError(f"source non prise en charge : {source.get('type')!r} (attendu : url)")
+    quoted = "/".join(quote(segment) for segment in path.split("/"))
+    return f"{source['base_url'].rstrip('/')}/{quoted}"
 
 
 def _size_of(path: Path) -> int:
@@ -142,7 +147,7 @@ class Downloads:
         # entre deux blocs. Un hacheur injecte n'est appele qu'entre deux fichiers pour l'annulation.
         self.hasher = hasher
         self._free_bytes = free_bytes or _default_free
-        # Appele avec le dossier installe et l'entree du catalogue, juste avant l'etat `done`.
+        # Appele avec le dossier installe et l'entree du modele, juste avant l'etat `done`.
         self._on_installed = on_installed
         self._lock = threading.Lock()
         self._states: dict[str, dict] = {}  # ordre = du plus ancien au plus recent
@@ -158,6 +163,17 @@ class Downloads:
         with self._lock:
             return self._active is not None
 
+    def set_models_dir(self, path: Path) -> None:
+        """Change le dossier des modeles, sans redemarrage. Leve `DownloadBusy` si un telechargement tourne.
+
+        Le controle et le changement se font sous le meme verrou que `start` : aucun transfert ne peut
+        demarrer entre les deux. Les transferts suivants ecrivent dans le nouveau dossier.
+        """
+        with self._lock:
+            if self._active is not None:
+                raise DownloadBusy(f"un téléchargement est déjà en cours : {self._active}")
+            self.models_dir = path
+
     def start(
         self,
         entry: dict,
@@ -171,7 +187,7 @@ class Downloads:
     ) -> dict:
         """Lance le telechargement de `entry` (entree normalisee). Rend l'etat initial, `verifying`.
 
-        Par defaut : URL du catalogue (`file_url`), requete ouverte par `urllib`, origine du catalogue,
+        Par defaut : URL de la source `url` (`file_url`), requete ouverte par `urllib`, origine `url`,
         aucune nouvelle tentative. `open_url(url, headers, timeout)` rend la reponse : la synchro y signe
         ses requetes. Avec `open_url`, le controle `allowed_url` n'est pas applique (la securite vient de
         l'appelant). `retries` : nouvelles tentatives sur erreur reseau en cours de fichier ; une empreinte
@@ -395,8 +411,8 @@ class Downloads:
     ) -> None:
         """Telecharge un fichier et le verifie. Coupure reseau : reprise, dans la limite de `source.retries`.
 
-        Empreinte fausse : sans tentative (catalogue), erreur ; avec tentatives, le fichier repart de zero une
-        seule fois, puis erreur.
+        Empreinte fausse : sans tentative (`retries` a 0), erreur ; avec tentatives, le fichier repart de zero
+        une seule fois, puis erreur.
         """
         path, size, sha256 = item["path"], item["size"], item["sha256"]
         if cancel.is_set():
@@ -500,7 +516,7 @@ class Downloads:
     def _finish(self, entry: dict, partial: Path, state: dict, origin: dict | None) -> None:
         if origin is None:
             origin = {
-                "source": "catalog",
+                "source": "url",
                 "id": entry["id"],
                 "files": {item["path"]: item["sha256"] for item in entry["files"]},
             }

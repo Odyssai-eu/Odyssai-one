@@ -35,10 +35,10 @@ from one.app import (
     is_loopback,
 )
 from one.cluster_auth import JoinFailed, parse_public, verify
-from one.config import MODES, ROLES, default_home, default_path
+from one.config import MODES, ROLES, default_path
 from one.config import load as load_config
 from one.decision import DecisionError
-from one.download import DownloadBusy, NotEnoughDisk, UnknownModel
+from one.download import DownloadBusy
 from one.supervisor import RunnerError
 
 
@@ -125,18 +125,8 @@ def _admin_api_key_new(handler: RequestHandler) -> None:
     send_json(handler, 200, {"api_key": key})
 
 
-def _admin_catalog(handler: RequestHandler) -> None:
-    send_json(handler, 200, handler.server.engine.catalog_view())
-
-
-def _admin_catalog_refresh(handler: RequestHandler) -> None:
-    engine = handler.server.engine
-    engine.catalog.refresh()
-    send_json(handler, 200, engine.catalog_view())
-
-
 # Seuls reglages modifiables par POST /admin/config.
-CONFIG_KEYS = ("autoload", "publish", "api_key")
+CONFIG_KEYS = ("autoload", "publish", "api_key", "models_dir")
 
 
 def _admin_config_set(handler: RequestHandler) -> None:
@@ -270,44 +260,8 @@ def _admin_start(handler: RequestHandler) -> None:
     send_json(handler, 200, {"server": "running"})
 
 
-def _admin_download(handler: RequestHandler) -> None:
-    model_id = (handler.body or {}).get("id")
-    if not isinstance(model_id, str) or not model_id:
-        send_error_json(handler, 400, "invalid_request_error", "id : identifiant du catalogue requis")
-        return
-    try:
-        state = handler.server.engine.download(model_id)
-    except UnknownModel as err:
-        send_error_json(handler, 404, "unknown_model", str(err))
-    except DownloadBusy as err:
-        send_error_json(handler, 409, "busy", str(err))
-    except NotEnoughDisk as err:
-        send_json(
-            handler,
-            507,
-            {
-                "error": {
-                    "type": "not_enough_disk",
-                    "message": str(err),
-                    "needed_bytes": err.needed_bytes,
-                    "free_bytes": err.free_bytes,
-                }
-            },
-        )
-    else:
-        send_json(handler, 202, state)
-
-
 def _admin_downloads(handler: RequestHandler) -> None:
     send_json(handler, 200, {"downloads": handler.server.engine.downloads.list()})
-
-
-def _admin_download_cancel(handler: RequestHandler) -> None:
-    model_id = (handler.body or {}).get("id")
-    if not isinstance(model_id, str) or not model_id:
-        send_error_json(handler, 400, "invalid_request_error", "id : identifiant du catalogue requis")
-        return
-    send_json(handler, 200, {"cancelled": handler.server.engine.downloads.cancel(model_id)})
 
 
 def _admin_peers(handler: RequestHandler) -> None:
@@ -874,12 +828,8 @@ ROUTES: dict[tuple[str, str], Callable[[RequestHandler], None]] = {
     ("GET", "/admin/api-key"): _admin_api_key_get,
     ("POST", "/admin/api-key"): _admin_api_key_new,
     ("POST", "/admin/config"): _admin_config_set,
-    ("GET", "/admin/catalog"): _admin_catalog,
-    ("POST", "/admin/catalog/refresh"): _admin_catalog_refresh,
     ("POST", "/admin/load"): _admin_load,
-    ("POST", "/admin/download"): _admin_download,
     ("GET", "/admin/downloads"): _admin_downloads,
-    ("POST", "/admin/download/cancel"): _admin_download_cancel,
     ("POST", "/admin/unload"): _admin_unload,
     ("POST", "/admin/cancel"): _admin_cancel,
     ("POST", "/admin/stop"): _admin_stop,
@@ -1056,7 +1006,7 @@ def main(argv: list[str] | None = None) -> int:
             "définir api_key dans la configuration, ou écouter sur 127.0.0.1\n"
         )
         return 2
-    engine = Engine(cfg, config_path=default_path(), cache_dir=default_home() / "cache")
+    engine = Engine(cfg, config_path=default_path())
     engine.startup()
     server = make_server(engine, args.host, args.port)
     # Apres `make_server` : le port d'ecoute est connu. Sans effet hors mode `replica`.

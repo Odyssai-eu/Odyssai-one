@@ -51,10 +51,12 @@ private final class RestartProbe: @unchecked Sendable {
     var server: ReplicaTestServer?
 }
 
-private func configBody(autoload: Bool = false, published: Bool = false, apiKeySet: Bool = false) -> [String: Any] {
+private func configBody(autoload: Bool = false, published: Bool = false, apiKeySet: Bool = false,
+                        modelsDir: String = "/Users/test/models") -> [String: Any] {
     [
         "mode": "normal", "host": published ? "0.0.0.0" : "127.0.0.1", "port": 8686,
         "autoload": autoload, "model": NSNull(), "api_key_set": apiKeySet, "published": published,
+        "models_dir": modelsDir,
     ]
 }
 
@@ -118,6 +120,7 @@ struct SettingsStoreTests {
 
         #expect(store.autoload)
         #expect(store.published)
+        #expect(store.modelsDir == "/Users/test/models")
         #expect(store.apiKey == "KEY-abcdefgh-1234")
         #expect(store.needsRestart)
         #expect(store.launchAtLogin == .enabled)
@@ -131,7 +134,8 @@ struct SettingsStoreTests {
         await store.refresh()
 
         #expect(store.isUnreachable)
-        #expect(!store.autoload)
+        #expect(store.autoload)
+        #expect(store.modelsDir == nil)
         #expect(store.apiKey == nil)
     }
 
@@ -194,11 +198,46 @@ struct SettingsStoreTests {
         ]) { _, new in new })
         defer { server.stop() }
         let store = makeStore(server)
+        await store.refresh()
 
         await store.setAutoload(true)
 
         #expect(store.lastError == "chargement automatique indisponible")
         #expect(!store.autoload)
+    }
+
+    @Test("setModelsDir accepté : le corps porte models_dir, la valeur suit la réponse")
+    func modelsDirAccepted() async throws {
+        let server = try await startServer(settingsRoutes().merging([
+            "POST /admin/config": .init(status: 200, body: configBody(modelsDir: "/Volumes/Modeles")),
+        ]) { _, new in new })
+        defer { server.stop() }
+        let store = makeStore(server)
+        await store.refresh()
+
+        await store.setModelsDir("/Volumes/Modeles")
+
+        let last = try #require(server.requests().last)
+        #expect(last.line == "POST /admin/config")
+        #expect(last.body["models_dir"] as? String == "/Volumes/Modeles")
+        #expect(store.modelsDir == "/Volumes/Modeles")
+        #expect(store.lastError == nil)
+    }
+
+    @Test("setModelsDir refusé (400) : valeur inchangée, message du serveur affiché")
+    func modelsDirRefused() async throws {
+        let server = try await startServer(settingsRoutes().merging([
+            "POST /admin/config": failure("Ce dossier n'existe pas ou n'est pas accessible."),
+        ]) { _, new in new })
+        defer { server.stop() }
+        let store = makeStore(server)
+        await store.refresh()
+        let before = store.modelsDir
+
+        await store.setModelsDir("/chemin/absent")
+
+        #expect(store.modelsDir == before)
+        #expect(store.lastError == "Ce dossier n'existe pas ou n'est pas accessible.")
     }
 
     @Test("setPublished(true) sans clé : création de clé, puis publication, dans cet ordre")
@@ -361,7 +400,8 @@ struct SettingsResponseTests {
          "role": "replica", "api_key_set": false, "published": false}
         """)
         #expect(config == EngineConfig(mode: "normal", host: "127.0.0.1", port: 8686, autoload: false,
-                                       apiKeySet: false, published: false))
+                                       apiKeySet: false, published: false,
+                                       modelsDir: "/var/folders/T/tmp.K4B26Cgoyi/models"))
     }
 
     @Test("POST /admin/config {publish: true} : hôte 0.0.0.0, clé enregistrée, publié")

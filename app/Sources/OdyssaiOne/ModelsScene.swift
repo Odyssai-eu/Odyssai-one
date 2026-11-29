@@ -1,3 +1,4 @@
+import AppKit
 import OneKit
 import OneUI
 import SwiftUI
@@ -20,16 +21,16 @@ struct ModelsContainer: View {
         ModelsWindowView(
             rows: model?.rows ?? [],
             search: model?.search ?? "",
-            catalogStale: model?.catalogStale ?? false,
-            catalogError: model?.catalogError,
-            fetchedAt: model?.fetchedAt,
+            modelsDir: model?.modelsDir,
             isUnreachable: model?.isUnreachable ?? true,
             prompt: model?.prompt,
             onSearch: { text in model?.search = text },
-            onRefreshCatalog: { Task { await model?.refreshCatalog() } },
+            onOpenFolder: {
+                if let path = model?.modelsDir {
+                    NSWorkspace.shared.open(URL(fileURLWithPath: path, isDirectory: true))
+                }
+            },
             onLoad: { id in Task { await model?.load(id: id) } },
-            onDownload: { id in Task { await model?.download(id: id) } },
-            onCancelDownload: { id in Task { await model?.cancelDownload(id: id) } },
             onConfirmPrompt: { Task { await model?.confirmPrompt() } },
             onDismissPrompt: { model?.dismissPrompt() }
         )

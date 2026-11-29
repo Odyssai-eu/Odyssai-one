@@ -60,6 +60,12 @@ struct MenuContainer: View {
                     await settings?.refresh()
                 }
             },
+            onChooseModelsDir: {
+                guard let path = Self.pickModelsDirectory(current: settings?.modelsDir) else {
+                    return
+                }
+                Task { await settings?.setModelsDir(path) }
+            },
             onPublish: { enabled in
                 Task {
                     await settings?.setPublished(enabled)
@@ -96,6 +102,28 @@ struct MenuContainer: View {
         }
     }
 
+    /// Sélecteur de dossier : dossiers seulement, un seul choix, création permise, ouvert sur le dossier courant.
+    /// `nil` si l'utilisateur annule.
+    @MainActor
+    private static func pickModelsDirectory(current: String?) -> String? {
+        // L'app est en mode accessoire : sans cela le sélecteur reste derrière les autres fenêtres.
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Choisir"
+        panel.message = "Choisissez le dossier qui contient les modèles."
+        if let current {
+            panel.directoryURL = URL(fileURLWithPath: current, isDirectory: true)
+        }
+        guard panel.runModal() == .OK, let url = panel.url else {
+            return nil
+        }
+        return url.path
+    }
+
     /// Valeurs de la section « Réglages », tant que le store existe.
     private func settingsPanel(_ store: SettingsStore?) -> SettingsPanel? {
         guard let store else {
@@ -105,6 +133,7 @@ struct MenuContainer: View {
             launchAtLogin: store.launchAtLogin,
             autoload: store.autoload,
             published: store.published,
+            modelsDir: store.modelsDir,
             apiKey: store.apiKey,
             needsRestart: store.needsRestart,
             lastError: store.lastError,

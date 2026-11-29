@@ -35,10 +35,12 @@ public enum SettingsError: Error, LocalizedError, Sendable, Equatable {
 public final class SettingsStore {
     /// Statut du lancement au démarrage, lu auprès du système.
     public private(set) var launchAtLogin: LoginItemStatus
-    /// Rechargement du dernier modèle au lancement du serveur.
-    public private(set) var autoload = false
+    /// Rechargement du dernier modèle au lancement du serveur. Vrai par défaut, comme côté serveur.
+    public private(set) var autoload = true
     /// Le serveur écoute sur le réseau local (effectif après redémarrage).
     public private(set) var published = false
+    /// Dossier des modèles, chemin absolu, tel que le serveur le rend.
+    public private(set) var modelsDir: String?
     /// Clé d'API en clair ; ne doit jamais être écrite dans un log.
     public private(set) var apiKey: String?
     /// Un changement de configuration attend un redémarrage du moteur.
@@ -79,6 +81,7 @@ public final class SettingsStore {
             let state = try await get(ServerState.self, "/admin/state")
             autoload = config.autoload
             published = config.published
+            modelsDir = config.modelsDir
             apiKey = key
             needsRestart = state.restartRequired
             isUnreachable = false
@@ -103,6 +106,17 @@ public final class SettingsStore {
         do {
             let config = try await post(EngineConfig.self, "/admin/config", body: ["autoload": enabled])
             autoload = config.autoload
+        } catch {
+            showError(error)
+        }
+    }
+
+    /// Change le dossier des modèles. Effet immédiat, sans redémarrage. En cas de refus, la valeur ne change pas
+    /// et le message du serveur est affiché.
+    public func setModelsDir(_ path: String) async {
+        do {
+            let config = try await post(EngineConfig.self, "/admin/config", body: ["models_dir": path])
+            modelsDir = config.modelsDir
         } catch {
             showError(error)
         }

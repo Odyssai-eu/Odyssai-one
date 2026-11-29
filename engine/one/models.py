@@ -19,7 +19,7 @@ class HashCancelled(Exception):
 
 # Dossier d'un telechargement en cours ou interrompu (voir download.py) : jamais un modele.
 PARTIAL_SUFFIX = ".partial"
-# Origine ecrite a la fin d'un telechargement du catalogue : empreintes de tous les fichiers du modele.
+# Origine ecrite a la fin d'un telechargement : empreintes de tous les fichiers du modele.
 # Documentaire seulement : cette origine ne donne aucune confiance au code (voir `code_digest`).
 ORIGIN_NAME = ".odyssai-one-origin.json"
 # Configurations a la racine d'un modele. Un `auto_map` y fait charger du code Python (trust_remote_code),

@@ -82,6 +82,7 @@ def start(tmp_path):
             api_key=api_key,
             cluster_secret=cluster_secret,
             models_dir=tmp_path / "models",
+            autoload=False,
         )
         engine = Engine(cfg, config_path=config_path)
         server = make_server(engine, "127.0.0.1", port)

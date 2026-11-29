@@ -154,20 +154,24 @@ public struct EngineConfig: Codable, Sendable, Equatable {
     public var apiKeySet: Bool
     /// Vrai quand le serveur est configuré pour écouter sur le réseau local (`host` = `0.0.0.0`).
     public var published: Bool
+    /// Dossier des modèles (`models_dir`), chemin absolu ; nil si le serveur ne l'a pas rendu.
+    public var modelsDir: String?
 
     public init(mode: String = "normal", host: String = "127.0.0.1", port: Int = 8686, autoload: Bool = false,
-                apiKeySet: Bool = false, published: Bool = false) {
+                apiKeySet: Bool = false, published: Bool = false, modelsDir: String? = nil) {
         self.mode = mode
         self.host = host
         self.port = port
         self.autoload = autoload
         self.apiKeySet = apiKeySet
         self.published = published
+        self.modelsDir = modelsDir
     }
 
     private enum CodingKeys: String, CodingKey {
         case mode, host, port, autoload, published
         case apiKeySet = "api_key_set"
+        case modelsDir = "models_dir"
     }
 
     public init(from decoder: Decoder) throws {
@@ -178,6 +182,7 @@ public struct EngineConfig: Codable, Sendable, Equatable {
         autoload = try container.decodeIfPresent(Bool.self, forKey: .autoload) ?? false
         apiKeySet = try container.decodeIfPresent(Bool.self, forKey: .apiKeySet) ?? false
         published = try container.decodeIfPresent(Bool.self, forKey: .published) ?? false
+        modelsDir = try container.decodeIfPresent(String.self, forKey: .modelsDir)
     }
 }
 
