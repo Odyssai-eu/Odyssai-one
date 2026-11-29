@@ -74,6 +74,11 @@ _THINK_MARKERS = {
     # medium and low use <ifm|think_fast> / <ifm|think_faster> — see
     # _model_think_markers (checked 2026-11-01, "…</ifm|think>391" in content).
     "k2-horizon": ("<ifm|think>", "</ifm|think>"),
+    # ERNIE-5.5 (ErnieChatTokenizer, encoding_ernie.py): the template prefills
+    # <ernie:think> in both modes; thinking off closes it in the prompt
+    # (`<ernie:think></ernie:think>`), so the flag is honoured (checked
+    # 2026-11-29 on the mxfp4h16 checkpoint).
+    "ernie": ("<ernie:think>", "</ernie:think>"),
 }
 
 
@@ -103,11 +108,21 @@ def _model_think_strips(model_id: Optional[str]) -> tuple:
 _K2_THINK_TAG_BY_EFFORT = {"medium": "ifm|think_fast", "low": "ifm|think_faster"}
 
 
-def _model_think_markers(model_id: Optional[str], effort=None) -> tuple[str, str]:
+_K2_THINK_TAGS = ("ifm|think", "ifm|think_fast", "ifm|think_faster")
+
+
+def _model_think_markers(model_id: Optional[str], effort=None) -> tuple[str, Union[str, tuple]]:
+    """(open, close) for a model. close is one marker, or a tuple of markers
+    that each end the thinking block (see _split_think_stream)."""
     needle = (model_id or "").lower()
     if "k2-horizon" in needle:
         tag = _K2_THINK_TAG_BY_EFFORT.get(_map_reasoning_effort(model_id, effort), "ifm|think")
-        return f"<{tag}>", f"</{tag}>"
+        # The template prefills the effort's open tag, but K2 does not always
+        # close with the matching one: in low effort, K2-Horizon-7B closed
+        # <ifm|think_faster> with </ifm|think> on 23 of 43 emails (coeos-assistant
+        # reader, 2026-11-29), and the whole answer landed in reasoning_content.
+        # Any of the three close tags ends the block.
+        return f"<{tag}>", (f"</{tag}>", *(f"</{t}>" for t in _K2_THINK_TAGS if t != tag))
     for key, pair in _THINK_MARKERS.items():
         if key in needle:
             return pair
@@ -257,7 +272,10 @@ _MODELS_AUTO_OPEN_THINK = ("minimax", "qwen3.5", "qwen3.6", "step-3.7", "step3p7
                            # Hades : raisonnement + `</think>` dans `content`, témoin
                            # TMB du Bench T en échec (65B). Le 19B passe par le
                            # chemin VL, qui sépare déjà.
-                           "groot-65b", "groot-238b", "groot-280b")
+                           "groot-65b", "groot-238b", "groot-280b",
+                           # ERNIE-5.5: prefilled <ernie:think>, flag honoured
+                           # (see _THINK_MARKERS).
+                           "ernie")
 
 
 # Subset of _MODELS_AUTO_OPEN_THINK that IGNORES the `enable_thinking`
@@ -368,6 +386,8 @@ _MODELS_REASONING_EFFORT_MAP = {
     "mistral-large-4": {"minimal": "low", "none": "low", "xhigh": "high", "max": "high"},
     # K2-Horizon's template raises on anything but high/medium/low.
     "k2-horizon": {"minimal": "low", "none": "low", "xhigh": "high", "max": "high"},
+    # ERNIE-5.5: encoding_ernie.py raises ValueError outside low/medium/high.
+    "ernie": {"minimal": "low", "none": "low", "xhigh": "high", "max": "high"},
 }
 
 
@@ -462,14 +482,26 @@ def _split_think_stream(text: str, state: dict) -> tuple[str, str]:
     """
     open_m = state.get("open", _THINK_OPEN)
     close_m = state.get("close", _THINK_CLOSE)
+    # One close marker, or several that each end the block (K2-Horizon).
+    closes = (close_m,) if isinstance(close_m, str) else tuple(close_m)
     strips = state.get("strip") or ()
-    _markers = (open_m, close_m, *strips)
+    _markers = (open_m, *closes, *strips)
     max_partial = max(len(t) for t in _markers) - 1
 
     def _clean(chunk: str) -> str:
         for tok in strips:
             chunk = chunk.replace(tok, "")
         return chunk
+
+    def _find_close(chunk: str) -> tuple[int, str]:
+        """(index, marker) of the earliest close marker in `chunk`, longest
+        first on a tie; (-1, "") when there is none."""
+        best = (-1, "")
+        for m in closes:
+            i = chunk.find(m)
+            if i != -1 and (best[0] == -1 or i < best[0] or (i == best[0] and len(m) > len(best[1]))):
+                best = (i, m)
+        return best
 
     def _holdback(chunk: str) -> int:
         """Longest suffix of `chunk` that is a proper prefix of any marker —
@@ -487,7 +519,7 @@ def _split_think_stream(text: str, state: dict) -> tuple[str, str]:
 
     while text:
         if state.get("in_think"):
-            idx = text.find(close_m)
+            idx, cm = _find_close(text)
             if idx == -1:
                 # No close marker — emit the body except a suffix that could
                 # still start a marker on the next chunk.
@@ -498,17 +530,17 @@ def _split_think_stream(text: str, state: dict) -> tuple[str, str]:
                 text = ""
             else:
                 reasoning_parts.append(_clean(text[:idx]))
-                text = text[idx + len(close_m):]
+                text = text[idx + len(cm):]
                 state["in_think"] = False
         else:
             idx = text.find(open_m)
-            stray = text.find(close_m)
+            stray, cm = _find_close(text)
             if stray != -1 and (idx == -1 or stray < idx):
                 # Close with no open: MiniMax-M3.1 skips thinking by emitting
                 # only `</mm:think>` (its template's "disabled" prefix), which
                 # leaked into `content` (verified 2026-10-24). Drop the marker.
                 visible_parts.append(_clean(text[:stray]))
-                text = text[stray + len(close_m):]
+                text = text[stray + len(cm):]
                 continue
             if idx == -1:
                 tail_len = _holdback(text)
@@ -538,3 +570,35 @@ def _flush_think_stream(state: dict) -> tuple[str, str]:
         # remainder as reasoning so it isn't lost.
         return "", carry
     return carry, ""
+
+
+def _thinking_from_aliases(d: dict) -> Optional[bool]:
+    """Other spellings clients use for the thinking switch (2026-09-24).
+    Undeclared, pydantic dropped them silently and the model thought anyway.
+      - chat_template_kwargs.enable_thinking / .thinking  (vLLM / SGLang / LiteLLM)
+      - thinking: bool                                   (some OpenAI-compat clients)
+      - thinking: {"type": "enabled" | "disabled"}        (Anthropic shape)
+    Returns None when none of them is set."""
+    ctk = d.get("chat_template_kwargs")
+    if isinstance(ctk, dict):
+        for k in ("enable_thinking", "thinking"):
+            if isinstance(ctk.get(k), bool):
+                return ctk[k]
+    t = d.get("thinking")
+    if isinstance(t, bool):
+        return t
+    if isinstance(t, dict) and t.get("type") in ("enabled", "disabled"):
+        return t["type"] == "enabled"
+    return None
+
+
+def _effort_from_aliases(d: dict) -> Optional[Union[int, str]]:
+    """Other spellings of the effort dial: reasoning.effort (OpenRouter /
+    Responses shape) and chat_template_kwargs.reasoning_effort."""
+    r = d.get("reasoning")
+    if isinstance(r, dict) and r.get("effort") not in (None, ""):
+        return r["effort"]
+    ctk = d.get("chat_template_kwargs")
+    if isinstance(ctk, dict) and ctk.get("reasoning_effort") not in (None, ""):
+        return ctk["reasoning_effort"]
+    return None

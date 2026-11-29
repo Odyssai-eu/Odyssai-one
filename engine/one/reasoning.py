@@ -45,3 +45,19 @@ def map_effort(model: str | None, effort: str | None):
     if effort is None or effort == "":
         return None
     return think._map_reasoning_effort(model, effort)
+
+
+def thinking_from_aliases(body: dict) -> bool | None:
+    """Reflexion demandee sous une autre forme (`chat_template_kwargs`, `thinking` booleen ou objet).
+
+    None : absent.
+    """
+    return think._thinking_from_aliases(body)
+
+
+def effort_from_aliases(body: dict):
+    """Effort demande sous une autre forme (`reasoning.effort`, `chat_template_kwargs.reasoning_effort`).
+
+    None : absent.
+    """
+    return think._effort_from_aliases(body)

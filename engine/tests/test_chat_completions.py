@@ -331,3 +331,83 @@ def test_build_runner_request_mapping_and_alias():
     assert "reasoning_effort" not in build_runner_request(body(reasoning_effort=""))
     assert thinking_params(body(enable_thinking=True, reasoning_effort="low")) == (True, "low")
     assert thinking_params(body()) == (None, None)
+
+
+# --- Alias de la reflexion et de l'effort : repli quand le champ canonique est absent ----------------
+
+
+@pytest.mark.parametrize(
+    "extra, expected",
+    [
+        ({"chat_template_kwargs": {"enable_thinking": False}}, False),
+        ({"chat_template_kwargs": {"enable_thinking": True}}, True),
+        ({"chat_template_kwargs": {"thinking": False}}, False),
+        ({"chat_template_kwargs": {"thinking": True}}, True),
+    ],
+    ids=["ctk-enable-thinking-off", "ctk-enable-thinking-on", "ctk-thinking-off", "ctk-thinking-on"],
+)
+def test_chat_template_thinking_alias_reaches_runner(think_base, runner, extra, expected):
+    status, _ = post(think_base, body(session_id=directive(echo_request=True), **extra))
+    assert status == 200
+    assert last_done(runner)["echo"]["enable_thinking"] is expected
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"reasoning": {"effort": "low"}}, {"chat_template_kwargs": {"reasoning_effort": "low"}}],
+    ids=["reasoning-effort", "ctk-reasoning-effort"],
+)
+def test_reasoning_effort_alias_reaches_runner(think_base, runner, extra):
+    status, _ = post(think_base, body(session_id=directive(echo_request=True), **extra))
+    assert status == 200
+    assert last_done(runner)["echo"]["reasoning_effort"] == "low"
+
+
+def test_canonical_thinking_beats_alias(think_base, runner):
+    extra = {"enable_thinking": False, "chat_template_kwargs": {"enable_thinking": True}}
+    status, _ = post(think_base, body(session_id=directive(echo_request=True), **extra))
+    assert status == 200
+    assert last_done(runner)["echo"]["enable_thinking"] is False
+
+
+def test_canonical_effort_beats_alias(think_base, runner):
+    extra = {"reasoning_effort": "high", "reasoning": {"effort": "low"}}
+    status, _ = post(think_base, body(session_id=directive(echo_request=True), **extra))
+    assert status == 200
+    assert last_done(runner)["echo"]["reasoning_effort"] == "high"
+
+
+def test_empty_canonical_effort_falls_back_to_alias(think_base, runner):
+    extra = {"reasoning_effort": "", "reasoning": {"effort": "medium"}}
+    status, _ = post(think_base, body(session_id=directive(echo_request=True), **extra))
+    assert status == 200
+    assert last_done(runner)["echo"]["reasoning_effort"] == "medium"
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [{"reasoning": {"effort": 3}}, {"chat_template_kwargs": {"reasoning_effort": ["low"]}}],
+    ids=["reasoning-effort-entier", "ctk-reasoning-effort-liste"],
+)
+def test_wrong_type_effort_alias_is_400_like_canonical(think_base, extra):
+    status, payload = post(think_base, body(**extra))
+    assert status == 400
+    assert payload["error"]["type"] == "invalid_request_error"
+    assert payload["error"]["message"] == "reasoning_effort : une chaine attendue"
+
+
+def test_thinking_alias_with_wrong_type_is_ignored():
+    # Un alias mal type ne remplace pas le reglage par defaut : il n'est pas lu (comme OdyssAI-X).
+    assert (
+        build_runner_request(body(chat_template_kwargs={"enable_thinking": "oui"})).get("enable_thinking")
+        is None
+    )
+
+
+def test_thinking_params_see_the_alias_effort_and_thinking():
+    assert thinking_params(
+        body(chat_template_kwargs={"enable_thinking": True, "reasoning_effort": "low"})
+    ) == (
+        True,
+        "low",
+    )

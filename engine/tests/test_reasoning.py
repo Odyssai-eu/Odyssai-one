@@ -95,3 +95,30 @@ def test_map_effort_empty_is_none():
 def test_map_effort_translates_through_vendored_table():
     assert reasoning.map_effort("mistral-large-4", "xhigh") == "high"
     assert reasoning.map_effort(QWEN, "high") == "high"
+
+
+# K2-Horizon : le modele de chat prefermine la balise de l'effort, mais ferme souvent avec une autre des
+# trois balises (voir `_model_think_markers` dans vendor/think.py). Toute balise de fin ferme le bloc.
+K2 = "/models/odyssai/K2-Horizon-7B-Q9"
+K2_CLOSE_TAGS = ["</ifm|think>", "</ifm|think_fast>", "</ifm|think_faster>"]
+
+
+def test_k2_low_effort_closed_with_high_tag():
+    s = reasoning.Splitter(K2, reasoning_effort="low")
+    reasoning_text, content = s.feed('Bref.\n</ifm|think>{"category": "act"}')
+    r2, c2 = s.flush()
+    assert content + c2 == '{"category": "act"}'
+    assert reasoning_text + r2 == "Bref.\n"
+
+
+@pytest.mark.parametrize("effort", ["low", "medium", "high"])
+@pytest.mark.parametrize("close", K2_CLOSE_TAGS)
+@pytest.mark.parametrize("size", [1, 4, 1000])
+def test_k2_any_close_tag_ends_thinking_at_any_effort(effort, close, size):
+    text = f"Bref.\n{close}391"
+    reasoning_text, content_text, emitted = run(
+        reasoning.Splitter(K2, reasoning_effort=effort), cut(text, size)
+    )
+    assert (reasoning_text, content_text) == ("Bref.\n", "391")
+    for piece in emitted:
+        assert "<" not in piece and ">" not in piece, piece

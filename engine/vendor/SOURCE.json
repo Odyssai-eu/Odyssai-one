@@ -1,8 +1,8 @@
 {
   "repo": "Odyssai-eu/OdyssAI-X",
-  "commit": "d38d0cdecbbed538e5bf07db29a450292c371090",
+  "commit": "022813d4e6ecc128812f4270aef0d1d9963e0b79",
   "files": {
-    "runner.py": "9754f83d3aa95dcc2606854d82cdacb7ccbc9d72018240e599c8d5a01648f02f",
+    "runner.py": "9e4cbbf4fa04919e56524b22725cd583f14c64bf21434a49eaa551ee23565d2f",
     "loop_detect.py": "dd4ccff2172b8581feca1c56ee422bce47c9fb010355bb0524e37aabed080dfb",
     "patches/__init__.py": "400c81bdea560b31f56de00950e01af45ad823940588a300f17ee2f5361e4fc8",
     "patches/bailing_hybrid_alias.py": "2b33c3865adbae09d76e2ee401dee83ae40ec79672ce487ee438dc574076e368",
@@ -24,6 +24,7 @@
     "mlx_models/deepseek_v4.py": "9d88a560c7354c86692e742c99beac8ffc5e2a0b2768c4177f0189455bd25571",
     "mlx_models/dsv4_cache.py": "28826f248d3e3d1480fd86c6a5353277ebc63abb84f38c72461e2688591f4d58",
     "mlx_models/dsv4_hyper_connection.py": "56314d787a8552efea8b67fb24006d499ee932e2bf0ff18a6bee379fa16241e8",
+    "mlx_models/ernie5_5_moe.py": "a78ccb067082294c662b203c728f53a9b19f07a658f36c5402c7110f80ba86d9",
     "mlx_models/glm5_gated_delta.py": "e6b7d437c75ce4e859b509c4237887a6b17dd7273a554acdef5a9833310f5673",
     "mlx_models/glm5_next.py": "b6c2973c2221235783abe56c1031052b92f091eee678555f363f31ea1a7751fb",
     "mlx_models/glm_moe_dsa.py": "086c6d8fae40b56e5945bd5ee4e4b9006ee317ff03aa1ede2a15befad23b0cac",
@@ -83,6 +84,6 @@
     "decision/vela3/vela3_methods.py": "13d4c4844f33a98ce942ab1393425c606a704d11203c6eb5a1bf48fe553af189",
     "decision/vela3/vela3_mlx.py": "9bacc11d38de10b03ac57a23b2541d72e344464027fec23e997beddc64c1724d",
     "decision/vela3/vela3_render.py": "9816f993e81192ad8eba394ed3bf21fac8a801b08398df61d4128d92fa4d0380",
-    "think.py": "c5ee626309048b9d7605623559738c5edb74701ce517be4506a0a306c6a19f3c"
+    "think.py": "fd7802950030068eb38fec74e379d49b8e13eef2d6431ccdb82f3f6989c09afd"
   }
 }

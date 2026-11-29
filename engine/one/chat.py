@@ -42,14 +42,20 @@ def sse(obj: dict) -> bytes:
 
 
 def _enable_thinking(body: dict) -> bool | None:
-    """`enable_thinking` (booleen), ou son alias `thinking` (booleen ou `{"type": "enabled"|"disabled"}`)."""
+    """`enable_thinking` (booleen), ou son alias `thinking` (booleen ou `{"type": "enabled"|"disabled"}`).
+
+    Sans champ canonique de premier niveau, repli sur les alias de `chat_template_kwargs` et de `thinking`.
+    Le canonique gagne toujours s'il est donne.
+    """
     if body.get("enable_thinking") is not None:
         value = body["enable_thinking"]
         if not isinstance(value, bool):
             raise BadRequest("enable_thinking : un booleen attendu")
         return value
     thinking = body.get("thinking")
-    if thinking is None or isinstance(thinking, bool):
+    if thinking is None:
+        return reasoning.thinking_from_aliases(body)
+    if isinstance(thinking, bool):
         return thinking
     if isinstance(thinking, dict):
         # Un autre type (`adaptive`) laisse le modele sur son reglage par defaut.
@@ -58,13 +64,18 @@ def _enable_thinking(body: dict) -> bool | None:
 
 
 def _reasoning_effort(body: dict) -> str | None:
-    """`reasoning_effort` brut, tel que demande ; chaine vide : absent."""
+    """`reasoning_effort` brut, tel que demande ; sinon son alias, validé de la même façon.
+
+    Chaine vide : absent (le canonique vide laisse donc la place a l'alias).
+    """
     value = body.get("reasoning_effort")
-    if value is None:
+    if value in (None, ""):
+        value = reasoning.effort_from_aliases(body)
+    if value in (None, ""):
         return None
     if not isinstance(value, str):
         raise BadRequest("reasoning_effort : une chaine attendue")
-    return value or None
+    return value
 
 
 def thinking_params(body: dict) -> tuple[bool | None, str | None]:

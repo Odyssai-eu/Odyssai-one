@@ -1563,6 +1563,13 @@ def log(msg: str) -> None:
     sys.stderr.flush()
 
 
+_UNEXPECTED_KWARG = re.compile(r"unexpected keyword argument '(\w+)'")
+# The kwargs the loops add on their own or from a client dial; a template that
+# does not take one renders with its default instead.
+_OPTIONAL_TEMPLATE_KWARGS = ("clear_thinking", "thinking_mode", "reasoning_effort",
+                             "enable_thinking", "tools")
+
+
 def _render_chat_template(tokenizer, messages, chat_kwargs: dict):
     """apply_chat_template with a retry ladder on OPTIONAL kwargs a template may
     reject — a bad optional must degrade, never kill the rank. Shared by the
@@ -1577,6 +1584,23 @@ def _render_chat_template(tokenizer, messages, chat_kwargs: dict):
         return tokenizer.apply_chat_template(messages, **chat_kwargs), dropped
     except Exception as e:
         err = e
+    # 0. A chat template written in Python (ERNIE-5.5's ErnieChatTokenizer →
+    #    render_chat) rejects a keyword it does not declare, where Jinja ignores
+    #    it: `render_chat() got an unexpected keyword argument 'clear_thinking'`
+    #    rejected every ERNIE request (2026-11-29). Drop each optional kwarg the
+    #    renderer names, one at a time.
+    while isinstance(err, TypeError):
+        m = _UNEXPECTED_KWARG.search(str(err))
+        name = m.group(1) if m else None
+        if name not in _OPTIONAL_TEMPLATE_KWARGS or name not in chat_kwargs:
+            break
+        log(f"chat template does not take {name}= ({err}); retrying without")
+        chat_kwargs.pop(name)
+        dropped.append(name)
+        try:
+            return tokenizer.apply_chat_template(messages, **chat_kwargs), dropped
+        except Exception as e2:
+            err = e2
     # 1. Templates without tool support reject `tools=`.
     if chat_kwargs.get("tools"):
         log(f"chat template rejected tools ({err}); retrying without")
@@ -1864,7 +1888,17 @@ def _xml_arg_value(raw: str, is_string: bool):
 
 # Openers of every format parse_tool_calls reads. `<tool_call` also covers
 # `<tool_calls>` and the Hy3 `<tool_call:opensource>` suffix.
-_TOOL_MARKUP_OPENERS = ("<tool_call", "<longcat_tool_call", "<atem:function_calls")
+_TOOL_MARKUP_OPENERS = ("<tool_call", "<longcat_tool_call", "<atem:function_calls",
+                        "<ernie:tool_call")
+
+# ERNIE-5.5 (encoding_ernie.py / decoding_ernie.py of the checkpoint):
+# `<ernie:tool_call>\n<invoke name="NAME"><parameter name="K">V</parameter>…</invoke>\n
+# </ernie:tool_call>`. Names and keys are written raw; a string value is raw text,
+# any other value is its JSON (the reference decoder resolves the two with the
+# tool schema, which _string_params carries here).
+_ERNIE_BLOCK = re.compile(r"<ernie:tool_call>(.*?)</ernie:tool_call>", re.DOTALL)
+_ERNIE_INVOKE = re.compile(r'<invoke\s+name="([^"]+)">(.*?)</invoke>', re.DOTALL)
+_ERNIE_PARAM = re.compile(r'<parameter\s+name="([^"]+)">(.*?)</parameter>', re.DOTALL)
 
 # ATEM (Muse-Spark-Open, `tool_parser_type: muse_spark`): a tool message is
 # `<|start|>assistant to=NAME<|message|><atem:function_calls><atem:invoke name="NAME">
@@ -2056,6 +2090,7 @@ def parse_tool_calls(text: str, allowed_names: set[str] | None = None,
       - GLM XML: `<tool_call>NAME<arg_key>K</arg_key><arg_value>V</arg_value>…</tool_call>`
       - LongCat: `<longcat_tool_call>NAME<longcat_arg_key>K</longcat_arg_key><longcat_arg_value>V</longcat_arg_value>…</longcat_tool_call>`
       - ATEM (Muse-Spark-Open): `<atem:function_calls><atem:invoke name="NAME"><atem:parameter name="K">V</atem:parameter>…</atem:invoke></atem:function_calls>`, with its `to=NAME<|message|>` header
+      - ERNIE-5.5: `<ernie:tool_call><invoke name="NAME"><parameter name="K">V</parameter>…</invoke></ernie:tool_call>`
 
     Returns (tool_calls, content_without_calls). Each call:
       `{"id": "call_xxx", "type": "function", "function": {"name", "arguments"}}`.
@@ -2171,6 +2206,19 @@ def parse_tool_calls(text: str, allowed_names: set[str] | None = None,
                 key = html.unescape(key)
                 is_string = key in strs.get(name, ())
                 args[key] = raw if is_string else _xml_arg_value(raw.strip(), False)
+            add_call(name, args)
+        cleaned = cleaned.replace(m.group(0), "")
+
+    # Pass 7: ERNIE-5.5. Same rule as ATEM: the block is a call only when every
+    # invoke in it names an offered tool.
+    for m in _ERNIE_BLOCK.finditer(text):
+        invokes = _ERNIE_INVOKE.findall(m.group(1))
+        if not invokes or (allowed_names is not None
+                           and any(n not in allowed_names for n, _ in invokes)):
+            continue
+        for name, body in invokes:
+            args = {key: _xml_arg_value(raw, key in strs.get(name, ()))
+                    for key, raw in _ERNIE_PARAM.findall(body)}
             add_call(name, args)
         cleaned = cleaned.replace(m.group(0), "")
 
@@ -2849,6 +2897,8 @@ def main() -> None:
     # conv ConvCaches per layer) has no batched merge, so BatchGenerator's
     # _merge_caches raises "does not yet support batching with history". Single-
     # stream is the supported text-only v1 mode (batched conv-state cache = later).
+    # ernie5_5_moe (2026-11-29): its 37 HCA layers are the DeepSeek-V4 compressed
+    # attention (same PoolingCache), so the same rule.
     _mt = (model_config or {}).get("model_type") or ""
     # REVERT 2026-08-27 — RUNNER_BATCH default flipped "1" -> "0" (legacy).
     # The batched path is the common factor behind a week of production
@@ -2870,7 +2920,8 @@ def main() -> None:
     ) and (
         os.environ.get("RUNNER_BATCH", "0") == "1"
     ) and ("minimax-m3" not in repo.lower()) and (
-        _mt not in ("deepseek_v4", "deepseek_v4_dspark", "deepseek_v41", "inkling_mm_model")
+        _mt not in ("deepseek_v4", "deepseek_v4_dspark", "deepseek_v41", "inkling_mm_model",
+                    "ernie5_5_moe")
     )
     if use_batched:
         log("entering batched main loop (BatchGenerator)")

@@ -47,6 +47,8 @@ THINK_SEEDS = [
     "_should_filter_think",
     "_split_think_stream",
     "_flush_think_stream",
+    "_thinking_from_aliases",
+    "_effort_from_aliases",
 ]
 
 
