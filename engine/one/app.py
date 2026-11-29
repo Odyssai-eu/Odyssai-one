@@ -55,7 +55,6 @@ LOADED_STATES = ("ready", "busy")
 # Adresses d'ecoute : publier = toutes les interfaces ; sinon boucle locale seule.
 PUBLISHED_HOST = "0.0.0.0"
 LOCAL_HOST = "127.0.0.1"
-API_KEY_MIN_LENGTH = 16
 
 # Valeur par defaut de `update_config` : reglage absent de la requete (distinct de None, qui efface).
 _UNSET: Any = object()
@@ -729,8 +728,9 @@ class Engine:
         """Applique les reglages donnes (absents = inchanges) et sauve une seule fois.
 
         Tout est valide avant la moindre modification : une valeur refusee ne change rien.
-        `api_key` None efface la cle. `models_dir` : chemin du dossier des modeles, effet immediat, sans
-        redemarrage. Leve ValueError (message pour le client) si la demande est invalide.
+        `api_key` None efface la cle ; une chaine est retiree de ses espaces de bord et stockee ainsi.
+        La cle est facultative, meme pour publier. `models_dir` : chemin du dossier des modeles, effet
+        immediat, sans redemarrage. Leve ValueError (message pour le client) si la demande est invalide.
         """
         if all(value is _UNSET for value in (autoload, publish, api_key, models_dir)):
             raise ValueError("au moins une clé requise : autoload, publish, api_key ou models_dir")
@@ -739,16 +739,17 @@ class Engine:
         if publish is not _UNSET and not isinstance(publish, bool):
             raise ValueError("publish : un booléen attendu")
         if api_key is not _UNSET and api_key is not None:
-            if not isinstance(api_key, str) or len(api_key) < API_KEY_MIN_LENGTH:
-                raise ValueError(f"api_key : une chaîne d'au moins {API_KEY_MIN_LENGTH} caractères, ou null")
+            if not isinstance(api_key, str):
+                raise ValueError("api_key : une chaîne non vide, ou null")
+            api_key = api_key.strip()
+            if not api_key:
+                raise ValueError("api_key : une chaîne non vide, ou null")
         folder = None if models_dir is _UNSET else _models_dir_path(models_dir)
         with self._lock:
             host = self.config.host
             if publish is not _UNSET:
                 host = PUBLISHED_HOST if publish else LOCAL_HOST
             key = self.config.api_key if api_key is _UNSET else api_key
-            if host == PUBLISHED_HOST and not key and not self.config.cluster_secret:
-                raise ValueError("une clé d'API est requise pour publier")
             if folder is not None:
                 if self.downloads.busy:
                     raise ValueError("models_dir : un transfert de modèle est en cours, réessayer après")

@@ -146,16 +146,15 @@ def test_a_read_only_folder_is_400_and_changes_nothing(served, tmp_path):
 
 
 def test_a_refused_request_does_not_create_the_new_folder(served, tmp_path):
-    """Ordre des controles : la cle d'API requise pour publier est verifiee avant de creer le dossier."""
+    """Ordre des controles : `autoload` invalide est refuse avant la creation du dossier."""
     base, engine, _ = served
     new = tmp_path / "jamais-cree"
 
-    status, obj = call(base, "POST", "/admin/config", {"models_dir": str(new), "publish": True})
+    status, obj = call(base, "POST", "/admin/config", {"models_dir": str(new), "autoload": "oui"})
 
     assert (status, obj["error"]["type"]) == (400, "invalid_request_error")
-    assert "clé d'API" in obj["error"]["message"]
     assert not new.exists()
-    assert engine.config.host == "127.0.0.1"
+    assert engine.config.models_dir != new
 
 
 def test_models_dir_cannot_change_while_a_download_runs(served, tmp_path):

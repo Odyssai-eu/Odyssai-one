@@ -15,18 +15,6 @@ struct APIKeyResponse: Decodable {
     }
 }
 
-/// Échec d'une action des réglages qui n'est pas une erreur du serveur.
-public enum SettingsError: Error, LocalizedError, Sendable, Equatable {
-    /// Le serveur a répondu sans clé après une création.
-    case noKey
-
-    public var errorDescription: String? {
-        switch self {
-        case .noKey: "Le moteur n'a pas renvoyé de clé d'API"
-        }
-    }
-}
-
 /// Réglages du menu : lancement au démarrage du Mac (système), rechargement du dernier modèle, publication sur le
 /// réseau et clé d'API (serveur). Les valeurs publiées sont celles du serveur ou du système, jamais une copie
 /// optimiste. Les actions ne relisent pas l'état : c'est l'appelant qui appelle `refresh()`.
@@ -122,19 +110,38 @@ public final class SettingsStore {
         }
     }
 
-    /// Publie ou retire la publication. Sans clé d'API, en crée une d'abord : le serveur refuse la publication sans clé.
+    /// Publie ou retire la publication. La clé d'API n'est pas requise : rien d'autre n'est envoyé.
     public func setPublished(_ enabled: Bool) async {
         do {
-            if enabled, apiKey == nil {
-                let created = try await post(APIKeyResponse.self, "/admin/api-key", body: [:])
-                guard let key = created.apiKey else {
-                    throw SettingsError.noKey
-                }
-                apiKey = key
-            }
             let config = try await post(EngineConfig.self, "/admin/config", body: ["publish": enabled])
             published = config.published
             needsRestart = true
+        } catch {
+            showError(error)
+        }
+    }
+
+    /// Enregistre une clé d'API collée par l'utilisateur. Le texte est rogné de ses espaces de bord ; un texte vide
+    /// n'est pas envoyé. La valeur rognée devient `apiKey`. En cas d'erreur, rien ne change.
+    public func setApiKey(_ key: String) async {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            showMessage("La clé d'API ne peut pas être vide")
+            return
+        }
+        do {
+            _ = try await post(EngineConfig.self, "/admin/config", body: ["api_key": trimmed])
+            apiKey = trimmed
+        } catch {
+            showError(error)
+        }
+    }
+
+    /// Efface la clé d'API. Le serveur ne contrôle plus `/v1/*` tant qu'aucune clé n'existe.
+    public func clearApiKey() async {
+        do {
+            _ = try await post(EngineConfig.self, "/admin/config", body: ["api_key": NSNull()])
+            apiKey = nil
         } catch {
             showError(error)
         }

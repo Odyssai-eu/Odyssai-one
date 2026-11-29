@@ -240,10 +240,9 @@ struct SettingsStoreTests {
         #expect(store.lastError == "Ce dossier n'existe pas ou n'est pas accessible.")
     }
 
-    @Test("setPublished(true) sans clé : création de clé, puis publication, dans cet ordre")
-    func publishWithoutKeyOrder() async throws {
+    @Test("setPublished(true) sans clé : un seul POST, aucune clé créée")
+    func publishWithoutKeySendsOnlyPublish() async throws {
         let server = try await startServer(settingsRoutes().merging([
-            "POST /admin/api-key": .init(status: 200, body: ["api_key": "KEY-123456789"] as [String: Any]),
             "POST /admin/config": .init(status: 200, body: configBody(published: true)),
         ]) { _, new in new })
         defer { server.stop() }
@@ -251,9 +250,10 @@ struct SettingsStoreTests {
 
         await store.setPublished(true)
 
-        #expect(server.requestLines() == ["POST /admin/api-key", "POST /admin/config"])
+        #expect(server.requestLines() == ["POST /admin/config"])
         #expect(server.requests().last?.body["publish"] as? Bool == true)
-        #expect(store.apiKey == "KEY-123456789")
+        #expect(server.requests().last?.body.keys.sorted() == ["publish"])
+        #expect(store.apiKey == nil)
         #expect(store.published)
         #expect(store.needsRestart)
         #expect(store.lastError == nil)
@@ -291,21 +291,99 @@ struct SettingsStoreTests {
         #expect(store.needsRestart)
     }
 
-    @Test("échec de la création de clé : la publication n'est pas envoyée")
-    func keyFailureStopsPublish() async throws {
+    @Test("setPublished refusé : message affiché, publication et redémarrage inchangés")
+    func publishRefused() async throws {
         let server = try await startServer(settingsRoutes().merging([
-            "POST /admin/api-key": failure("génération impossible", status: 500),
-            "POST /admin/config": .init(status: 200, body: configBody(published: true)),
+            "POST /admin/config": failure("publication impossible", status: 500),
         ]) { _, new in new })
         defer { server.stop() }
         let store = makeStore(server)
 
         await store.setPublished(true)
 
-        #expect(!server.requestLines().contains("POST /admin/config"))
-        #expect(store.lastError == "génération impossible")
+        #expect(store.lastError == "publication impossible")
         #expect(!store.published)
         #expect(!store.needsRestart)
+    }
+
+    @Test("setApiKey envoie la clé rognée de ses espaces et la retient")
+    func pasteSendsTrimmedKey() async throws {
+        let server = try await startServer(settingsRoutes().merging([
+            "POST /admin/config": .init(status: 200, body: configBody(apiKeySet: true)),
+        ]) { _, new in new })
+        defer { server.stop() }
+        let store = makeStore(server)
+
+        await store.setApiKey("  abc  ")
+
+        let last = try #require(server.requests().last)
+        #expect(last.line == "POST /admin/config")
+        #expect(last.body["api_key"] as? String == "abc")
+        #expect(store.apiKey == "abc")
+        #expect(store.lastError == nil)
+    }
+
+    @Test("setApiKey vide après rognage : rien n'est envoyé, clé inchangée")
+    func pasteBlankSendsNothing() async throws {
+        let server = try await startServer(settingsRoutes(apiKey: "KEY-existante-1"))
+        defer { server.stop() }
+        let store = makeStore(server)
+        await store.refresh()
+        let before = server.requestLines().count
+
+        await store.setApiKey("   ")
+
+        #expect(server.requestLines().count == before)
+        #expect(store.apiKey == "KEY-existante-1")
+        #expect(store.lastError == "La clé d'API ne peut pas être vide")
+    }
+
+    @Test("setApiKey refusé par le serveur : message affiché, clé inchangée")
+    func pasteRefused() async throws {
+        let server = try await startServer(settingsRoutes(apiKey: "KEY-existante-1").merging([
+            "POST /admin/config": failure("api_key : une chaîne non vide, ou null"),
+        ]) { _, new in new })
+        defer { server.stop() }
+        let store = makeStore(server)
+        await store.refresh()
+
+        await store.setApiKey("abc")
+
+        #expect(store.lastError == "api_key : une chaîne non vide, ou null")
+        #expect(store.apiKey == "KEY-existante-1")
+    }
+
+    @Test("clearApiKey envoie null, puis apiKey est nil")
+    func clearSendsNull() async throws {
+        let server = try await startServer(settingsRoutes(apiKey: "KEY-existante-1").merging([
+            "POST /admin/config": .init(status: 200, body: configBody(apiKeySet: false)),
+        ]) { _, new in new })
+        defer { server.stop() }
+        let store = makeStore(server)
+        await store.refresh()
+
+        await store.clearApiKey()
+
+        let last = try #require(server.requests().last)
+        #expect(last.line == "POST /admin/config")
+        #expect(last.body["api_key"] is NSNull)
+        #expect(store.apiKey == nil)
+        #expect(store.lastError == nil)
+    }
+
+    @Test("clearApiKey refusé : la clé reste affichée, message visible")
+    func clearRefused() async throws {
+        let server = try await startServer(settingsRoutes(apiKey: "KEY-existante-1").merging([
+            "POST /admin/config": failure("effacement impossible", status: 500),
+        ]) { _, new in new })
+        defer { server.stop() }
+        let store = makeStore(server)
+        await store.refresh()
+
+        await store.clearApiKey()
+
+        #expect(store.apiKey == "KEY-existante-1")
+        #expect(store.lastError == "effacement impossible")
     }
 
     @Test("renewApiKey remplace la clé")

@@ -42,7 +42,15 @@ enum SettingsCopy {
     static let renewMessage = "Les applications qui utilisent l'ancienne clé cesseront de fonctionner."
     static let renew = "Renouveler"
     static let cancel = "Annuler"
-    static let publishHelp = "Les autres appareils du réseau pourront utiliser ce Mac avec la clé d'API."
+    static let publishHelp = "Les autres appareils du réseau pourront utiliser ce Mac."
+    static let clearTitle = "Effacer la clé d'API ?"
+    static let clearMessage = "Les applications qui utilisent cette clé cesseront de fonctionner."
+    static let clear = "Effacer"
+    static let none = "Aucune"
+    static let paste = "Coller…"
+    static let save = "Enregistrer"
+    static let generate = "Générer"
+    static let publishedWithoutKey = "Publié sans clé : toute machine du réseau local peut utiliser l'API."
 }
 
 /// Contenu de la confirmation de renouvellement de la clé, tel qu'une alerte native la présente.
@@ -90,21 +98,29 @@ struct SettingsSection: View {
     let onAutoload: (Bool) -> Void
     let onChooseModelsDir: () -> Void
     let onPublish: (Bool) -> Void
+    /// « Générer » : tire une nouvelle clé (confirmée ici si une clé existe déjà).
     let onRenewKey: () -> Void
-    let onCreateKey: () -> Void
+    /// « Coller… » puis « Enregistrer » : la clé saisie, rognée par l'appelant.
+    let onPasteKey: (String) -> Void
+    /// « Aucune » après confirmation : efface la clé.
+    let onClearKey: () -> Void
     let onRestart: () -> Void
     let licensesAvailable: Bool
     let onOpenLicenses: () -> Void
     let onOpenSource: () -> Void
 
     @State private var revealed: Bool
+    @State private var pasting: Bool
+    @State private var pastedKey = ""
     @State private var confirmRenew = false
+    @State private var confirmClear = false
 
-    init(panel: SettingsPanel, showRestart: Bool, revealed: Bool,
+    init(panel: SettingsPanel, showRestart: Bool, revealed: Bool, pasteOpened: Bool = false,
          onLaunchAtLogin: @escaping (Bool) -> Void, onAutoload: @escaping (Bool) -> Void,
          onChooseModelsDir: @escaping () -> Void,
          onPublish: @escaping (Bool) -> Void, onRenewKey: @escaping () -> Void,
-         onCreateKey: @escaping () -> Void, onRestart: @escaping () -> Void,
+         onPasteKey: @escaping (String) -> Void, onClearKey: @escaping () -> Void,
+         onRestart: @escaping () -> Void,
          licensesAvailable: Bool, onOpenLicenses: @escaping () -> Void,
          onOpenSource: @escaping () -> Void) {
         self.panel = panel
@@ -114,12 +130,14 @@ struct SettingsSection: View {
         self.onChooseModelsDir = onChooseModelsDir
         self.onPublish = onPublish
         self.onRenewKey = onRenewKey
-        self.onCreateKey = onCreateKey
+        self.onPasteKey = onPasteKey
+        self.onClearKey = onClearKey
         self.onRestart = onRestart
         self.licensesAvailable = licensesAvailable
         self.onOpenLicenses = onOpenLicenses
         self.onOpenSource = onOpenSource
         _revealed = State(initialValue: revealed)
+        _pasting = State(initialValue: pasteOpened)
     }
 
     var body: some View {
@@ -161,6 +179,23 @@ struct SettingsSection: View {
         } message: {
             Text(SettingsCopy.renewMessage)
         }
+        .confirmationDialog(SettingsCopy.clearTitle, isPresented: $confirmClear, titleVisibility: .visible) {
+            Button(SettingsCopy.clear, role: .destructive, action: onClearKey)
+            Button(SettingsCopy.cancel, role: .cancel) {}
+        } message: {
+            Text(SettingsCopy.clearMessage)
+        }
+    }
+
+    /// Envoie la clé collée (rognée) puis referme le champ. Un texte vide ne part pas.
+    private func savePasted() {
+        let key = pastedKey.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !key.isEmpty else {
+            return
+        }
+        onPasteKey(key)
+        pastedKey = ""
+        pasting = false
     }
 
     private var launchRow: some View {
@@ -200,7 +235,8 @@ struct SettingsSection: View {
         }
     }
 
-    /// Clé masquée, œil, copie ; « Renouveler » ou « Créer une clé » sur une seconde ligne.
+    /// Clé masquée, œil, copie ; sur la seconde ligne : Aucune, Coller…, Générer. « Coller… » ouvre un champ
+    /// sous la ligne. Publié sans clé : un avertissement.
     private var keyRows: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .center, spacing: 8) {
@@ -231,17 +267,47 @@ struct SettingsSection: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            HStack {
+            HStack(spacing: 6) {
                 Spacer()
-                if panel.apiKey == nil {
-                    Button("Créer une clé", action: onCreateKey)
-                        .controlSize(.small)
-                } else {
-                    Button("Renouveler") {
+                Button(SettingsCopy.none) {
+                    confirmClear = true
+                }
+                .controlSize(.small)
+                .disabled(panel.apiKey == nil)
+                Button(SettingsCopy.paste) {
+                    pasting.toggle()
+                }
+                .controlSize(.small)
+                Button(SettingsCopy.generate) {
+                    if panel.apiKey == nil {
+                        onRenewKey()
+                    } else {
                         confirmRenew = true
+                    }
+                }
+                .controlSize(.small)
+            }
+            if pasting {
+                HStack(spacing: 6) {
+                    SecureField("Clé d'API", text: $pastedKey)
+                        .textFieldStyle(.roundedBorder)
+                        .font(.caption.monospaced())
+                        .onSubmit(savePasted)
+                    Button(SettingsCopy.save, action: savePasted)
+                        .controlSize(.small)
+                        .disabled(pastedKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    Button(SettingsCopy.cancel) {
+                        pastedKey = ""
+                        pasting = false
                     }
                     .controlSize(.small)
                 }
+            }
+            if panel.published && panel.apiKey == nil {
+                Text(SettingsCopy.publishedWithoutKey)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
     }

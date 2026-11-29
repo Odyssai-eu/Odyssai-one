@@ -27,8 +27,18 @@ enum SettingsScenarios {
         )),
         DashboardScenarios.snapshot("dashboard-settings-error", section: .settings, dashboard: dashboard, settings: SettingsPanel(
             launchAtLogin: .disabled, autoload: false, published: false, modelsDir: folder, apiKey: key,
-            lastError: "Le moteur a refusé la publication : la clé d'API est absente de sa configuration."
+            lastError: "Le moteur n'a pas pu enregistrer la clé d'API."
         ), settingsRevealed: true),
+        // Trois états de la clé : aucune et non publié ; aucune et publié (avertissement) ; champ « Coller… » ouvert.
+        DashboardScenarios.snapshot("dashboard-settings-no-key", section: .settings, dashboard: dashboard, settings: SettingsPanel(
+            launchAtLogin: .enabled, autoload: true, published: false, modelsDir: folder, apiKey: nil
+        ), licensesAvailable: true),
+        DashboardScenarios.snapshot("dashboard-settings-no-key-published", section: .settings, dashboard: dashboard, settings: SettingsPanel(
+            launchAtLogin: .enabled, autoload: true, published: true, modelsDir: folder, apiKey: nil, needsRestart: true
+        ), licensesAvailable: true),
+        DashboardScenarios.snapshot("dashboard-settings-paste", section: .settings, dashboard: dashboard, settings: SettingsPanel(
+            launchAtLogin: .enabled, autoload: true, published: true, modelsDir: folder, apiKey: nil
+        ), settingsPasteOpened: true),
         Snapshot(name: "settings-renew-confirm", width: 360, view: AnyView(RenewKeyConfirmView(onCancel: {}, onRenew: {}))),
     ]
 }

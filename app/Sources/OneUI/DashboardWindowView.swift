@@ -48,6 +48,8 @@ public struct DashboardWindowView: View {
     public var settings: SettingsPanel?
     /// Clé d'API affichée en clair à l'ouverture (captures).
     public var settingsRevealed: Bool
+    /// Champ « Coller… » ouvert à l'ouverture (captures).
+    public var settingsPasteOpened: Bool
     /// Le fichier THIRD-PARTY-LICENSES.txt existe dans l'app installée.
     public var licensesAvailable: Bool
 
@@ -66,7 +68,8 @@ public struct DashboardWindowView: View {
     public var onChooseModelsDir: () -> Void
     public var onPublish: (Bool) -> Void
     public var onRenewKey: () -> Void
-    public var onCreateKey: () -> Void
+    public var onPasteKey: (String) -> Void
+    public var onClearKey: () -> Void
     public var onSettingsRestart: () -> Void
     public var onOpenLicenses: () -> Void
     public var onOpenSource: () -> Void
@@ -93,6 +96,7 @@ public struct DashboardWindowView: View {
         replica: ReplicaPanel? = nil,
         settings: SettingsPanel? = nil,
         settingsRevealed: Bool = false,
+        settingsPasteOpened: Bool = false,
         licensesAvailable: Bool = false,
         onCommand: @escaping (Command) -> Void = { _ in },
         onMode: @escaping (String) -> Void = { _ in },
@@ -107,7 +111,8 @@ public struct DashboardWindowView: View {
         onChooseModelsDir: @escaping () -> Void = {},
         onPublish: @escaping (Bool) -> Void = { _ in },
         onRenewKey: @escaping () -> Void = {},
-        onCreateKey: @escaping () -> Void = {},
+        onPasteKey: @escaping (String) -> Void = { _ in },
+        onClearKey: @escaping () -> Void = {},
         onSettingsRestart: @escaping () -> Void = {},
         onOpenLicenses: @escaping () -> Void = {},
         onOpenSource: @escaping () -> Void = {},
@@ -128,6 +133,7 @@ public struct DashboardWindowView: View {
         self.replica = replica
         self.settings = settings
         self.settingsRevealed = settingsRevealed
+        self.settingsPasteOpened = settingsPasteOpened
         self.licensesAvailable = licensesAvailable
         self.onCommand = onCommand
         self.onMode = onMode
@@ -142,7 +148,8 @@ public struct DashboardWindowView: View {
         self.onChooseModelsDir = onChooseModelsDir
         self.onPublish = onPublish
         self.onRenewKey = onRenewKey
-        self.onCreateKey = onCreateKey
+        self.onPasteKey = onPasteKey
+        self.onClearKey = onClearKey
         self.onSettingsRestart = onSettingsRestart
         self.onOpenLicenses = onOpenLicenses
         self.onOpenSource = onOpenSource
@@ -443,12 +450,14 @@ public struct DashboardWindowView: View {
                     // Le bandeau de la grappe vit sur un autre onglet : celui-ci s'affiche toujours.
                     showRestart: settings.needsRestart,
                     revealed: settingsRevealed,
+                    pasteOpened: settingsPasteOpened,
                     onLaunchAtLogin: onLaunchAtLogin,
                     onAutoload: onAutoload,
                     onChooseModelsDir: onChooseModelsDir,
                     onPublish: onPublish,
                     onRenewKey: onRenewKey,
-                    onCreateKey: onCreateKey,
+                    onPasteKey: onPasteKey,
+                    onClearKey: onClearKey,
                     onRestart: onSettingsRestart,
                     licensesAvailable: licensesAvailable,
                     onOpenLicenses: onOpenLicenses,

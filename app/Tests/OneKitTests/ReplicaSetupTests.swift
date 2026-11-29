@@ -13,10 +13,6 @@ private func modeOK() -> ReplicaTestServer.Route {
     .init(status: 200, body: ["mode": "replica"])
 }
 
-private func apiKeyOK() -> ReplicaTestServer.Route {
-    .init(status: 200, body: ["api_key": "k-test"])
-}
-
 private func publishOK() -> ReplicaTestServer.Route {
     .init(status: 200, body: ["published": true])
 }
@@ -24,11 +20,10 @@ private func publishOK() -> ReplicaTestServer.Route {
 @MainActor
 @Suite("Passage en mode replica : séquence", .serialized)
 struct ReplicaSetupTests {
-    @Test("sans clé ni publication : clé, publication, mode, puis un seul redémarrage")
+    @Test("sans publication : publication, mode, puis un seul redémarrage, sans créer de clé")
     func fullSequence() async throws {
         let server = try await ReplicaTestServer.start(routes: [
             "GET /admin/config": config(apiKeySet: false, published: false),
-            "POST /admin/api-key": apiKeyOK(),
             "POST /admin/config": publishOK(),
             "POST /admin/mode": modeOK(),
         ])
@@ -41,7 +36,6 @@ struct ReplicaSetupTests {
 
         #expect(server.requestLines() == [
             "GET /admin/config",
-            "POST /admin/api-key",
             "POST /admin/config",
             "POST /admin/mode",
         ])
@@ -50,6 +44,23 @@ struct ReplicaSetupTests {
         let mode = try #require(server.requests().first { $0.path == "/admin/mode" })
         #expect(mode.body["mode"] as? String == "replica")
         #expect(restarts == 1)
+    }
+
+    @Test("publié sans clé : seulement le mode, aucune clé créée, pas de redémarrage")
+    func publishedWithoutKey() async throws {
+        let server = try await ReplicaTestServer.start(routes: [
+            "GET /admin/config": config(apiKeySet: false, published: true),
+            "POST /admin/mode": modeOK(),
+        ])
+        defer { server.stop() }
+        var restarts = 0
+
+        try await ReplicaSetup.enterReplicaMode(client: EngineClient(baseURL: server.baseURL, timeout: 2)) {
+            restarts += 1
+        }
+
+        #expect(server.requestLines() == ["GET /admin/config", "POST /admin/mode"])
+        #expect(restarts == 0)
     }
 
     @Test("déjà publié avec clé : seulement le mode, pas de redémarrage")
@@ -125,7 +136,6 @@ struct ReplicaSetupTests {
     func healthTimeout() async throws {
         let server = try await ReplicaTestServer.start(routes: [
             "GET /admin/config": config(apiKeySet: false, published: false),
-            "POST /admin/api-key": apiKeyOK(),
             "POST /admin/config": publishOK(),
             "POST /admin/mode": modeOK(),
             "GET /health": .init(status: 503, body: ["error": "down"]),

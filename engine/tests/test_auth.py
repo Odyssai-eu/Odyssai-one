@@ -191,13 +191,19 @@ def test_the_key_is_never_echoed_by_a_config_change(start, config_path):
 # --- POST /admin/config : publication et cle -------------------------------------------------
 
 
-def test_publish_without_key_is_refused_and_changes_nothing(start, config_path):
+def test_publish_without_key_is_accepted_and_saved(start, config_path):
     engine, base = start(config_path=config_path)
     status, _, obj = js(base, "POST", "/admin/config", {"publish": True})
-    assert (status, obj["error"]["type"]) == (400, "invalid_request_error")
-    assert "clé d'API" in obj["error"]["message"]
-    assert engine.config.host == "127.0.0.1"
-    assert not config_path.exists()
+    assert (status, obj["published"], obj["api_key_set"]) == (200, True, False)
+    assert engine.config.host == "0.0.0.0" and engine.config.api_key is None
+    saved = cfgmod.load(config_path)
+    assert (saved.host, saved.api_key) == ("0.0.0.0", None)
+
+
+def test_published_without_key_answers_v1_without_authorization(start, config_path):
+    _, base = start(config_path=config_path)
+    assert js(base, "POST", "/admin/config", {"publish": True})[0] == 200
+    assert js(base, "GET", "/v1/models")[0] == 200
 
 
 def test_publish_with_a_key_in_the_same_request_is_saved(start, config_path):
@@ -210,13 +216,41 @@ def test_publish_with_a_key_in_the_same_request_is_saved(start, config_path):
     assert (saved.host, saved.api_key) == ("0.0.0.0", KEY)
 
 
-def test_clearing_the_key_on_a_published_server_is_refused(start, config_path):
+def test_clearing_the_key_on_a_published_server_is_accepted(start, config_path):
     engine, base = start(api_key=KEY, config_path=config_path)
     assert js(base, "POST", "/admin/config", {"publish": True})[0] == 200
     status, _, obj = js(base, "POST", "/admin/config", {"api_key": None})
+    assert (status, obj["published"], obj["api_key_set"]) == (200, True, False)
+    assert engine.config.api_key is None
+    saved = cfgmod.load(config_path)
+    assert (saved.host, saved.api_key) == ("0.0.0.0", None)
+    assert js(base, "GET", "/v1/models")[0] == 200
+
+
+def test_a_pasted_key_is_stored_without_its_edge_spaces(start, config_path):
+    engine, base = start(config_path=config_path)
+    status, _, obj = js(base, "POST", "/admin/config", {"api_key": "  abc  "})
+    assert (status, obj["api_key_set"]) == (200, True)
+    assert engine.config.api_key == "abc"
+    assert cfgmod.load(config_path).api_key == "abc"
+    assert "abc" not in json.dumps(obj)
+
+
+def test_a_short_pasted_key_is_accepted_and_guards_v1(start, config_path):
+    _, base = start(config_path=config_path)
+    assert js(base, "POST", "/admin/config", {"publish": True, "api_key": "abc"})[0] == 200
+    assert js(base, "GET", "/v1/models")[0] == 401
+    assert js(base, "GET", "/v1/models", headers=auth("abc"))[0] == 200
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_a_blank_pasted_key_is_refused_and_changes_nothing(start, config_path, value):
+    engine, base = start(api_key=KEY, config_path=config_path)
+    status, _, obj = js(base, "POST", "/admin/config", {"api_key": value})
     assert (status, obj["error"]["type"]) == (400, "invalid_request_error")
+    assert obj["error"]["message"] == "api_key : une chaîne non vide, ou null"
     assert engine.config.api_key == KEY
-    assert cfgmod.load(config_path).api_key == KEY
+    assert not config_path.exists()
 
 
 def test_unpublish_then_clear_the_key_is_allowed(start, config_path):
@@ -233,13 +267,15 @@ def test_unpublish_then_clear_the_key_is_allowed(start, config_path):
 def test_invalid_bodies_change_nothing(start, config_path):
     engine, base = start(config_path=config_path)
     bad = [
-        {"api_key": "k" * 15},
+        {"api_key": ""},
+        {"api_key": "   "},
+        {"api_key": 42},
         {"publish": "oui"},
         {"autoload": "oui"},
         {"port": 1},
         {},
-        {"publish": True, "api_key": "k" * 15},
-        {"autoload": True, "publish": True},
+        {"publish": True, "api_key": ""},
+        {"autoload": "oui", "publish": True},
     ]
     for body in bad:
         status, _, obj = js(base, "POST", "/admin/config", body)
@@ -323,27 +359,29 @@ def run_main(home: Path, *args: str) -> subprocess.Popen:
     )
 
 
-def test_main_refuses_a_network_listen_without_any_secret(tmp_path):
+def test_main_listens_on_the_network_without_any_key(tmp_path, monkeypatch):
+    """Plus de refus sans cle : `main` cree le serveur sur 0.0.0.0. Pas de vrai serveur : `make_server`
+    et `serve_forever` sont remplaces, `serve_forever` interrompt aussitot comme un Ctrl-C."""
     home = tmp_path / "home"
     home.mkdir()
     (home / "config.json").write_text(json.dumps({"models_dir": str(tmp_path / "models")}), encoding="utf-8")
-    port = free_port()
-    proc = run_main(home, "--host", "0.0.0.0", "--port", str(port))
-    try:
-        started = time.monotonic()
-        out, err = proc.communicate(timeout=TIMEOUT)
-        assert time.monotonic() - started < TIMEOUT
-        assert proc.returncode == 2
-        assert out == ""
-        lines = err.strip().splitlines()
-        assert len(lines) == 1
-        assert "0.0.0.0" in lines[0] and "clé d'API" in lines[0]
-        with pytest.raises(OSError):
-            socket.create_connection(("127.0.0.1", port), timeout=TIMEOUT)
-    finally:
-        if proc.poll() is None:
-            proc.terminate()
-            proc.communicate(timeout=TIMEOUT)
+    monkeypatch.setenv("ODYSSAI_ONE_HOME", str(home))
+    listened = []
+
+    class Stub:
+        def serve_forever(self):
+            raise KeyboardInterrupt
+
+        def server_close(self):
+            pass
+
+    def stub_make_server(engine, host, port):
+        listened.append((host, port, engine.config.api_key))
+        return Stub()
+
+    monkeypatch.setattr(server_module, "make_server", stub_make_server)
+    assert server_module.main(["--host", "0.0.0.0", "--port", "48123"]) == 0
+    assert listened == [("0.0.0.0", 48123, None)]
 
 
 def test_main_starts_on_the_network_when_the_config_has_a_key(tmp_path):

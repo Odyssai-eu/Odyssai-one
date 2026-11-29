@@ -12,11 +12,11 @@ public enum ReplicaSetupError: Error, Sendable, Equatable {
 }
 
 /// Chemin unique pour passer en mode replica. Le serveur n'écoute sur le réseau local que si sa
-/// configuration dit `0.0.0.0`, et une clé d'API doit exister avant toute publication.
+/// configuration dit `0.0.0.0`. La clé d'API est facultative : la bascule n'en crée pas.
 @MainActor
 public enum ReplicaSetup {
-    /// Enchaîne, dans l'ordre : clé d'API (si absente), publication (si non publié), mode replica. Si l'une des
-    /// deux premières étapes a changé la configuration, appelle `restart`, puis attend que `/health` réponde.
+    /// Enchaîne, dans l'ordre : publication (si non publié), mode replica. Si la publication a changé la
+    /// configuration, appelle `restart`, puis attend que `/health` réponde.
     /// Une erreur à une étape est remontée telle quelle et les étapes suivantes ne sont pas exécutées.
     public static func enterReplicaMode(
         client: EngineClient,
@@ -25,10 +25,6 @@ public enum ReplicaSetup {
     ) async throws {
         let config = try JSONDecoder().decode(EngineConfig.self, from: try await client.get("/admin/config"))
         var changed = false
-        if !config.apiKeySet {
-            _ = try await client.post("/admin/api-key", body: [:])
-            changed = true
-        }
         if !config.published {
             _ = try await client.post("/admin/config", body: ["publish": true])
             changed = true

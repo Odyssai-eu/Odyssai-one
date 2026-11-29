@@ -34,6 +34,7 @@ enum DashboardScenarios {
         replica: ReplicaPanel? = nil,
         settings: SettingsPanel? = nil,
         settingsRevealed: Bool = false,
+        settingsPasteOpened: Bool = false,
         licensesAvailable: Bool = false,
         size: CGSize = size
     ) -> Snapshot {
@@ -52,6 +53,7 @@ enum DashboardScenarios {
                     replica: replica,
                     settings: settings,
                     settingsRevealed: settingsRevealed,
+                    settingsPasteOpened: settingsPasteOpened,
                     licensesAvailable: licensesAvailable
                 )
                 .frame(width: size.width, height: size.height)

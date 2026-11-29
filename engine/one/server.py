@@ -11,7 +11,6 @@ import hmac
 import json
 import os
 import secrets
-import sys
 import time
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -998,14 +997,6 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--host", default=cfg.host)
     parser.add_argument("--port", type=int, default=cfg.port)
     args = parser.parse_args(argv)
-    # Pas d'ecoute reseau sans secret : refus avant toute creation de moteur ou chargement de modele.
-    exposed = not (_is_loopback(args.host) or args.host == "localhost")
-    if exposed and not cfg.api_key and not cfg.cluster_secret:
-        sys.stderr.write(
-            f"refus d'écouter sur {args.host} sans clé d'API ni secret de grappe : "
-            "définir api_key dans la configuration, ou écouter sur 127.0.0.1\n"
-        )
-        return 2
     engine = Engine(cfg, config_path=default_path())
     engine.startup()
     server = make_server(engine, args.host, args.port)

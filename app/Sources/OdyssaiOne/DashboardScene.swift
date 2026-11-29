@@ -76,9 +76,15 @@ struct DashboardContainer: View {
                     await settings?.refresh()
                 }
             },
-            onCreateKey: {
+            onPasteKey: { key in
                 Task {
-                    await settings?.renewApiKey()
+                    await settings?.setApiKey(key)
+                    await settings?.refresh()
+                }
+            },
+            onClearKey: {
+                Task {
+                    await settings?.clearApiKey()
                     await settings?.refresh()
                 }
             },
