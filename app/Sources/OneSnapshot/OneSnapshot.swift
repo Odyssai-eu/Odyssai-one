@@ -41,8 +41,10 @@ enum OneSnapshot {
             .background(Color(nsColor: .windowBackgroundColor))
             .environment(\.colorScheme, dark ? .dark : .light)
 
+        // Hauteur fixe (fenêtres) ou calculée par la mise en page (menus, feuilles).
+        let fixedHeight = snapshot.height
         let host = NSHostingView(rootView: view)
-        host.frame = NSRect(x: 0, y: 0, width: snapshot.width, height: 100)
+        host.frame = NSRect(x: 0, y: 0, width: snapshot.width, height: fixedHeight ?? 100)
 
         // Fenêtre sans bordure, hors écran, jamais active : elle sert seulement à faire tourner la mise en page.
         let window = NSWindow(
@@ -58,7 +60,7 @@ enum OneSnapshot {
         window.setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
         window.contentView = host
 
-        let height = ceil(host.fittingSize.height)
+        let height = fixedHeight ?? ceil(host.fittingSize.height)
         guard height > 0 else {
             throw SnapshotError.renderFailed(snapshot.name)
         }
@@ -71,7 +73,8 @@ enum OneSnapshot {
         RunLoop.main.run(until: Date().addingTimeInterval(0.2))
         host.layoutSubtreeIfNeeded()
         // Une mesure faite pendant la mise en page (préférences de hauteur) peut changer la hauteur : on recale.
-        let settled = ceil(host.fittingSize.height)
+        // Sans hauteur fixe seulement : une fenêtre garde sa taille de référence.
+        let settled = fixedHeight == nil ? ceil(host.fittingSize.height) : height
         if settled > 0, settled != height {
             window.setContentSize(NSSize(width: snapshot.width, height: settled))
             host.frame = NSRect(x: 0, y: 0, width: snapshot.width, height: settled)

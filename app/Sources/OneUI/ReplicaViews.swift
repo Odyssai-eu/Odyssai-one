@@ -100,7 +100,7 @@ extension ReplicaRow.Tone {
     }
 }
 
-/// Bloc « Grappe » du menu, visible seulement en mode replica.
+/// Contenu de l'onglet « Grappe », visible seulement en mode replica.
 struct ReplicaSection: View {
     let panel: ReplicaPanel
     let onRole: (String) -> Void
@@ -127,8 +127,6 @@ struct ReplicaSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Grappe")
-                .font(.subheadline.bold())
             if panel.needsRestart {
                 RestartBanner(action: onRestart)
             }

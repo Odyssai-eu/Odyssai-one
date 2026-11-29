@@ -109,34 +109,44 @@ struct QuitRow: View {
     }
 }
 
-/// Endpoint, avec une icône de copie alignée sur sa ligne. L'icône passe à une coche pendant 1,5 s.
+/// Bouton de copie : icône de copie, coche pendant 1,5 s. Copie `value` dans le presse-papiers ; désactivé si vide.
+struct CopyButton: View {
+    let value: String
+    let help: String
+    @State private var copied = false
+
+    var body: some View {
+        Button {
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            pasteboard.setString(value, forType: .string)
+            copied = true
+        } label: {
+            Image(systemName: copied ? "checkmark" : "doc.on.doc")
+        }
+        .buttonStyle(.borderless)
+        .fixedSize()
+        .disabled(value.isEmpty)
+        .help(help)
+        .task(id: copied) {
+            guard copied else {
+                return
+            }
+            try? await Task.sleep(for: .seconds(1.5))
+            copied = false
+        }
+    }
+}
+
+/// Endpoint, avec une icône de copie alignée sur sa ligne.
 struct EndpointRow: View {
     let text: String
     let endpoint: String
-    @State private var copied = false
 
     var body: some View {
         HStack(alignment: .center, spacing: 6) {
             InfoRow(label: "Endpoint", value: text, monospaced: true)
-            Button {
-                let pasteboard = NSPasteboard.general
-                pasteboard.clearContents()
-                pasteboard.setString(endpoint, forType: .string)
-                copied = true
-            } label: {
-                Image(systemName: copied ? "checkmark" : "doc.on.doc")
-            }
-            .buttonStyle(.borderless)
-            .fixedSize()
-            .disabled(endpoint.isEmpty)
-            .help("Copier l'endpoint")
-            .task(id: copied) {
-                guard copied else {
-                    return
-                }
-                try? await Task.sleep(for: .seconds(1.5))
-                copied = false
-            }
+            CopyButton(value: endpoint, help: "Copier l'endpoint")
         }
     }
 }

@@ -14,6 +14,7 @@ PLIST_KEYS = {
     "CFBundleName",
     "CFBundleDisplayName",
     "CFBundleExecutable",
+    "CFBundleIconFile",
     "CFBundleIdentifier",
     "CFBundlePackageType",
     "CFBundleInfoDictionaryVersion",
@@ -74,9 +75,21 @@ def test_template_is_a_plist_once_tokens_are_replaced():
     assert info["CFBundleShortVersionString"] == "0.1.0"
     assert info["CFBundleVersion"] == "7"
     assert info["CFBundleExecutable"] == "OdyssaiOne"
+    assert info["CFBundleIconFile"] == "AppIcon"
     assert info["CFBundleIdentifier"] == "eu.odyssai.one"
     assert info["LSUIElement"] is True
     assert info["NSBonjourServices"] == ["_odyssai-one._tcp"]
+
+
+def test_dry_run_announces_the_app_icon_copy():
+    result = subprocess.run(["bash", str(SCRIPT), "--dry-run"], cwd=ROOT, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "cp assets/AppIcon.icns vers Contents/Resources/AppIcon.icns" in result.stdout
+
+
+def test_script_copies_the_app_icon_into_resources():
+    text = SCRIPT.read_text(encoding="utf-8")
+    assert 'cp "$ROOT/assets/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"' in text
 
 
 def test_script_signs_with_developer_id_and_hardened_runtime():

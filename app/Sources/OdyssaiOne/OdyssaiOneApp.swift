@@ -16,10 +16,12 @@ struct OdyssaiOneApp: App {
         }
         .menuBarExtraStyle(.window)
 
-        Window("Modèles", id: "models") {
-            ModelsScene(engine: appDelegate.engine)
+        Window("Odyssai-one", id: "dashboard") {
+            DashboardContainer(engine: appDelegate.engine)
         }
-        .defaultSize(width: 560, height: 480)
+        .defaultSize(width: 960, height: 640)
+        .defaultPosition(.center)
+        .windowResizability(.contentMinSize)
     }
 }
 
@@ -68,7 +70,7 @@ final class EngineHost {
     private(set) var dashboardModel: DashboardModel?
     /// Commandes du menu : existent tant que le tableau de bord existe.
     private(set) var commands: CommandCenter?
-    /// Fenêtre Modèles : existe dès que le processus a été lancé (son port est alors connu).
+    /// Modèles (onglet du tableau de bord) : existe dès que le processus a été lancé (son port est alors connu).
     private(set) var models: ModelsStore?
     /// État de la grappe : existe tant que le tableau de bord existe ; sondé seulement en mode replica.
     private(set) var replicaStore: ReplicaStore?
@@ -78,6 +80,8 @@ final class EngineHost {
     private(set) var isEnteringReplica = false
     /// Réglages (lancement au démarrage, chargement, publication, clé) : existe tant que le processus existe.
     private(set) var settings: SettingsStore?
+    /// Fenêtre du tableau de bord ouverte : la grappe n'est sondée que dans ce cas.
+    @ObservationIgnored private(set) var isDashboardOpen = false
     @ObservationIgnored private var setupErrorTask: Task<Void, Never>?
 
     init() {
@@ -160,6 +164,18 @@ final class EngineHost {
         }
     }
 
+    /// La fenêtre du tableau de bord s'ouvre : ses stores démarrent, la grappe se sonde si le mode s'y prête.
+    func dashboardDidAppear() {
+        isDashboardOpen = true
+        syncReplica()
+    }
+
+    /// La fenêtre du tableau de bord se ferme : la grappe cesse d'être sondée.
+    func dashboardDidDisappear() {
+        isDashboardOpen = false
+        syncReplica()
+    }
+
     func stopForQuit() {
         dashboardModel?.stop()
         dashboardModel = nil
@@ -191,7 +207,7 @@ final class EngineHost {
         }
     }
 
-    /// Sondage de la grappe actif seulement quand le serveur est en mode replica.
+    /// Sondage de la grappe : actif seulement quand le tableau de bord est ouvert et que le serveur est en mode replica.
     private func observeReplicaMode() {
         withObservationTracking {
             _ = dashboardModel?.dashboard.state?.mode
@@ -204,7 +220,7 @@ final class EngineHost {
     }
 
     private func syncReplica() {
-        if dashboardModel?.dashboard.state?.mode == "replica" {
+        if isDashboardOpen, dashboardModel?.dashboard.state?.mode == "replica" {
             replicaStore?.start()
         } else {
             replicaStore?.stop()

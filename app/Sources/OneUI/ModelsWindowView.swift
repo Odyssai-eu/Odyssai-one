@@ -1,7 +1,7 @@
 import OneKit
 import SwiftUI
 
-/// Fenêtre Modèles. Alimentée par des valeurs et des fermetures : aucun objet observable dedans.
+/// Contenu de l'onglet Modèles, qui remplit sa zone. Alimenté par des valeurs et des fermetures : aucun objet observable dedans.
 public struct ModelsWindowView: View {
     public var rows: [ModelRow]
     public var search: String
@@ -50,9 +50,7 @@ public struct ModelsWindowView: View {
             }
             content
         }
-        .padding(14)
-        .frame(minWidth: 480, idealWidth: 560, maxWidth: .infinity,
-               minHeight: 360, idealHeight: 480, maxHeight: .infinity, alignment: .top)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .sheet(isPresented: sheetBinding) {
             if let prompt {
                 ModelPromptView(prompt: prompt, onCancel: onDismissPrompt, onConfirm: onConfirmPrompt)

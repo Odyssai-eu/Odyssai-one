@@ -286,6 +286,7 @@ if [ "$DRY_RUN" -eq 1 ]; then
   APP="<dossier-de-travail>/Odyssai-one.app"
   say "[dry-run] dossier de travail : mktemp -d"
   say "[dry-run] Contents/MacOS/OdyssaiOne ; Contents/Info.plist depuis scripts/Info.plist.template (@VERSION@=$VERSION, @BUILD@=$BUILD) ; Contents/PkgInfo"
+  say "[dry-run] cp assets/AppIcon.icns vers Contents/Resources/AppIcon.icns"
 else
   WORK="$(mktemp -d)"
   APP="$WORK/Odyssai-one.app"
@@ -294,6 +295,7 @@ else
   sed -e "s/@VERSION@/$VERSION/g" -e "s/@BUILD@/$BUILD/g" "$ROOT/scripts/Info.plist.template" \
     > "$APP/Contents/Info.plist"
   printf 'APPL????' > "$APP/Contents/PkgInfo"
+  cp "$ROOT/assets/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
   plutil -lint "$APP/Contents/Info.plist"
   say "bundle de travail : $APP"
 fi

@@ -3,7 +3,8 @@ import OneKit
 import OneUI
 import SwiftUI
 
-/// Captures de la fenêtre Modèles. Les lignes passent par `ModelList.rows`, comme à l'exécution.
+/// Captures de l'onglet Modèles (dans le tableau de bord) et des feuilles de confirmation.
+/// Les lignes passent par `ModelList.rows`, comme à l'exécution.
 @MainActor
 enum ModelsScenarios {
     private static let qwen4 = "mlx-community/Qwen3-4B-4bit"
@@ -28,36 +29,15 @@ enum ModelsScenarios {
         ModelList.rows(local: local, loadedModel: qwen4, search: search)
     }
 
-    private static func window(
-        rows: [ModelRow],
-        search: String = "",
-        modelsDir: String? = folder,
-        unreachable: Bool = false
-    ) -> AnyView {
-        AnyView(
-            ModelsWindowView(
-                rows: rows,
-                search: search,
-                modelsDir: modelsDir,
-                isUnreachable: unreachable,
-                prompt: nil,
-                onSearch: { _ in },
-                onOpenFolder: {},
-                onLoad: { _ in },
-                onConfirmPrompt: {},
-                onDismissPrompt: {}
-            )
-            .frame(width: 560, height: 480)
-        )
-    }
-
     static let all: [Snapshot] = [
-        Snapshot(name: "models-mixed", width: 560, view: window(rows: rows())),
-        Snapshot(name: "models-folder-empty", width: 560, view: window(rows: rows(local: []))),
-        Snapshot(name: "models-unreachable", width: 560, view: window(rows: [], modelsDir: nil, unreachable: true)),
-        Snapshot(name: "models-search", width: 560, view: window(
-            rows: rows(search: "llama"), search: "llama"
-        )),
+        DashboardScenarios.snapshot("dashboard-models", section: .models, dashboard: Dashboard(
+            state: Scenario.state(runner: "ready", model: qwen4, tps: 31.5),
+            memory: Scenario.memory(used: 18.2, total: 32)
+        ), models: ModelsPanel(rows: rows(), modelsDir: folder)),
+        DashboardScenarios.snapshot("dashboard-models-empty", section: .models, dashboard: Dashboard(
+            state: Scenario.state(),
+            memory: Scenario.memory(used: 9.6, total: 32)
+        ), models: ModelsPanel(rows: rows(local: []), modelsDir: folder)),
         Snapshot(name: "models-prompt-code", width: 380, view: AnyView(ModelPromptView(
             prompt: .approveCode(modelID: custom, files: [
                 "tokenizer.py",

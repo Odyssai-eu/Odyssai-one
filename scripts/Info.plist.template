@@ -8,6 +8,8 @@
 	<string>Odyssai-one</string>
 	<key>CFBundleExecutable</key>
 	<string>OdyssaiOne</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>eu.odyssai.one</string>
 	<key>CFBundlePackageType</key>

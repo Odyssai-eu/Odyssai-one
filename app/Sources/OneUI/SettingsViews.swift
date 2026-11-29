@@ -1,4 +1,3 @@
-import AppKit
 import OneKit
 import SwiftUI
 
@@ -82,7 +81,7 @@ public struct RenewKeyConfirmView: View {
     }
 }
 
-/// Section « Réglages » du menu, repliable. Chaque interrupteur reflète la valeur reçue, jamais un état local.
+/// Section « Réglages » du tableau de bord, toujours visible. Chaque interrupteur reflète la valeur reçue, jamais un état local.
 struct SettingsSection: View {
     let panel: SettingsPanel
     /// Affiche le bandeau de redémarrage ici (faux quand la grappe l'affiche déjà).
@@ -98,12 +97,10 @@ struct SettingsSection: View {
     let onOpenLicenses: () -> Void
     let onOpenSource: () -> Void
 
-    @State private var expanded: Bool
     @State private var revealed: Bool
     @State private var confirmRenew = false
-    @State private var copied = false
 
-    init(panel: SettingsPanel, showRestart: Bool, expanded: Bool, revealed: Bool,
+    init(panel: SettingsPanel, showRestart: Bool, revealed: Bool,
          onLaunchAtLogin: @escaping (Bool) -> Void, onAutoload: @escaping (Bool) -> Void,
          onChooseModelsDir: @escaping () -> Void,
          onPublish: @escaping (Bool) -> Void, onRenewKey: @escaping () -> Void,
@@ -122,54 +119,47 @@ struct SettingsSection: View {
         self.licensesAvailable = licensesAvailable
         self.onOpenLicenses = onOpenLicenses
         self.onOpenSource = onOpenSource
-        _expanded = State(initialValue: expanded)
         _revealed = State(initialValue: revealed)
     }
 
     var body: some View {
-        DisclosureGroup(isExpanded: $expanded) {
-            VStack(alignment: .leading, spacing: 8) {
-                if showRestart {
-                    RestartBanner(action: onRestart)
-                }
-                launchRow
-                SettingToggle(title: "Recharger le dernier modèle", isOn: panel.autoload, onChange: onAutoload)
-                modelsDirRow
-                SettingToggle(title: "Publier sur le réseau local", isOn: panel.published, onChange: onPublish)
-                Text(SettingsCopy.publishHelp)
+        VStack(alignment: .leading, spacing: 8) {
+            if showRestart {
+                RestartBanner(action: onRestart)
+            }
+            launchRow
+            SettingToggle(title: "Recharger le dernier modèle", isOn: panel.autoload, onChange: onAutoload)
+            modelsDirRow
+            SettingToggle(title: "Publier sur le réseau local", isOn: panel.published, onChange: onPublish)
+            Text(SettingsCopy.publishHelp)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            keyRows
+            if let error = panel.lastError {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+                    .lineLimit(3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if panel.isUnreachable {
+                Text("Moteur injoignable")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                keyRows
-                if let error = panel.lastError {
-                    Text(error)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                        .lineLimit(3)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                if panel.isUnreachable {
-                    Text("Moteur injoignable")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                LegalRow(
-                    licensesAvailable: licensesAvailable,
-                    onOpenLicenses: onOpenLicenses,
-                    onOpenSource: onOpenSource
-                )
-                .padding(.top, 4)
             }
-            .padding(.top, 6)
-            .confirmationDialog(SettingsCopy.renewTitle, isPresented: $confirmRenew, titleVisibility: .visible) {
-                Button(SettingsCopy.renew, role: .destructive, action: onRenewKey)
-                Button(SettingsCopy.cancel, role: .cancel) {}
-            } message: {
-                Text(SettingsCopy.renewMessage)
-            }
-        } label: {
-            Text("Réglages")
-                .font(.subheadline.bold())
+            LegalRow(
+                licensesAvailable: licensesAvailable,
+                onOpenLicenses: onOpenLicenses,
+                onOpenSource: onOpenSource
+            )
+            .padding(.top, 4)
+        }
+        .confirmationDialog(SettingsCopy.renewTitle, isPresented: $confirmRenew, titleVisibility: .visible) {
+            Button(SettingsCopy.renew, role: .destructive, action: onRenewKey)
+            Button(SettingsCopy.cancel, role: .cancel) {}
+        } message: {
+            Text(SettingsCopy.renewMessage)
         }
     }
 
@@ -233,21 +223,7 @@ struct SettingsSection: View {
                     .buttonStyle(.borderless)
                     .fixedSize()
                     .help(revealed ? "Masquer la clé" : "Afficher la clé")
-                    Button {
-                        copy(key)
-                    } label: {
-                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                    }
-                    .buttonStyle(.borderless)
-                    .fixedSize()
-                    .help("Copier la clé")
-                    .task(id: copied) {
-                        guard copied else {
-                            return
-                        }
-                        try? await Task.sleep(for: .seconds(1.5))
-                        copied = false
-                    }
+                    CopyButton(value: key, help: "Copier la clé")
                 } else {
                     Text("Aucune clé")
                         .font(.caption)
@@ -268,13 +244,6 @@ struct SettingsSection: View {
                 }
             }
         }
-    }
-
-    private func copy(_ key: String) {
-        let pasteboard = NSPasteboard.general
-        pasteboard.clearContents()
-        pasteboard.setString(key, forType: .string)
-        copied = true
     }
 }
 
