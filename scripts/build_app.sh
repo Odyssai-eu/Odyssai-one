@@ -16,22 +16,25 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DEFAULT_IDENTITY="Developer ID Application: Dupont Sophie (U2YXX868N2)"
 IDENTITY="${CODESIGN_IDENTITY:-$DEFAULT_IDENTITY}"
-# Second jeu de paquets (mode decision, backend mlxvlm). Memes pins que MLXVLM_PINS de
-# scripts/decision/install-decision.sh (OdyssAI-X) : a changer ensemble, jamais seul.
-MLXVLM_PINS=("mlx==0.32.3" "mlx-vlm==0.7.8" "transformers==5.19.0")
-# Distributions tirees par les pins mlx-vlm qui ne sont jamais importees par le chemin de decision
-# (trace d'import sur l'app build 7 : d3-mini charge, requete /v1/systemone). Retirees apres l'install.
+# Second Python (python-mlxvlm) : environnement de service general, il porte mlx-lm, mlx-vlm, mlx-audio
+# et mlx-embeddings (decision, drafters par mlx_vlm.server, audio, embeddings). Les trois premiers pins
+# sont identiques a MLXVLM_PINS de scripts/decision/install-decision.sh (OdyssAI-X) : a changer
+# ensemble, jamais seul. Les trois suivants sont les versions que uv resout avec eux (mesure 2026-11-29).
+MLXVLM_PINS=(
+  "mlx==0.32.3"
+  "mlx-vlm==0.7.8"
+  "transformers==5.19.0"
+  "mlx-lm==0.32.2"
+  "mlx-audio==0.5.9"
+  "mlx-embeddings==0.1.0"
+)
+# Distributions tirees par les pins que le service n'importe jamais : seules celles-ci sont retirees
+# apres l'install. Mesure 2026-11-29 : retirer cryptography casse "import mlx_vlm.server.cli", donc il
+# reste, comme scipy, opencv-python, llguidance, mlx-audio, sounddevice et miniaudio.
 MLXVLM_UNUSED=(
-  "pyarrow" # tire par datasets, jamais importe
-  "datasets" # evaluations de mlx-vlm, jamais importe
-  "pandas" # tire par datasets, jamais importe
-  "scipy" # modeles audio et video de mlx-vlm, jamais importe
-  "opencv-python" # decodage video, l'API de decision ne recoit que du texte
-  "cryptography" # jamais importe
-  "llguidance" # sortie structuree de mlx-vlm, jamais importe
-  "mlx-audio" # entree audio de mlx-vlm, jamais importe
-  "sounddevice" # tire par mlx-audio, jamais importe
-  "miniaudio" # tire par mlx-audio, jamais importe
+  "pyarrow" # tire par datasets, jamais importe au service
+  "datasets" # evaluation et entrainement, jamais importe au service
+  "pandas" # tire par datasets, jamais importe au service
   "hf-xet" # telechargement Hugging Face, le second Python ne telecharge rien
 )
 
@@ -317,25 +320,20 @@ fi
 step 5 "Modules de modeles vendorises dans mlx_lm/models (principal)"
 install_models "$PY_MAIN"
 
-step 6 "Second Python (mlx-vlm, mode decision)"
+step 6 "Second Python (mlx-vlm, mlx-lm, mlx-audio, mlx-embeddings)"
 if [ "$SKIP_MLXVLM" -eq 1 ]; then
   say "ignore (--skip-mlxvlm) : pas de python-mlxvlm dans le bundle"
 elif [ "$DRY_RUN" -eq 1 ]; then
   say "[dry-run] cp -RL de la meme racine uv vers $PY_VLM, puis retrait du marqueur EXTERNALLY-MANAGED"
   say "[dry-run] uv pip install --python $PY_VLM/bin/python3.12 --link-mode=copy ${MLXVLM_PINS[*]}"
   say "[dry-run] uv pip uninstall --python $PY_VLM/bin/python3.12 ${MLXVLM_UNUSED[*]}"
-  say "[dry-run] modules vendorises copies seulement si mlx_lm est installe dans ce Python (les pins mlx-vlm n'installent pas mlx-lm)"
+  say "[dry-run] modules vendorises mlx_lm copies aussi dans ce Python (mlx-lm y est toujours installe par les pins)"
 else
   copy_private_python "$PY_VLM"
   run uv pip install --python "$PY_VLM/bin/python3.12" --link-mode=copy "${MLXVLM_PINS[@]}"
   run uv pip uninstall --python "$PY_VLM/bin/python3.12" "${MLXVLM_UNUSED[@]}"
-  # Les pins mlx-vlm n'installent pas mlx-lm : le second Python ne sert qu'au backend de decision mlxvlm
-  # (d1, clef, d3, vela3), qui n'a pas besoin des modules LLM vendorises. Copie seulement si mlx_lm est la.
-  if [ -d "$PY_VLM/lib/python3.12/site-packages/mlx_lm" ]; then
-    install_models "$PY_VLM"
-  else
-    say "mlx_lm absent du second Python (pins mlx-vlm) : modules vendorises non copies ici"
-  fi
+  # mlx-lm est toujours installe dans le second Python (pins ci-dessus) : ses modeles vendorises y sont copies.
+  install_models "$PY_VLM"
 fi
 
 step 7 "Moteur : engine/one et engine/vendor (sans __pycache__, sans engine/tests)"
@@ -370,7 +368,7 @@ fi
 step 10 "Verification d'import avant signature (environnement vide)"
 check_import "$PY_MAIN/bin/python3.12" "import mlx.core, mlx_lm, transformers, numpy, tiktoken; import mlx_lm.models.glm5_next"
 if [ "$SKIP_MLXVLM" -eq 0 ]; then
-  check_import "$PY_VLM/bin/python3.12" "import mlx.core, mlx_vlm, transformers"
+  check_import "$PY_VLM/bin/python3.12" "import mlx.core, mlx_vlm, mlx_vlm.server.cli, mlx_lm, mlx_audio, mlx_embeddings, transformers"
 fi
 
 step 11 "Signature (hardened runtime, Mach-O un par un)"

@@ -125,17 +125,19 @@ def test_last_line_of_the_script_is_the_ok_echo():
     assert lines[-1].startswith('echo "OK -> $FINAL v$VERSION (build $BUILD)"')
 
 
+MLXVLM_PINS_NAMES = [
+    "mlx==0.32.3",
+    "mlx-vlm==0.7.8",
+    "transformers==5.19.0",
+    "mlx-lm==0.32.2",
+    "mlx-audio==0.5.9",
+    "mlx-embeddings==0.1.0",
+]
+
 MLXVLM_UNUSED_NAMES = [
     "pyarrow",
     "datasets",
     "pandas",
-    "scipy",
-    "opencv-python",
-    "cryptography",
-    "llguidance",
-    "mlx-audio",
-    "sounddevice",
-    "miniaudio",
     "hf-xet",
 ]
 
@@ -147,7 +149,7 @@ def _unused_table_lines():
     return match.group(1).splitlines()
 
 
-def test_unused_table_lists_exactly_the_eleven_distributions_with_comments():
+def test_unused_table_lists_exactly_the_four_distributions_with_comments():
     lines = [line for line in _unused_table_lines() if line.strip()]
     names = []
     for line in lines:
@@ -156,6 +158,22 @@ def test_unused_table_lists_exactly_the_eleven_distributions_with_comments():
         names.append(m.group(1))
         assert m.group(2).strip(), f"commentaire vide : {line!r}"
     assert names == MLXVLM_UNUSED_NAMES
+
+
+def test_pins_table_lists_the_six_second_python_pins_in_order():
+    text = SCRIPT.read_text(encoding="utf-8")
+    match = re.search(r"^MLXVLM_PINS=\(\n(.*?)^\)", text, re.MULTILINE | re.DOTALL)
+    assert match, "MLXVLM_PINS introuvable"
+    names = re.findall(r'"([^"]+)"', match.group(1))
+    assert names == MLXVLM_PINS_NAMES
+
+
+def test_second_python_import_check_covers_serving_modules():
+    text = SCRIPT.read_text(encoding="utf-8")
+    lines = [line for line in text.splitlines() if re.search(r'^\s*check_import "\$PY_VLM/', line)]
+    assert len(lines) == 1, "une seule verification d'import pour PY_VLM attendue"
+    for module in ("mlx_vlm.server.cli", "mlx_lm", "mlx_audio", "mlx_embeddings"):
+        assert module in lines[0], f"{module} absent de la verification d'import de PY_VLM"
 
 
 def test_dry_run_uninstalls_after_the_second_python_install():
