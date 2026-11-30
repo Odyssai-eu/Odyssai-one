@@ -114,7 +114,9 @@ resolve_uv_python() {
     return 0
   fi
   local exe
-  exe="$(uv python find 3.12)"
+  # --system : sans lui, uv rend le .venv du depot des qu'il existe (uv run pytest le cree), et la copie
+  # d'un venv n'a pas de libpython : le Python embarque ne demarre pas.
+  exe="$(uv python find --system 3.12)"
   PY_ROOT="$(cd "$(dirname "$exe")/.." && pwd -P)"
   if [ ! -d "$PY_ROOT/lib/python3.12" ]; then
     echo "racine Python 3.12 inattendue : $PY_ROOT" >&2
@@ -310,7 +312,7 @@ PY_VLM="$RES/python-mlxvlm"
 
 step 4 "Python principal (runner) et requirements du moteur"
 if [ "$DRY_RUN" -eq 1 ]; then
-  say "[dry-run] racine de uv python find 3.12 (uv python install 3.12 d'abord)"
+  say "[dry-run] racine de uv python find --system 3.12 (uv python install 3.12 d'abord)"
   say "[dry-run] cp -RL vers $PY_MAIN, puis retrait du marqueur EXTERNALLY-MANAGED de la copie"
   say "[dry-run] uv pip install --python $PY_MAIN/bin/python3.12 --link-mode=copy -r engine/requirements.txt"
 else
