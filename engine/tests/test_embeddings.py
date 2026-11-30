@@ -4,8 +4,10 @@ Faux processus seulement : `fake_runner.py` en mode `gen` pour le chat, en mode 
 Aucun modele n'est charge.
 """
 
+import base64
 import http.client
 import json
+import struct
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -242,6 +244,41 @@ def test_list_input_gives_one_vector_per_text(make, serve):
     assert obj["usage"] == {"prompt_tokens": 3, "total_tokens": 3}
 
 
+TEXT = "bonjour le monde"
+
+
+def unpack(encoded: str, size: int) -> list[float]:
+    return list(struct.unpack(f"<{size}f", base64.b64decode(encoded)))
+
+
+def test_base64_single_string_is_float32_little_endian(make, serve):
+    base = serve(embed_loaded(make))
+    _, plain = call(base, "POST", "/v1/embeddings", {"input": TEXT})
+    status, obj = call(base, "POST", "/v1/embeddings", {"input": TEXT, "encoding_format": "base64"})
+    assert status == 200
+    assert isinstance(obj["data"][0]["embedding"], str)
+    assert unpack(obj["data"][0]["embedding"], 4) == [16.0, 0.0, 0.0, 1.0]
+    assert obj["data"][0]["index"] == 0 and obj["data"][0]["object"] == "embedding"
+    assert obj["model"] == plain["model"] and obj["usage"] == plain["usage"]
+
+
+def test_base64_list_gives_one_string_per_text_in_order(make, serve):
+    base = serve(embed_loaded(make))
+    payload = {"input": ["a b", "cccc"], "encoding_format": "base64"}
+    status, obj = call(base, "POST", "/v1/embeddings", payload)
+    assert status == 200
+    assert [item["index"] for item in obj["data"]] == [0, 1]
+    assert unpack(obj["data"][0]["embedding"], 4) == [3.0, 0.0, 0.0, 1.0]
+    assert unpack(obj["data"][1]["embedding"], 4) == [4.0, 0.0, 0.0, 1.0]
+
+
+def test_explicit_float_is_the_default_answer(make, serve):
+    base = serve(embed_loaded(make))
+    _, plain = call(base, "POST", "/v1/embeddings", {"input": TEXT})
+    status, obj = call(base, "POST", "/v1/embeddings", {"input": TEXT, "encoding_format": "float"})
+    assert status == 200 and obj == plain
+
+
 def test_no_embeddings_model_is_503(make, serve):
     base = serve(make())
     status, obj = call(base, "POST", "/v1/embeddings", {"input": "x"})
@@ -256,7 +293,7 @@ def test_no_embeddings_model_is_503(make, serve):
         {"input": []},
         {"input": ["ok", 3]},
         {"input": ["a"] * 257},
-        {"input": "x", "encoding_format": "base64"},
+        {"input": "x", "encoding_format": "int8"},
         None,
     ],
 )

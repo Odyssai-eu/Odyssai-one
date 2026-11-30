@@ -7,10 +7,12 @@ Les routes `/admin/*` ne repondent qu'aux appels de bouclage (voir `_is_loopback
 from __future__ import annotations
 
 import argparse
+import base64
 import hmac
 import json
 import os
 import secrets
+import struct
 import time
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -598,6 +600,11 @@ def _embed_inputs(raw: Any) -> list[str] | None:
     return None
 
 
+def _embed_base64(vecteur: list[float]) -> str:
+    """Vecteur en float32 little-endian, encode en base64 : `encoding_format: "base64"` du format OpenAI."""
+    return base64.b64encode(struct.pack(f"<{len(vecteur)}f", *vecteur)).decode("ascii")
+
+
 def _embeddings(handler: RequestHandler) -> None:
     """POST /v1/embeddings (format OpenAI). Toujours servi localement : jamais relaye vers un replica."""
     engine = handler.server.engine
@@ -613,8 +620,9 @@ def _embeddings(handler: RequestHandler) -> None:
             f"input : une chaîne non vide, ou une liste non vide de chaînes ({EMBED_INPUT_MAX} au plus)",
         )
         return
-    if handler.body.get("encoding_format") not in (None, "float"):
-        send_error_json(handler, 400, "invalid_request_error", 'encoding_format : "float" seul est servi')
+    encoding = handler.body.get("encoding_format")
+    if encoding not in (None, "float", "base64"):
+        send_error_json(handler, 400, "invalid_request_error", 'encoding_format : "float" ou "base64"')
         return
     try:
         done = engine.embed(inputs)
@@ -628,8 +636,9 @@ def _embeddings(handler: RequestHandler) -> None:
         send_error_json(handler, 500, "runner_error", str(err))
         return
     tokens = int(done.get("prompt_tokens") or 0)
+    encode = _embed_base64 if encoding == "base64" else list
     data = [
-        {"object": "embedding", "index": i, "embedding": vecteur}
+        {"object": "embedding", "index": i, "embedding": encode(vecteur)}
         for i, vecteur in enumerate(done.get("embeddings") or [])
     ]
     send_json(
