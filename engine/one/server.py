@@ -24,6 +24,7 @@ from one.app import (
     BadSession,
     Busy,
     DecisionModelLoaded,
+    EmbeddingsNotLoaded,
     Engine,
     LoadRefused,
     NotInDecisionMode,
@@ -205,8 +206,12 @@ def _start_load(handler: RequestHandler, model: str, force: bool, allow_code: bo
 
 
 def _admin_unload(handler: RequestHandler) -> None:
+    kind = (handler.body or {}).get("kind")
+    if kind not in (None, "chat", "embeddings"):
+        send_error_json(handler, 400, "invalid_request_error", "kind : chat ou embeddings attendu")
+        return
     try:
-        handler.server.engine.unload()
+        handler.server.engine.unload(kind)
     except Busy as err:
         send_error_json(handler, 409, "busy", str(err))
         return
@@ -566,6 +571,65 @@ def _messages_local(handler: RequestHandler) -> None:
     send_json(handler, 200, payload)
 
 
+# Nombre maximal de textes par requete d'embeddings.
+EMBED_INPUT_MAX = 256
+
+
+def _embed_inputs(raw: Any) -> list[str] | None:
+    """Textes de `input` : une chaine non vide, ou une liste non vide de chaines (au plus EMBED_INPUT_MAX)."""
+    if isinstance(raw, str):
+        return [raw] if raw else None
+    if isinstance(raw, list) and raw and len(raw) <= EMBED_INPUT_MAX and all(isinstance(t, str) for t in raw):
+        return raw
+    return None
+
+
+def _embeddings(handler: RequestHandler) -> None:
+    """POST /v1/embeddings (format OpenAI). Toujours servi localement : jamais relaye vers un replica."""
+    engine = handler.server.engine
+    if handler.body is None:
+        send_error_json(handler, 400, "invalid_request_error", "corps JSON requis")
+        return
+    inputs = _embed_inputs(handler.body.get("input"))
+    if inputs is None:
+        send_error_json(
+            handler,
+            400,
+            "invalid_request_error",
+            f"input : une chaîne non vide, ou une liste non vide de chaînes ({EMBED_INPUT_MAX} au plus)",
+        )
+        return
+    if handler.body.get("encoding_format") not in (None, "float"):
+        send_error_json(handler, 400, "invalid_request_error", 'encoding_format : "float" seul est servi')
+        return
+    try:
+        done = engine.embed(inputs)
+    except Stopped as err:
+        send_error_json(handler, 503, "server_stopped", str(err))
+        return
+    except EmbeddingsNotLoaded as err:
+        send_error_json(handler, 503, "no_model_loaded", str(err))
+        return
+    except RunnerError as err:
+        send_error_json(handler, 500, "runner_error", str(err))
+        return
+    tokens = int(done.get("prompt_tokens") or 0)
+    data = [
+        {"object": "embedding", "index": i, "embedding": vecteur}
+        for i, vecteur in enumerate(done.get("embeddings") or [])
+    ]
+    send_json(
+        handler,
+        200,
+        {
+            "object": "list",
+            "data": data,
+            "model": done["model"],
+            "usage": {"prompt_tokens": tokens, "total_tokens": tokens},
+        },
+    )
+
+
 def _admin_pairing_code(handler: RequestHandler) -> None:
     engine = handler.server.engine
     if engine.config.role != "master":
@@ -853,6 +917,7 @@ ROUTES: dict[tuple[str, str], Callable[[RequestHandler], None]] = {
     ("POST", "/v1/messages"): _messages,
     ("POST", "/v1/systemone"): _systemone,
     ("POST", "/v1/evaluate"): _evaluate,
+    ("POST", "/v1/embeddings"): _embeddings,
     ("POST", "/cluster/v1/chat/completions"): _cluster_chat_completions,
     ("POST", "/cluster/v1/messages"): _cluster_messages,
 }

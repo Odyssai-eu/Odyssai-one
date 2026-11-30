@@ -16,6 +16,8 @@ from pathlib import Path
 DEFAULT_RUNNER = Path(__file__).resolve().parents[1] / "vendor" / "runner.py"
 # Runner mlx-vlm : lance par l'interpreteur qui porte mlx-vlm, pour un modele qui a un drafter.
 VLM_RUNNER = Path(__file__).resolve().parents[1] / "vlm" / "runner_vlm.py"
+# Runner d'embeddings : meme interpreteur que le drafter (mlx-vlm), mlx-embeddings importe par lui.
+EMBED_RUNNER = Path(__file__).resolve().parents[1] / "vlm" / "runner_embed.py"
 STDERR_TAIL = 20
 # Delai court accorde aux fils lecteurs pour finir (EOF) avant de fermer les tubes restants.
 STOP_GRACE_S = 2
@@ -54,6 +56,15 @@ def drafter_runner_command(
         "HF_HUB_OFFLINE": "1",
     }
     return [str(python), str(VLM_RUNNER)], env
+
+
+def embed_runner_command(python: str, model_path: str | Path) -> tuple[list[str], dict[str, str]]:
+    """Commande et environnement du runner d'embeddings, avec le dossier du modele d'embeddings."""
+    env = {
+        "RUNNER_MODEL": str(Path(model_path).expanduser().resolve()),
+        "HF_HUB_OFFLINE": "1",
+    }
+    return [str(python), str(EMBED_RUNNER)], env
 
 
 def _fermer(tube) -> None:

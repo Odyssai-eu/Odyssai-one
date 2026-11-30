@@ -5,7 +5,7 @@ utilisateurs externes. Trois modes : normal, replica, decision.
 
 ## Architecture (decidee le 2026-11-27, panel a 3 + trois probes)
 
-Trois processus au plus sur un Mac :
+Quatre processus au plus sur un Mac (le dernier est optionnel) :
 
 1. **L'app Swift** (`app/`) : menu bar, lance et surveille le serveur, ne fait aucune inference.
 2. **Le serveur** (`engine/one/`) : Python, bibliotheque standard seule pour le HTTP (pas de FastAPI,
@@ -15,6 +15,11 @@ Trois processus au plus sur un Mac :
    `engine/vlm/runner_vlm.py` (mlx-vlm, second Python `ODYSSAI_ONE_PYTHON_MLXVLM`) pour un modele dont le
    dossier contient `drafter/config.json`. Regle : un drafter est une propriete du modele, sans reglage
    de chargement ni table d'association.
+4. **Le processus d'embeddings** (au plus un, optionnel) : `engine/vlm/runner_embed.py`, lance par le
+   second Python (celui de mlx-vlm), meme protocole JSONL et meme superviseur que le runner. Un modele
+   d'embeddings se reconnait a `modules.json` ou a `1_Pooling/config.json` (`models.is_embeddings`) ; il
+   reste local (jamais propage aux replicas, jamais relaye) ; le controle de taille porte sur la somme du
+   modele de chat et du modele d'embeddings charges.
 
 Faits mesures (Qwen3-0.6B-4bit, MacBook M5) : le runner tourne seul sans orchestrateur ; il rend les
 tool calls parses dans l'evenement `done` et laisse passer les balises think brutes dans les tokens ;

@@ -131,7 +131,7 @@ MLXVLM_PINS_NAMES = [
     "transformers==5.19.0",
     "mlx-lm==0.32.2",
     "mlx-audio==0.5.9",
-    "mlx-embeddings==0.1.0",
+    "mlx-embeddings @ git+https://github.com/Blaizzy/mlx-embeddings@9b28270be81211f2b8daed0041aec65ea5dc4b28",
 ]
 
 MLXVLM_UNUSED_NAMES = [
@@ -174,6 +174,10 @@ def test_second_python_import_check_covers_serving_modules():
     assert len(lines) == 1, "une seule verification d'import pour PY_VLM attendue"
     for module in ("mlx_vlm.server.cli", "mlx_lm", "mlx_audio", "mlx_embeddings"):
         assert module in lines[0], f"{module} absent de la verification d'import de PY_VLM"
+    # Les deux runners du second Python sont executes tels qu'embarques, et le pooling par configuration
+    # (absent de mlx-embeddings 0.1.0) est importe.
+    for needle in ("engine/vlm/runner_vlm.py", "engine/vlm/runner_embed.py", "mlx_embeddings.models.pooling"):
+        assert needle in lines[0], f"{needle} absent de la verification d'import de PY_VLM"
 
 
 def test_dry_run_uninstalls_after_the_second_python_install():

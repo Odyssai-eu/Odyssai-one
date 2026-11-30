@@ -38,6 +38,7 @@ def default_models_dir() -> Path:
 class Config:
     mode: str = "normal"
     model: str | None = None
+    embeddings_model: str | None = None
     port: int = 8686
     host: str = "127.0.0.1"
     autoload: bool = True

@@ -10,6 +10,9 @@ Usage: fake_runner.py MODE
   slowbye    : ready, puis sur stop repond bye et met 0,5 s a sortir (destructeurs)
   lateready  : annonce ready apres 0,3 s
   drafter    : ready, avec "drafter": {"kind": "mtp"} (comme le runner mlx-vlm d'un modele a drafter)
+  embed      : ready avec {"kind": "embeddings", "dim": 4} ; chaque gen (champ input, liste de textes)
+               rend done avec un vecteur [float(len(texte)), 0.0, 0.0, 1.0] par texte, et
+               prompt_tokens = nombre total de mots. Un texte egal a "boom" rend error.
   gen        : ready, puis traite les gen sans les sérialiser (requêtes en parallèle,
                un `overlap` est écrit si un gen arrive pendant un autre). Champs de requête :
                n_tokens (3), delay (0,02 s entre tokens), die_after (sortie après k tokens),
@@ -131,6 +134,27 @@ def serve_gen():
             threading.Thread(target=run_job, args=(cmd, flag, jobs, jobs_lock), daemon=True).start()
 
 
+def serve_embed():
+    for line in sys.stdin:
+        try:
+            cmd = json.loads(line)
+        except Exception:
+            continue
+        kind = cmd.get("cmd")
+        if kind == "stop":
+            emit({"event": "bye"})
+            return
+        if kind == "gen":
+            textes = cmd.get("input") or []
+            rid = cmd.get("id")
+            if "boom" in textes:
+                emit({"event": "error", "id": rid, "error": "boom"})
+                continue
+            vecteurs = [[float(len(t)), 0.0, 0.0, 1.0] for t in textes]
+            mots = sum(len(t.split()) for t in textes)
+            emit({"event": "done", "id": rid, "embeddings": vecteurs, "prompt_tokens": mots})
+
+
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else "ready"
     if mode == "die":
@@ -145,11 +169,16 @@ def main():
     if mode == "lateready":
         time.sleep(0.3)
     ready = {"event": "ready", "pid": 1234}
+    if mode == "embed":
+        ready = {"event": "ready", "kind": "embeddings", "dim": 4}
     if mode == "drafter":
         ready["drafter"] = {"kind": "mtp"}
     emit(ready)
     if mode == "gen":
         serve_gen()
+        return
+    if mode == "embed":
+        serve_embed()
         return
     if mode == "ignore":
         # Ignore stop : reste vivant jusqu'à ce que le superviseur tue le processus

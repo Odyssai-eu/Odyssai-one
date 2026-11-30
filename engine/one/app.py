@@ -41,7 +41,7 @@ from one.decision import NO_MODEL_CODE_BACKENDS, DecisionError, DecisionServer
 from one.dispatch import Dispatcher
 from one.download import DownloadBusy, Downloads, _default_free
 from one.replicas import Fleet, Registry
-from one.supervisor import Runner, RunnerError, drafter_runner_command, runner_command
+from one.supervisor import Runner, RunnerError, drafter_runner_command, embed_runner_command, runner_command
 from one.sync_replica import Puller
 
 # Cles de la configuration jamais exposees par `public_config`.
@@ -151,6 +151,22 @@ class DrafterBackendMissing(LoadRefused):
     type = "drafter_backend_not_installed"
 
 
+class EmbeddingsBackendMissing(LoadRefused):
+    """Modele d'embeddings : l'interpreteur qui porte mlx-vlm n'est pas configure."""
+
+    type = "embeddings_backend_not_installed"
+
+
+class EmbeddingsModelIncomplete(LoadRefused):
+    """Modele d'embeddings sans le config.json d'un de ses modules de pooling : refuse."""
+
+    type = "embeddings_model_incomplete"
+
+
+class EmbeddingsNotLoaded(RunnerError):
+    """Aucun modele d'embeddings pret : renvoyee en 503 (`no_model_loaded`)."""
+
+
 class DecisionModelNeedsDecisionMode(LoadRefused):
     """Modele de decision charge hors du mode decision : refuse."""
 
@@ -249,6 +265,10 @@ def _default_drafter_runner_factory(python: str, path: str, draft: str) -> Runne
     return Runner(*drafter_runner_command(python, path, draft))
 
 
+def _default_embed_runner_factory(python: str, path: str) -> Runner:
+    return Runner(*embed_runner_command(python, path))
+
+
 def _models_dir_path(raw: Any) -> Path:
     """Chemin demande pour le dossier des modeles : une chaine, absolue apres `~`, pas un fichier.
 
@@ -295,6 +315,7 @@ class Engine:
         decision_factory: Callable[[str, str, int, str], DecisionServer] | None = None,
         decision_probe: Callable[[str], dict] | None = None,
         drafter_runner_factory: Callable[[str, str, str], Runner] | None = None,
+        embed_runner_factory: Callable[[str, str], Runner] | None = None,
     ):
         self.config = config
         # Fichier ou la configuration est ecrite. None : rien n'est ecrit sur disque.
@@ -367,6 +388,14 @@ class Engine:
         self.decision_pythons = decision_pythons
         self._decision_factory = decision_factory or _default_decision_factory
         self._decision_probe = decision_probe or (lambda path: decision.probe(sys.executable, path))
+        # Modele d'embeddings : un second processus (superviseur ordinaire), a cote du chat. Local seulement.
+        self._embed_runner_factory = embed_runner_factory or _default_embed_runner_factory
+        self.embedder: Runner | None = None
+        self.embeddings_id: str | None = None
+        self.embeddings_path: str | None = None
+        self.embeddings_error: str | None = None
+        self._embed_loading = False
+        self._embed_thread: threading.Thread | None = None
 
     @property
     def node_name(self) -> str:
@@ -397,12 +426,24 @@ class Engine:
         return self.model_path or self.model_id
 
     def models(self) -> list[dict]:
-        if not self.loaded():
-            return []
-        entry = {"id": self.model_id, "object": "model", "owned_by": "odyssai-one"}
-        if self.kind == "decision":
-            entry["kind"] = "decision"
-        return [entry]
+        items: list[dict] = []
+        if self.loaded():
+            entry = {"id": self.model_id, "object": "model", "owned_by": "odyssai-one"}
+            if self.kind == "decision":
+                entry["kind"] = "decision"
+            items.append(entry)
+        if self._embedder_ready():
+            items.append(
+                {"id": self.embeddings_id, "object": "model", "owned_by": "odyssai-one", "kind": "embeddings"}
+            )
+        return items
+
+    def _embedder_ready(self) -> bool:
+        return (
+            self.embedder is not None
+            and self.embedder.state in LOADED_STATES
+            and self.embeddings_id is not None
+        )
 
     def state(self) -> dict:
         runner = self.runner
@@ -422,7 +463,15 @@ class Engine:
             "role": self.config.role,
             "targets": self.dispatcher.targets() if self.dispatching() else [],
             "drafter": self._drafter_state(runner),
+            "embeddings": self._embeddings_state(),
         }
+
+    def _embeddings_state(self) -> dict | None:
+        """Etat du modele d'embeddings, ou None sans processus ni erreur."""
+        if self.embedder is None and self.embeddings_error is None:
+            return None
+        state = self.embedder.state if self.embedder is not None else "error"
+        return {"model": self.embeddings_id, "state": state, "error": self.embeddings_error}
 
     @staticmethod
     def _drafter_state(runner: Runner | None) -> dict | None:
@@ -807,14 +856,20 @@ class Engine:
             self.config.models_dir.mkdir(parents=True, exist_ok=True)
         except OSError as err:
             self.activity.add("error", {"message": f"dossier des modèles : création impossible ({err})"})
-        if not self.config.autoload or self.config.model is None:
-            return
-        try:
-            self.load(self.config.model)
-        except (ValueError, TooLarge, UntrustedCode, LoadRefused) as err:
-            with self._lock:
-                self.error = str(err)
-            self.activity.add("error", {"message": str(err)})
+        if self.config.autoload and self.config.model is not None:
+            try:
+                self.load(self.config.model)
+            except (ValueError, TooLarge, UntrustedCode, LoadRefused) as err:
+                with self._lock:
+                    self.error = str(err)
+                self.activity.add("error", {"message": str(err)})
+        if self.config.autoload and self.config.embeddings_model is not None:
+            try:
+                self.load(self.config.embeddings_model)
+            except (ValueError, TooLarge, UntrustedCode, LoadRefused) as err:
+                with self._lock:
+                    self.embeddings_error = str(err)
+                self.activity.add("error", {"message": str(err), "kind": "embeddings"})
 
     def _decision_target(self, path: Path) -> tuple[str, int] | None:
         """Classe le dossier selon le mode. Rend (interpreteur, port) pour un modele de decision, None pour
@@ -851,6 +906,102 @@ class Engine:
             return False
         return self._decision_probe(str(path)).get("backend") in NO_MODEL_CODE_BACKENDS
 
+    def _embed_occupied(self) -> bool:
+        """Vrai si un modele d'embeddings est charge ou en chargement (sa RAM compte). Appele sous `_lock`."""
+        if self._embed_loading:
+            return True
+        return self.embedder is not None and self.embedder.state in ("loading",) + LOADED_STATES
+
+    def _load_embeddings(self, path: Path, ref: str, force: bool, allow_code: bool) -> str:
+        """Lance le chargement d'un modele d'embeddings en arriere-plan, sans toucher au chat. Rend son id."""
+        with self._lock:
+            if self._embed_loading:
+                raise Busy("un chargement d'embeddings est déjà en cours")
+        refusal = models.embeddings_refusal(path)
+        if refusal is not None:
+            raise EmbeddingsModelIncomplete(refusal)
+        python = self.decision_pythons.get("mlxvlm")
+        if python is None:
+            raise EmbeddingsBackendMissing(
+                "modèle d'embeddings : il exige mlx-vlm, et l'interpréteur qui le porte n'est pas configuré "
+                f"(variable {PYTHON_MLXVLM_ENV})"
+            )
+        if models.has_custom_code(path) and not self.code_trusted(path) and not allow_code:
+            raise UntrustedCode(models.code_files(path))
+        local_ids = {item["id"] for item in models.scan(self.config.models_dir)}
+        model_id = ref if ref in local_ids else path.name
+        if not force:
+            with self._lock:
+                other = self.model_path if (self.loaded() or self._loading) else None
+            size = models.folder_size(path) + (models.folder_size(Path(other)) if other else 0)
+            ram = self.ram_bytes()
+            if not models.fits(size, ram):
+                raise TooLarge(size, ram)
+        with self._lock:
+            if self._embed_loading:
+                raise Busy("un chargement d'embeddings est déjà en cours")
+            self._embed_loading = True
+            self.activity.add("load", {"model": model_id, "kind": "embeddings"})
+            self._embed_thread = threading.Thread(
+                target=self._embed_worker,
+                args=(str(path), model_id, ref, allow_code, python),
+                daemon=True,
+            )
+            self._embed_thread.start()
+        return model_id
+
+    def _embed_worker(self, path: str, model_id: str, ref: str, allow_code: bool, python: str) -> None:
+        try:
+            digest: str | None = None
+            if allow_code:
+                try:
+                    digest = models.code_digest(Path(path))
+                except OSError as err:
+                    with self._lock:
+                        self.embeddings_error = f"empreinte du code impossible : {err}"
+                    self.activity.add("error", {"message": self.embeddings_error, "kind": "embeddings"})
+                    return
+            with self._lock:
+                old, old_id = self.embedder, self.embeddings_id
+                self.embedder, self.embeddings_id, self.embeddings_path = None, None, None
+                self.embeddings_error = None
+            if old is not None:
+                old.stop()
+                self.activity.add("unload", {"model": old_id, "kind": "embeddings"})
+            embedder = self._embed_runner_factory(python, path)
+            # Affecte avant `start` : pendant le chargement, l'etat montre le processus `loading`.
+            with self._lock:
+                self.embedder, self.embeddings_id, self.embeddings_path = embedder, model_id, path
+            try:
+                embedder.start(self.load_timeout_s)
+            except RunnerError as err:
+                with self._lock:
+                    self.embeddings_error = str(err)
+                self.activity.add("error", {"message": str(err), "kind": "embeddings"})
+                return
+            self.activity.add("loaded", {"model": model_id, "kind": "embeddings"})
+            with self._lock:
+                self.config.embeddings_model = ref
+                self._save_config()
+                if digest is not None:
+                    self._remember_code(Path(path), digest)
+        finally:
+            with self._lock:
+                self._embed_loading = False
+
+    def _unload_embeddings(self) -> None:
+        with self._lock:
+            if self._embed_loading:
+                raise Busy("un chargement d'embeddings est en cours")
+            embedder, model_id = self.embedder, self.embeddings_id
+            if embedder is not None:
+                embedder.stop()
+                self.activity.add("unload", {"model": model_id, "kind": "embeddings"})
+            self.embedder, self.embeddings_id, self.embeddings_path = None, None, None
+            self.embeddings_error = None
+            self.config.embeddings_model = None
+            self._save_config()
+
     def load(self, ref: str, force: bool = False, allow_code: bool = False) -> str:
         """Lance le chargement en arriere-plan et rend tout de suite l'id du modele.
 
@@ -860,12 +1011,14 @@ class Engine:
         n'est pas au registre de confiance (empreinte courante), sauf avec `allow_code`. Tous ces controles
         precedent tout changement d'etat.
         """
-        with self._lock:
-            if self._loading:
-                raise Busy("un chargement est deja en cours")
         path = models.resolve(self.config.models_dir, ref)
         if path is None:
             raise ValueError(f"dossier de modele introuvable : {ref}")
+        if models.is_embeddings(path):
+            return self._load_embeddings(path, ref, force, allow_code)
+        with self._lock:
+            if self._loading:
+                raise Busy("un chargement est deja en cours")
         refusal = models.compressed_tensors_refusal(path)
         if refusal is not None:
             raise CompressedTensorsRefused(refusal)
@@ -888,6 +1041,10 @@ class Engine:
         model_id = ref if ref in local_ids else path.name
         if not force:
             size, ram = models.folder_size(path), self.ram_bytes()
+            with self._lock:
+                other = self.embeddings_path if self._embed_occupied() else None
+            if other is not None:
+                size += models.folder_size(Path(other))
             if not models.fits(size, ram):
                 raise TooLarge(size, ram)
         with self._lock:
@@ -999,7 +1156,13 @@ class Engine:
             thread.join(timeout)
         return not self.loading
 
-    def unload(self) -> None:
+    def unload(self, kind: str | None = None) -> None:
+        """`None` ou `chat` : modele de generation. `embeddings` : modele d'embeddings. Autre : erreur."""
+        if kind not in (None, "chat", "embeddings"):
+            raise ValueError(f"kind invalide : {kind!r} (attendu : chat ou embeddings)")
+        if kind == "embeddings":
+            self._unload_embeddings()
+            return
         with self._lock:
             if self._loading:
                 raise Busy("un chargement est en cours")
@@ -1048,6 +1211,13 @@ class Engine:
             runner = self.runner
         if runner is not None:
             runner.stop()
+        thread = self._embed_thread
+        if thread is not None:
+            thread.join(5)
+        with self._lock:
+            embedder = self.embedder
+        if embedder is not None:
+            embedder.stop()
 
     # --- inference ----------------------------------------------------------------------------
 
@@ -1069,6 +1239,32 @@ class Engine:
             events = self.runner.generate(req)
             self.activity.add("request", {"id": req["id"]})
         return self._relay(events, req["id"])
+
+    def embed(self, inputs: list[str]) -> dict:
+        """Vecteurs de `inputs` par le processus d'embeddings. Rend l'evenement `done` (+ `model`).
+
+        Leve `Stopped`, `EmbeddingsNotLoaded` (rien de pret, avant envoi), ou `RunnerError` (erreur
+        du processus).
+        """
+        with self._lock:
+            if not self.accepting:
+                raise Stopped("serveur arrete")
+            embedder, model_id = self.embedder, self.embeddings_id
+            if embedder is None or embedder.state not in LOADED_STATES:
+                raise EmbeddingsNotLoaded("aucun modèle d'embeddings chargé")
+            request_id = "emb-" + uuid.uuid4().hex
+            events = embedder.generate({"id": request_id, "input": inputs})
+            self.activity.add("request", {"id": request_id, "kind": "embeddings", "inputs": len(inputs)})
+        for event in events:
+            kind = event.get("event")
+            if kind == "done":
+                self.activity.add("done", {"id": request_id, "kind": "embeddings", "inputs": len(inputs)})
+                return {**event, "model": model_id}
+            if kind == "error":
+                message = str(event.get("error", "erreur du runner"))
+                self.activity.add("error", {"id": request_id, "kind": "embeddings", "message": message})
+                raise RunnerError(message)
+        raise RunnerError("le processus d'embeddings n'a pas répondu")
 
     def decide(self, path: str, raw_body: bytes, content_type: str | None) -> tuple[int, str, bytes]:
         """Relaie une requete de decision vers le serveur de decision. Rend (statut, Content-Type, corps).

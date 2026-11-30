@@ -34,6 +34,10 @@ CODE_CONFIG_FILES = (
 # present = un drafter.
 # Son code et ses configurations entrent dans l'empreinte et le test de code, comme ceux de la racine.
 DRAFTER_DIR = "drafter"
+# Marqueurs d'un modele d'embeddings (sentence-transformers) : `modules.json` a la racine, ou le
+# `1_Pooling/config.json` seul (conversions sans `modules.json`). Un des deux suffit a reconnaitre.
+MODULES_FILE = "modules.json"
+POOLING_CONFIG = "1_Pooling/config.json"
 
 
 # Familles stock dont le runner MLX ne decode pas un checkpoint compressed-tensors (FP8, ...) :
@@ -200,6 +204,47 @@ def code_digest(path: Path) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def is_embeddings(path: Path | str) -> bool:
+    """Vrai si `path` est un modele d'embeddings : `modules.json` (fichier) a la racine, ou
+    `1_Pooling/config.json` (fichier). Seule regle de reconnaissance."""
+    root = Path(path)
+    return (root / MODULES_FILE).is_file() or (root / POOLING_CONFIG).is_file()
+
+
+def embeddings_refusal(path: Path | str) -> str | None:
+    """Message de refus si un module de pooling cite par `modules.json` n'a pas son `config.json`, None sinon.
+
+    Sans `modules.json`, ou illisible ou mal forme : None. Ne leve jamais.
+    """
+    root = Path(path)
+    data = _json_list(root / MODULES_FILE)
+    if data is None:
+        return None
+    for module in data:
+        if not isinstance(module, dict):
+            continue
+        kind, rel = module.get("type"), module.get("path")
+        if not isinstance(kind, str) or not kind.endswith(".Pooling") or not isinstance(rel, str):
+            continue
+        config = Path(rel) / "config.json"
+        if not (root / config).is_file():
+            return (
+                "modèle d'embeddings incomplet : `"
+                f"{config.as_posix()}` manque (le pooling y est décrit ; sans lui les vecteurs seraient faux)"
+                " — prendre une conversion qui le contient"
+            )
+    return None
+
+
+def _json_list(path: Path) -> list | None:
+    """Contenu de `path` si c'est une liste JSON lisible, sinon None."""
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, list) else None
+
+
 def _entry(folder: Path, model_id: str, trusted: Callable[[Path], bool] | None) -> dict:
     config = _read_config(folder)
     custom = has_custom_code(folder)
@@ -213,6 +258,7 @@ def _entry(folder: Path, model_id: str, trusted: Callable[[Path], bool] | None) 
         "custom_code": custom,
         "trusted": (not custom) or (trusted is not None and bool(trusted(folder))),
         "drafter": drafter_info(folder),
+        "kind": "embeddings" if is_embeddings(folder) else None,
     }
 
 
