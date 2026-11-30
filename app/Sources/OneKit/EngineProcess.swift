@@ -174,7 +174,7 @@ public final class EngineProcess {
             try process.run()
         } catch {
             stderr.fileHandleForReading.readabilityHandler = nil
-            state = .failed("Impossible de lancer le serveur : \(error.localizedDescription)")
+            state = .failed(Copy.couldNotStart(error.localizedDescription))
             return
         }
         child = process
@@ -274,6 +274,6 @@ public final class EngineProcess {
     }
 
     private var stderrTail: String {
-        stderrLines.isEmpty ? "Le serveur s'est arrêté sans message d'erreur." : stderrLines.joined(separator: "\n")
+        stderrLines.isEmpty ? Copy.stoppedWithoutMessage : stderrLines.joined(separator: "\n")
     }
 }

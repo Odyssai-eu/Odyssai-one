@@ -12,10 +12,10 @@ public enum DashboardSection: String, Sendable, CaseIterable, Identifiable {
     /// Titre de l'onglet : en tete de page et dans la barre laterale.
     public var title: String {
         switch self {
-        case .overview: "Vue d'ensemble"
-        case .models: "Modèles"
-        case .cluster: "Grappe"
-        case .settings: "Réglages"
+        case .overview: Copy.sectionOverview
+        case .models: Copy.sectionModels
+        case .cluster: Copy.sectionCluster
+        case .settings: Copy.sectionSettings
         }
     }
 

@@ -17,7 +17,7 @@ public enum LoginItemError: Error, LocalizedError, Sendable, Equatable {
 
     public var errorDescription: String? {
         switch self {
-        case .outsideApp: "Disponible seulement dans l'app installée"
+        case .outsideApp: Copy.availableOnlyInInstalledApp
         }
     }
 }

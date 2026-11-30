@@ -6,6 +6,8 @@ import SwiftUI
 /// Lien entre l'état observable (`EngineHost`) et `MenuView`, qui ne lit que des paramètres.
 struct MenuContainer: View {
     let engine: EngineHost
+    /// Observé : un changement de langue recrée le menu, dont les textes sont figés à la construction.
+    let language: LanguageStore
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
@@ -21,6 +23,7 @@ struct MenuContainer: View {
             onRestart: { engine.restart() },
             onQuit: { NSApplication.shared.terminate(nil) }
         )
+        .id(language.resolved)
     }
 }
 

@@ -24,7 +24,7 @@ public struct ReplicaRow: Sendable, Equatable, Identifiable {
         id = replica.name
         name = replica.name
         if replica.status == "unreachable" {
-            statusText = "Injoignable"
+            statusText = Copy.replicaUnreachable
             tone = .error
             progress = nil
             detailText = ""
@@ -32,7 +32,7 @@ public struct ReplicaRow: Sendable, Equatable, Identifiable {
         }
         switch replica.phase {
         case "idle":
-            statusText = "En attente"
+            statusText = Copy.replicaWaiting
             tone = .idle
             progress = nil
             detailText = ""
@@ -41,28 +41,28 @@ public struct ReplicaRow: Sendable, Equatable, Identifiable {
             if let done = replica.bytesDone, let total = replica.bytesTotal, total > 0 {
                 let fraction = min(max(Double(done) / Double(total), 0), 1)
                 progress = fraction
-                statusText = "Synchronisation \(Int((fraction * 100).rounded())) %"
-                detailText = "\(FrenchNumber.oneDecimal(Double(done) / 1e9)) / \(FrenchNumber.oneDecimal(Double(total) / 1e9)) Go"
+                statusText = Copy.syncPercent(Int((fraction * 100).rounded()))
+                detailText = "\(NumberText.oneDecimal(Double(done) / 1e9)) / \(NumberText.oneDecimal(Double(total) / 1e9)) \(Copy.gigabyte)"
             } else {
                 progress = nil
-                statusText = "Synchronisation…"
+                statusText = Copy.replicaSyncing
                 detailText = ""
             }
         case "loading":
-            statusText = "Chargement…"
+            statusText = Copy.loading
             tone = .progress
             progress = nil
             detailText = ""
         case "ready":
-            statusText = "Prêt"
+            statusText = Copy.ready
             tone = .ok
             progress = nil
             var parts: [String] = []
             if let queue = replica.queue {
-                parts.append("File \(queue)")
+                parts.append(Copy.replicaQueue(queue))
             }
             if let tps = replica.tps {
-                parts.append("\(FrenchNumber.oneDecimal(tps)) tok/s")
+                parts.append("\(NumberText.oneDecimal(tps)) tok/s")
             }
             detailText = parts.joined(separator: " · ")
         case "error":
@@ -71,7 +71,7 @@ public struct ReplicaRow: Sendable, Equatable, Identifiable {
             progress = nil
             detailText = ""
         default:
-            statusText = "État inconnu"
+            statusText = Copy.unknownState
             tone = .idle
             progress = nil
             detailText = ""
@@ -81,19 +81,19 @@ public struct ReplicaRow: Sendable, Equatable, Identifiable {
     /// « Erreur : <message> » ; « Erreur » seul quand le serveur n'en donne pas.
     static func errorStatus(_ error: String?) -> String {
         guard let error, !error.isEmpty else {
-            return "Erreur"
+            return Copy.error
         }
-        return "Erreur : " + translated(error)
+        return Copy.errorWith(translated(error))
     }
 
     /// Traduction des codes d'erreur du serveur ; un texte inconnu passe tel quel.
     static func translated(_ error: String) -> String {
         switch error {
-        case "model_too_large": return "modèle trop gros pour ce Mac"
-        case "model_not_shareable": return "modèle hors du dossier partagé du master"
-        case "unreachable": return "replica injoignable"
-        case "load_timeout": return "chargement trop long"
-        case "not_enough_disk": return "espace disque insuffisant"
+        case "model_too_large": return Copy.errModelTooLarge
+        case "model_not_shareable": return Copy.errModelNotShareable
+        case "unreachable": return Copy.errReplicaUnreachable
+        case "load_timeout": return Copy.errLoadTimeout
+        case "not_enough_disk": return Copy.errNotEnoughDisk
         default: return error
         }
     }

@@ -41,10 +41,10 @@ public struct ModelsWindowView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            TextField("Rechercher un modèle", text: Binding(get: { search }, set: { value in onSearch(value) }))
+            TextField(Copy.searchModels, text: Binding(get: { search }, set: { value in onSearch(value) }))
                 .textFieldStyle(.roundedBorder)
             if isUnreachable, !rows.isEmpty {
-                Text("Moteur injoignable")
+                Text(Copy.engineUnreachable)
                     .font(.caption)
                     .foregroundStyle(.red)
             }
@@ -56,8 +56,8 @@ public struct ModelsWindowView: View {
                 ModelPromptView(prompt: prompt, onCancel: onDismissPrompt, onConfirm: onConfirmPrompt)
             }
         }
-        .alert("Modèles", isPresented: alertBinding) {
-            Button("OK", action: onDismissPrompt)
+        .alert(Copy.sectionModels, isPresented: alertBinding) {
+            Button(Copy.ok, action: onDismissPrompt)
         } message: {
             Text(errorMessage ?? "")
         }
@@ -92,9 +92,9 @@ public struct ModelsWindowView: View {
 
     private var emptyText: String {
         if isUnreachable {
-            return "Moteur injoignable"
+            return Copy.engineUnreachable
         }
-        return isSearching ? "Aucun résultat" : "Aucun modèle dans ce dossier."
+        return isSearching ? Copy.noResults : Copy.noModelInFolder
     }
 
     private var sheetBinding: Binding<Bool> {
@@ -141,14 +141,14 @@ struct FolderLine: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Text(path ?? "Dossier inconnu")
+            Text(path ?? Copy.unknownFolder)
                 .font(.caption.monospaced())
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .help(path ?? "")
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Button("Ouvrir le dossier", action: onOpenFolder)
+            Button(Copy.openFolder, action: onOpenFolder)
                 .buttonStyle(.bordered)
                 .controlSize(.small)
                 .disabled(path == nil)
@@ -176,8 +176,8 @@ private struct ModelRowView: View {
             if row.needsCodeApproval {
                 Image(systemName: "exclamationmark.shield")
                     .foregroundStyle(.orange)
-                    .help("Contient du code non approuvé")
-                    .accessibilityLabel("Contient du code non approuvé")
+                    .help(Copy.untrustedCode)
+                    .accessibilityLabel(Copy.untrustedCode)
             }
             status
                 .frame(width: 120, alignment: .trailing)
@@ -195,11 +195,11 @@ private struct ModelRowView: View {
     private var status: some View {
         switch row.status {
         case .loaded:
-            Label("Chargé", systemImage: "checkmark.circle.fill")
+            Label(Copy.loaded, systemImage: "checkmark.circle.fill")
                 .font(.caption)
                 .foregroundStyle(.green)
         case .installed:
-            Button("Charger") { onLoad(row.id) }
+            Button(Copy.load) { onLoad(row.id) }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
         }
@@ -222,9 +222,9 @@ public struct ModelPromptView: View {
         VStack(alignment: .leading, spacing: 12) {
             switch prompt {
             case .approveCode(let modelID, let files):
-                Text("Ce modèle contient du code")
+                Text(Copy.modelHasCode)
                     .font(.headline)
-                Text("Charger ce modèle exécute du code Python fourni avec lui. Fichiers :")
+                Text(Copy.modelHasCodeDetail)
                     .fixedSize(horizontal: false, vertical: true)
                 ScrollView(.vertical) {
                     VStack(alignment: .leading, spacing: 3) {
@@ -246,7 +246,7 @@ public struct ModelPromptView: View {
                     .truncationMode(.middle)
                 buttons
             case .tooLarge(let modelID, let sizeText, let ramText):
-                Text("Modèle trop gros pour ce Mac : \(unbroken(sizeText)) pour \(unbroken(ramText)) de RAM")
+                Text(Copy.modelTooLarge(unbroken(sizeText), unbroken(ramText)))
                     .font(.headline)
                     .fixedSize(horizontal: false, vertical: true)
                 Text(modelID)
@@ -260,7 +260,7 @@ public struct ModelPromptView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Spacer()
-                    Button("OK", action: onCancel)
+                    Button(Copy.ok, action: onCancel)
                         .keyboardShortcut(.defaultAction)
                 }
             }
@@ -271,15 +271,16 @@ public struct ModelPromptView: View {
 
     /// Une espace insécable avant l'unité : « 32,0 Go » ne se coupe jamais entre le nombre et « Go ».
     private func unbroken(_ size: String) -> String {
-        size.replacingOccurrences(of: " Go", with: "\u{00A0}Go").replacingOccurrences(of: " Mo", with: "\u{00A0}Mo")
+        size.replacingOccurrences(of: " " + Copy.gigabyte, with: "\u{00A0}" + Copy.gigabyte)
+            .replacingOccurrences(of: " " + Copy.megabyte, with: "\u{00A0}" + Copy.megabyte)
     }
 
     private var buttons: some View {
         HStack {
             Spacer()
-            Button("Annuler", action: onCancel)
+            Button(Copy.cancel, action: onCancel)
                 .keyboardShortcut(.defaultAction)
-            Button("Charger quand même", role: .destructive, action: onConfirm)
+            Button(Copy.loadAnyway, role: .destructive, action: onConfirm)
         }
     }
 }

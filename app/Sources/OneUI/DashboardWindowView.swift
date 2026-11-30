@@ -52,6 +52,9 @@ public struct DashboardWindowView: View {
     public var settingsPasteOpened: Bool
     /// Le fichier THIRD-PARTY-LICENSES.txt existe dans l'app installée.
     public var licensesAvailable: Bool
+    /// Choix de langue (« Système », « Français », « English ») affiché dans les réglages.
+    public var language: Language
+    public var onLanguage: (Language) -> Void
 
     public var onCommand: (Command) -> Void
     public var onMode: (String) -> Void
@@ -100,6 +103,8 @@ public struct DashboardWindowView: View {
         settingsRevealed: Bool = false,
         settingsPasteOpened: Bool = false,
         licensesAvailable: Bool = false,
+        language: Language = .system,
+        onLanguage: @escaping (Language) -> Void = { _ in },
         onCommand: @escaping (Command) -> Void = { _ in },
         onMode: @escaping (String) -> Void = { _ in },
         onRestart: @escaping () -> Void = {},
@@ -138,6 +143,8 @@ public struct DashboardWindowView: View {
         self.settingsRevealed = settingsRevealed
         self.settingsPasteOpened = settingsPasteOpened
         self.licensesAvailable = licensesAvailable
+        self.language = language
+        self.onLanguage = onLanguage
         self.onCommand = onCommand
         self.onMode = onMode
         self.onRestart = onRestart
@@ -174,11 +181,13 @@ public struct DashboardWindowView: View {
         }
         .tint(Self.accent)
         .frame(minWidth: 820, minHeight: 560)
-        .alert(ReplicaCopy.title, isPresented: $confirmReplica) {
-            Button(ReplicaCopy.cancel, role: .cancel) {}
-            Button(ReplicaCopy.activate, action: onEnterReplica)
+        // Les textes sont lus à la construction : un changement de langue recrée la vue, sans perdre l'onglet.
+        .id(language)
+        .alert(Copy.replicaModeTitle, isPresented: $confirmReplica) {
+            Button(Copy.cancel, role: .cancel) {}
+            Button(Copy.activate, action: onEnterReplica)
         } message: {
-            Text(ReplicaCopy.message)
+            Text(Copy.replicaModeMessage)
         }
     }
 
@@ -333,15 +342,15 @@ public struct DashboardWindowView: View {
         VStack(alignment: .leading, spacing: 16) {
             stateCard
             TileGrid() {
-                MetricTile(label: "Débit", value: metrics.tpsText)
-                MetricTile(label: "File", value: metrics.queueValue)
-                MetricTile(label: "RAM", value: metrics.memoryValue)
+                MetricTile(label: Copy.throughput, value: metrics.tpsText)
+                MetricTile(label: Copy.queue, value: metrics.queueValue)
+                MetricTile(label: Copy.ram, value: metrics.memoryValue)
                 MetricTile(
-                    label: "Endpoint",
+                    label: Copy.endpoint,
                     value: metrics.endpointText,
                     monospaced: true,
                     copyValue: metrics.state?.endpoint,
-                    copyHelp: "Copier l'endpoint"
+                    copyHelp: Copy.copyEndpoint
                 )
             }
             CommandRow(
@@ -394,7 +403,7 @@ public struct DashboardWindowView: View {
     private var activityCard: some View {
         Card {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Activité")
+                Text(Copy.activity)
                     .font(.subheadline.bold())
                 ActivityList(events: events)
             }
@@ -426,15 +435,15 @@ public struct DashboardWindowView: View {
             }
         } else if dashboard?.state?.mode == "replica" {
             Card {
-                Text("Chargement de la grappe…")
+                Text(Copy.clusterLoading)
                     .foregroundStyle(.secondary)
             }
         } else {
             Card {
                 VStack(alignment: .leading, spacing: 12) {
-                    Text("Le mode Replica n'est pas actif.")
+                    Text(Copy.replicaModeOff)
                         .foregroundStyle(.secondary)
-                    Button("Activer le mode Replica") {
+                    Button(Copy.enableReplicaMode) {
                         requestMode("replica")
                     }
                     .buttonStyle(.bordered)
@@ -466,11 +475,13 @@ public struct DashboardWindowView: View {
                     onRestart: onSettingsRestart,
                     licensesAvailable: licensesAvailable,
                     onOpenLicenses: onOpenLicenses,
-                    onOpenSource: onOpenSource
+                    onOpenSource: onOpenSource,
+                    language: language,
+                    onLanguage: onLanguage
                 )
             }
         } else {
-            Text("Réglages indisponibles : le moteur n'a pas encore répondu.")
+            Text(Copy.settingsUnavailable)
                 .foregroundStyle(.secondary)
         }
     }

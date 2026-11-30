@@ -62,16 +62,19 @@ struct ModeSelector: View {
     let busy: Bool
     let onMode: (String) -> Void
 
-    private static let modes: [(value: String, title: String)] = [
-        ("normal", "Normal"),
-        ("replica", "Replica"),
-        ("decision", "Décision"),
-    ]
+    /// Calculé à chaque rendu : les titres suivent la langue courante.
+    private static var modes: [(value: String, title: String)] {
+        [
+            ("normal", Copy.modeNormal),
+            ("replica", Copy.modeReplica),
+            ("decision", Copy.modeDecision),
+        ]
+    }
 
     var body: some View {
         let canChange = Commands.canChangeMode(for: state)
         let current = state?.mode ?? ""
-        Picker("Mode", selection: Binding(
+        Picker(Copy.mode, selection: Binding(
             get: { current },
             set: { value in
                 if value != current {
@@ -86,7 +89,7 @@ struct ModeSelector: View {
         .pickerStyle(.segmented)
         .labelsHidden()
         .disabled(busy || !canChange)
-        .help(canChange ? "Mode du serveur" : "Déchargez le modèle pour changer de mode")
+        .help(canChange ? Copy.serverMode : Copy.unloadToChangeMode)
     }
 }
 
@@ -97,7 +100,7 @@ struct QuitRow: View {
     var body: some View {
         Button(action: action) {
             HStack {
-                Text("Quitter Odyssai-one")
+                Text(Copy.quitApp)
                 Spacer()
                 Text("⌘Q")
                     .foregroundStyle(.secondary)
@@ -145,8 +148,8 @@ struct EndpointRow: View {
 
     var body: some View {
         HStack(alignment: .center, spacing: 6) {
-            InfoRow(label: "Endpoint", value: text, monospaced: true)
-            CopyButton(value: endpoint, help: "Copier l'endpoint")
+            InfoRow(label: Copy.endpoint, value: text, monospaced: true)
+            CopyButton(value: endpoint, help: Copy.copyEndpoint)
         }
     }
 }

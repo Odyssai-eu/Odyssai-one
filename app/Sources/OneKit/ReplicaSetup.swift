@@ -7,7 +7,7 @@ public enum ReplicaSetupError: Error, Sendable, Equatable {
 
     /// Texte affiché dans le menu.
     public var message: String {
-        "Le moteur ne répond pas après le redémarrage"
+        Copy.engineDidNotRestart
     }
 }
 

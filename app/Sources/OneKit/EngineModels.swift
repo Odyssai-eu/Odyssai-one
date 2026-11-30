@@ -140,8 +140,8 @@ public enum DetailValue: Codable, Sendable, Equatable {
     var text: String? {
         switch self {
         case .string(let value): value
-        case .number(let value): FrenchNumber.atMostOneDecimal(value)
-        case .bool(let value): value ? "vrai" : "faux"
+        case .number(let value): NumberText.atMostOneDecimal(value)
+        case .bool(let value): value ? Copy.boolTrue : Copy.boolFalse
         case .null: nil
         }
     }
@@ -184,33 +184,33 @@ public enum ActivityFormat {
         let model = detail["model"]?.text
         switch event.kind {
         case "load":
-            return model.map { "Chargement de \($0)" } ?? "Chargement du modèle"
+            return model.map { Copy.loadingModel($0) } ?? Copy.loadingModelGeneric
         case "loaded":
-            return model.map { "\($0) prêt" } ?? "Modèle prêt"
+            return model.map { Copy.modelReady($0) } ?? Copy.modelReadyGeneric
         case "unload":
-            return model.map { "Déchargement de \($0)" } ?? "Déchargement"
+            return model.map { Copy.unloadingModel($0) } ?? Copy.unloadingGeneric
         case "request":
-            return "Requête"
+            return Copy.request
         case "done":
             if detail["finish_reason"]?.text == "cancelled" {
-                return "Requête annulée"
+                return Copy.requestCancelled
             }
             var parts: [String] = []
             if let tokens = detail["tokens"]?.text {
                 parts.append("\(tokens) tokens")
             }
             if case .number(let tps) = detail["tps"] {
-                parts.append("\(FrenchNumber.oneDecimal(tps)) tok/s")
+                parts.append("\(NumberText.oneDecimal(tps)) tok/s")
             }
-            return parts.isEmpty ? "Réponse" : "Réponse : " + parts.joined(separator: ", ")
+            return parts.isEmpty ? Copy.response : Copy.responseWith(parts.joined(separator: ", "))
         case "cancel":
-            return "Annulation"
+            return Copy.cancelling
         case "error":
-            return detail["message"]?.text.map { "Erreur : \($0)" } ?? "Erreur"
+            return detail["message"]?.text.map { Copy.errorDetail($0) } ?? Copy.error
         case "start":
-            return "Service repris"
+            return Copy.serviceResumed
         case "stop":
-            return "Service suspendu"
+            return Copy.suspended
         default:
             return event.kind
         }
@@ -226,11 +226,11 @@ public enum ActivityFormat {
     }
 }
 
-/// Nombres à la française : virgule décimale.
-enum FrenchNumber {
-    /// Une décimale, toujours : 31.5 -> "31,5", 31 -> "31,0".
+/// Nombres affichés selon la langue : virgule décimale en français, point en anglais.
+enum NumberText {
+    /// Une décimale, toujours : 31.5 -> "31,5" (fr) ou "31.5" (en), 31 -> "31,0".
     static func oneDecimal(_ value: Double) -> String {
-        String(format: "%.1f", value).replacingOccurrences(of: ".", with: ",")
+        String(format: "%.1f", value).replacingOccurrences(of: ".", with: Copy.decimalSeparator)
     }
 
     /// Une décimale au plus : 18.2 -> "18,2", 32 -> "32".

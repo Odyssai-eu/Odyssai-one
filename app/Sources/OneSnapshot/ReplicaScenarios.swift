@@ -28,7 +28,7 @@ enum ReplicaScenarios {
         cluster("dashboard-cluster-paired", role: "replica", cluster: "1a2b3c4d", panel: ReplicaPanel(
             role: "replica",
             cluster: "1a2b3c4d",
-            syncText: "Synchronisation 42 %"
+            syncText: Copy.syncPercent(42)
         )),
         Snapshot(name: "replica-confirm", width: 360, view: AnyView(ReplicaConfirmView(onCancel: {}, onActivate: {}))),
     ]

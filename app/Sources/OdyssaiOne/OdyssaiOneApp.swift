@@ -10,14 +10,14 @@ struct OdyssaiOneApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            MenuContainer(engine: appDelegate.engine)
+            MenuContainer(engine: appDelegate.engine, language: appDelegate.language)
         } label: {
             MenuBarLabel(engine: appDelegate.engine)
         }
         .menuBarExtraStyle(.window)
 
         Window("Odyssai-one", id: "dashboard") {
-            DashboardContainer(engine: appDelegate.engine)
+            DashboardContainer(engine: appDelegate.engine, language: appDelegate.language)
         }
         .defaultSize(width: 960, height: 640)
         .defaultPosition(.center)
@@ -29,6 +29,8 @@ struct OdyssaiOneApp: App {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let engine = EngineHost()
+    /// Langue de l'interface : écrite dans `Copy` à chaque changement, lue par les deux fenêtres.
+    let language = LanguageStore(apply: { Copy.setLanguage($0) })
     private var signalSources: [DispatchSourceSignal] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -110,7 +112,7 @@ final class EngineHost {
         case .success(let found):
             location = found
         case .failure(.missing(let what)):
-            launchFailure = "Moteur introuvable : \(what)"
+            launchFailure = Copy.engineNotFound(what)
             return
         }
         let engine = EngineProcess(location: location, port: Self.port(from: environment))

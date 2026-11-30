@@ -7,6 +7,7 @@ import SwiftUI
 /// La fenêtre « Tableau de bord » pilote les stores qu'elle affiche : modèles et grappe tournent tant qu'elle est ouverte.
 struct DashboardContainer: View {
     let engine: EngineHost
+    let language: LanguageStore
 
     var body: some View {
         let commands = engine.commands
@@ -28,6 +29,8 @@ struct DashboardContainer: View {
             replica: replicaPanel(replica),
             settings: settingsPanel(settings),
             licensesAvailable: licensesURL != nil,
+            language: language.choice,
+            onLanguage: { language.setChoice($0) },
             onCommand: { command in
                 Task { await commands?.perform(command) }
             },
@@ -141,8 +144,8 @@ struct DashboardContainer: View {
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.allowsMultipleSelection = false
-        panel.prompt = "Choisir"
-        panel.message = "Choisissez le dossier qui contient les modèles."
+        panel.prompt = Copy.choosePanel
+        panel.message = Copy.choosePanelMessage
         if let current {
             panel.directoryURL = URL(fileURLWithPath: current, isDirectory: true)
         }

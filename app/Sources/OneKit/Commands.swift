@@ -54,10 +54,10 @@ public enum Commands {
 
     public static func label(for command: Command) -> String {
         switch command {
-        case .start: "Reprendre"
-        case .stop: "Suspendre"
-        case .cancel: "Annuler"
-        case .unload: "Décharger"
+        case .start: Copy.commandStart
+        case .stop: Copy.commandStop
+        case .cancel: Copy.cancel
+        case .unload: Copy.commandUnload
         }
     }
 

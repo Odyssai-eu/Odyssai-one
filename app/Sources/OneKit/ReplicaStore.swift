@@ -127,13 +127,13 @@ public final class ReplicaStore {
             return nil
         }
         if active.state == "verifying" {
-            return "Vérification…"
+            return Copy.replicaVerifying
         }
         guard active.bytesTotal > 0 else {
-            return "Synchronisation…"
+            return Copy.replicaSyncing
         }
         let percent = Int((Double(active.bytesDone) / Double(active.bytesTotal) * 100).rounded())
-        return "Synchronisation \(percent) %"
+        return Copy.syncPercent(percent)
     }
 
     // MARK: - Actions
@@ -161,7 +161,7 @@ public final class ReplicaStore {
     /// Rejoint la grappe du master avec le code. Un code qui n'a pas huit chiffres est refusé sans requête.
     public func join(master: Peer, code: String) async {
         guard let normalized = PairingFormat.normalize(code) else {
-            showMessage("Le code comporte 8 chiffres")
+            showMessage(Copy.codeDigits)
             return
         }
         do {

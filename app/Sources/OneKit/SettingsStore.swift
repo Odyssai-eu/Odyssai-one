@@ -139,7 +139,7 @@ public final class SettingsStore {
     public func setApiKey(_ key: String) async {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
-            showMessage("La clé d'API ne peut pas être vide")
+            showMessage(Copy.keyEmpty)
             return
         }
         do {

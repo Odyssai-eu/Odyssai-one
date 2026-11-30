@@ -79,13 +79,13 @@ public final class CommandCenter {
     /// Message du serveur pour une erreur HTTP ; « Moteur injoignable » pour une erreur de transport.
     public static func message(for error: Error) -> String {
         if let error = error as? EngineClientError, case .http(let status, _, let message, _) = error {
-            return message ?? "Erreur HTTP \(status)"
+            return message ?? Copy.httpError(status)
         }
         if let error = error as? ReplicaSetupError {
             return error.message
         }
         if error is URLError {
-            return "Moteur injoignable"
+            return Copy.engineUnreachable
         }
         return error.localizedDescription
     }

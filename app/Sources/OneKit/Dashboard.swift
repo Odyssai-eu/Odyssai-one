@@ -40,13 +40,13 @@ public struct Dashboard: Sendable, Equatable {
 
     public var statusText: String {
         switch health {
-        case .unreachable: "Moteur injoignable"
-        case .noModel: "Aucun modèle"
-        case .loading: "Chargement…"
-        case .ready: "Prêt"
-        case .busy: "En cours de génération"
-        case .error: "Erreur"
-        case .suspended: "Service suspendu"
+        case .unreachable: Copy.engineUnreachable
+        case .noModel: Copy.noModel
+        case .loading: Copy.loading
+        case .ready: Copy.ready
+        case .busy: Copy.busy
+        case .error: Copy.error
+        case .suspended: Copy.suspended
         }
     }
 
@@ -68,16 +68,16 @@ public struct Dashboard: Sendable, Equatable {
             return "—"
         }
         switch state.mode {
-        case "normal": return "Normal"
-        case "replica": return "Replica"
-        case "decision": return "Décision"
+        case "normal": return Copy.modeNormal
+        case "replica": return Copy.modeReplica
+        case "decision": return Copy.modeDecision
         default: return state.mode.isEmpty ? "—" : state.mode
         }
     }
 
     public var modelText: String {
         guard let model = state?.model, !model.isEmpty else {
-            return "aucun modèle"
+            return Copy.noModelLowercase
         }
         return model
     }
@@ -88,14 +88,14 @@ public struct Dashboard: Sendable, Equatable {
     }
 
     public var queueText: String {
-        "File : \(queueValue)"
+        Copy.queueText(queueValue)
     }
 
     public var tpsText: String {
         guard let tps = state?.tps else {
             return "—"
         }
-        return "\(FrenchNumber.oneDecimal(tps)) tok/s"
+        return "\(NumberText.oneDecimal(tps)) tok/s"
     }
 
     private var hasMemory: Bool {
@@ -111,14 +111,14 @@ public struct Dashboard: Sendable, Equatable {
             return "—"
         }
         let gibibyte = 1_073_741_824.0
-        let used = FrenchNumber.atMostOneDecimal(Double(memory.usedBytes) / gibibyte)
-        let total = FrenchNumber.atMostOneDecimal(Double(memory.totalBytes) / gibibyte)
-        return "\(used) / \(total) Go"
+        let used = NumberText.atMostOneDecimal(Double(memory.usedBytes) / gibibyte)
+        let total = NumberText.atMostOneDecimal(Double(memory.totalBytes) / gibibyte)
+        return "\(used) / \(total) \(Copy.gigabyte)"
     }
 
     /// « RAM 18,2 / 32 Go » ; « — » si la mémoire est inconnue.
     public var memoryText: String {
-        hasMemory ? "RAM \(memoryValue)" : "—"
+        hasMemory ? "\(Copy.ram) \(memoryValue)" : "—"
     }
 
     public var endpointText: String {

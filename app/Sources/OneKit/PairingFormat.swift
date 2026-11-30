@@ -4,16 +4,21 @@ import Foundation
 public enum PairingFormat {
     /// Temps restant avant l'expiration : « 9 min 05 s », « 42 s », ou « expiré » (zéro ou négatif).
     public static func remaining(expiresAt: Double, now: Double) -> String {
-        let seconds = Int((expiresAt - now).rounded(.down))
-        guard seconds > 0 else {
-            return "expiré"
+        guard !isExpired(expiresAt: expiresAt, now: now) else {
+            return Copy.expired
         }
+        let seconds = Int((expiresAt - now).rounded(.down))
         if seconds < 60 {
             return "\(seconds) s"
         }
         let minutes = seconds / 60
         let rest = seconds % 60
         return "\(minutes) min \(rest < 10 ? "0" : "")\(rest) s"
+    }
+
+    /// Vrai quand il ne reste plus une seconde entière avant l'expiration. Ne dépend pas de la langue.
+    public static func isExpired(expiresAt: Double, now: Double) -> Bool {
+        Int((expiresAt - now).rounded(.down)) <= 0
     }
 
     /// Code groupé par quatre : « 1234 5678 ». Un code qui n'a pas huit caractères est rendu tel quel.

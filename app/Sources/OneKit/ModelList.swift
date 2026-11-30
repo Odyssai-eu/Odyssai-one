@@ -44,10 +44,10 @@ public enum ModelList {
             return "—"
         }
         if bytes >= 1_000_000_000 {
-            return FrenchNumber.oneDecimal(Double(bytes) / 1_000_000_000) + " Go"
+            return NumberText.oneDecimal(Double(bytes) / 1_000_000_000) + " " + Copy.gigabyte
         }
         let megabytes = max(1, Int((Double(bytes) / 1_000_000).rounded()))
-        return "\(megabytes) Mo"
+        return "\(megabytes) " + Copy.megabyte
     }
 
     /// Mémoire vive (gibioctets, comme le tableau de bord) : « 32,0 Go ».
@@ -55,7 +55,7 @@ public enum ModelList {
         guard let bytes, bytes > 0 else {
             return "—"
         }
-        return FrenchNumber.oneDecimal(Double(bytes) / 1_073_741_824) + " Go"
+        return NumberText.oneDecimal(Double(bytes) / 1_073_741_824) + " " + Copy.gigabyte
     }
 
     // MARK: - Construction d'une ligne

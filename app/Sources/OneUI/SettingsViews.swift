@@ -44,25 +44,6 @@ public struct SettingsPanel: Sendable, Equatable {
     }
 }
 
-/// Textes de la section Réglages et de la confirmation de renouvellement, partagés par la section et la vue autonome.
-enum SettingsCopy {
-    static let renewTitle = "Renouveler la clé d'API ?"
-    static let renewMessage = "Les applications qui utilisent l'ancienne clé cesseront de fonctionner."
-    static let renew = "Renouveler"
-    static let cancel = "Annuler"
-    static let publishHelp = "Les autres appareils du réseau pourront utiliser ce Mac."
-    static let clearTitle = "Effacer la clé d'API ?"
-    static let clearMessage = "Les applications qui utilisent cette clé cesseront de fonctionner."
-    static let clear = "Effacer"
-    static let none = "Aucune"
-    static let paste = "Coller…"
-    static let save = "Enregistrer"
-    static let generate = "Générer"
-    static let publishedWithoutKey = "Publié sans clé : toute machine du réseau local peut utiliser l'API."
-    static let batchHelp = "Sert plusieurs requêtes à la fois. Le drafter est ignoré."
-    static let batchLocked = "Déchargez le modèle pour changer ce réglage."
-}
-
 /// Contenu de la confirmation de renouvellement de la clé, tel qu'une alerte native la présente.
 public struct RenewKeyConfirmView: View {
     public let onCancel: () -> Void
@@ -80,18 +61,18 @@ public struct RenewKeyConfirmView: View {
                     .font(.system(size: 30))
                     .foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(SettingsCopy.renewTitle)
+                    Text(Copy.renewKeyTitle)
                         .font(.headline)
-                    Text(SettingsCopy.renewMessage)
+                    Text(Copy.renewKeyMessage)
                         .font(.callout)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             HStack {
                 Spacer()
-                Button(SettingsCopy.cancel, action: onCancel)
+                Button(Copy.cancel, action: onCancel)
                     .keyboardShortcut(.defaultAction)
-                Button(SettingsCopy.renew, role: .destructive, action: onRenew)
+                Button(Copy.renew, role: .destructive, action: onRenew)
             }
         }
         .padding(16)
@@ -102,6 +83,9 @@ public struct RenewKeyConfirmView: View {
 /// Section « Réglages » du tableau de bord, toujours visible. Chaque interrupteur reflète la valeur reçue, jamais un état local.
 struct SettingsSection: View {
     let panel: SettingsPanel
+    /// Choix de langue affiché, et son changement : c'est un réglage de l'app, pas du moteur.
+    let language: Language
+    let onLanguage: (Language) -> Void
     /// Affiche le bandeau de redémarrage ici (faux quand la grappe l'affiche déjà).
     let showRestart: Bool
     let onLaunchAtLogin: (Bool) -> Void
@@ -134,8 +118,11 @@ struct SettingsSection: View {
          onPasteKey: @escaping (String) -> Void, onClearKey: @escaping () -> Void,
          onRestart: @escaping () -> Void,
          licensesAvailable: Bool, onOpenLicenses: @escaping () -> Void,
-         onOpenSource: @escaping () -> Void) {
+         onOpenSource: @escaping () -> Void,
+         language: Language, onLanguage: @escaping (Language) -> Void) {
         self.panel = panel
+        self.language = language
+        self.onLanguage = onLanguage
         self.showRestart = showRestart
         self.onLaunchAtLogin = onLaunchAtLogin
         self.onAutoload = onAutoload
@@ -158,21 +145,22 @@ struct SettingsSection: View {
             if showRestart {
                 RestartBanner(action: onRestart)
             }
+            languageRow
             launchRow
-            SettingToggle(title: "Recharger le dernier modèle", isOn: panel.autoload, onChange: onAutoload)
+            SettingToggle(title: Copy.reloadLastModel, isOn: panel.autoload, onChange: onAutoload)
             SettingToggle(
-                title: "Lot continu",
+                title: Copy.continuousBatch,
                 isOn: panel.batch,
                 enabled: !panel.batchLocked,
                 onChange: onBatch
             )
-            Text(panel.batchLocked ? SettingsCopy.batchLocked : SettingsCopy.batchHelp)
+            Text(panel.batchLocked ? Copy.unloadToChangeSetting : Copy.batchHelp)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
             modelsDirRow
-            SettingToggle(title: "Publier sur le réseau local", isOn: panel.published, onChange: onPublish)
-            Text(SettingsCopy.publishHelp)
+            SettingToggle(title: Copy.publishOnNetwork, isOn: panel.published, onChange: onPublish)
+            Text(Copy.publishHelp)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -185,7 +173,7 @@ struct SettingsSection: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             if panel.isUnreachable {
-                Text("Moteur injoignable")
+                Text(Copy.engineUnreachable)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -196,17 +184,17 @@ struct SettingsSection: View {
             )
             .padding(.top, 4)
         }
-        .confirmationDialog(SettingsCopy.renewTitle, isPresented: $confirmRenew, titleVisibility: .visible) {
-            Button(SettingsCopy.renew, role: .destructive, action: onRenewKey)
-            Button(SettingsCopy.cancel, role: .cancel) {}
+        .confirmationDialog(Copy.renewKeyTitle, isPresented: $confirmRenew, titleVisibility: .visible) {
+            Button(Copy.renew, role: .destructive, action: onRenewKey)
+            Button(Copy.cancel, role: .cancel) {}
         } message: {
-            Text(SettingsCopy.renewMessage)
+            Text(Copy.renewKeyMessage)
         }
-        .confirmationDialog(SettingsCopy.clearTitle, isPresented: $confirmClear, titleVisibility: .visible) {
-            Button(SettingsCopy.clear, role: .destructive, action: onClearKey)
-            Button(SettingsCopy.cancel, role: .cancel) {}
+        .confirmationDialog(Copy.clearKeyTitle, isPresented: $confirmClear, titleVisibility: .visible) {
+            Button(Copy.clear, role: .destructive, action: onClearKey)
+            Button(Copy.cancel, role: .cancel) {}
         } message: {
-            Text(SettingsCopy.clearMessage)
+            Text(Copy.clearKeyMessage)
         }
     }
 
@@ -221,10 +209,28 @@ struct SettingsSection: View {
         pasting = false
     }
 
+    /// Choix de la langue de l'interface : « Système », « Français » ou « English ».
+    private var languageRow: some View {
+        HStack(spacing: 8) {
+            Text(Copy.languageTitle)
+                .font(.callout)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Picker(Copy.languageTitle, selection: Binding(get: { language }, set: { onLanguage($0) })) {
+                Text(Copy.languageSystem).tag(Language.system)
+                Text(Copy.languageFrench).tag(Language.fr)
+                Text(Copy.languageEnglish).tag(Language.en)
+            }
+            .labelsHidden()
+            .pickerStyle(.menu)
+            .controlSize(.small)
+            .fixedSize()
+        }
+    }
+
     private var launchRow: some View {
         VStack(alignment: .leading, spacing: 2) {
             SettingToggle(
-                title: "Lancer au démarrage du Mac",
+                title: Copy.launchAtLogin,
                 isOn: panel.launchAtLogin == .enabled,
                 enabled: panel.launchAtLogin != .unavailable,
                 onChange: onLaunchAtLogin
@@ -241,10 +247,10 @@ struct SettingsSection: View {
     /// Libellé, puis chemin tronqué au milieu et « Choisir… » sur la ligne suivante.
     private var modelsDirRow: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("Dossier des modèles")
+            Text(Copy.modelsFolder)
                 .font(.callout)
             HStack(spacing: 8) {
-                Text(panel.modelsDir ?? "Non défini")
+                Text(panel.modelsDir ?? Copy.notSet)
                     .font(.caption.monospaced())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
@@ -252,7 +258,7 @@ struct SettingsSection: View {
                     .textSelection(.enabled)
                     .help(panel.modelsDir ?? "")
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Button("Choisir…", action: onChooseModelsDir)
+                Button(Copy.choose, action: onChooseModelsDir)
                     .controlSize(.small)
             }
         }
@@ -263,7 +269,7 @@ struct SettingsSection: View {
     private var keyRows: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .center, spacing: 8) {
-                Text("Clé d'API")
+                Text(Copy.apiKey)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(width: 64, alignment: .leading)
@@ -281,10 +287,10 @@ struct SettingsSection: View {
                     }
                     .buttonStyle(.borderless)
                     .fixedSize()
-                    .help(revealed ? "Masquer la clé" : "Afficher la clé")
-                    CopyButton(value: key, help: "Copier la clé")
+                    .help(revealed ? Copy.hideKey : Copy.showKey)
+                    CopyButton(value: key, help: Copy.copyKey)
                 } else {
-                    Text("Aucune clé")
+                    Text(Copy.noKey)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -292,16 +298,16 @@ struct SettingsSection: View {
             }
             HStack(spacing: 6) {
                 Spacer()
-                Button(SettingsCopy.none) {
+                Button(Copy.none) {
                     confirmClear = true
                 }
                 .controlSize(.small)
                 .disabled(panel.apiKey == nil)
-                Button(SettingsCopy.paste) {
+                Button(Copy.paste) {
                     pasting.toggle()
                 }
                 .controlSize(.small)
-                Button(SettingsCopy.generate) {
+                Button(Copy.generate) {
                     if panel.apiKey == nil {
                         onRenewKey()
                     } else {
@@ -312,14 +318,14 @@ struct SettingsSection: View {
             }
             if pasting {
                 HStack(spacing: 6) {
-                    SecureField("Clé d'API", text: $pastedKey)
+                    SecureField(Copy.apiKey, text: $pastedKey)
                         .textFieldStyle(.roundedBorder)
                         .font(.caption.monospaced())
                         .onSubmit(savePasted)
-                    Button(SettingsCopy.save, action: savePasted)
+                    Button(Copy.save, action: savePasted)
                         .controlSize(.small)
                         .disabled(pastedKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    Button(SettingsCopy.cancel) {
+                    Button(Copy.cancel) {
                         pastedKey = ""
                         pasting = false
                     }
@@ -327,7 +333,7 @@ struct SettingsSection: View {
                 }
             }
             if panel.published && panel.apiKey == nil {
-                Text(SettingsCopy.publishedWithoutKey)
+                Text(Copy.publishedWithoutKey)
                     .font(.caption)
                     .foregroundStyle(.orange)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -346,19 +352,19 @@ struct LegalRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 8) {
-                Text("Licences et sources")
+                Text(Copy.licensesAndSources)
                     .font(.callout)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                Button("Licences", action: onOpenLicenses)
+                Button(Copy.licenses, action: onOpenLicenses)
                     .buttonStyle(.link)
                     .disabled(!licensesAvailable)
-                    .help(licensesAvailable ? "Ouvrir les licences des composants tiers" : "Disponible dans l'app installée")
-                Button("Code source", action: onOpenSource)
+                    .help(licensesAvailable ? Copy.openLicenses : Copy.availableInInstalledApp)
+                Button(Copy.sourceCode, action: onOpenSource)
                     .buttonStyle(.link)
-                    .help("Ouvrir le dépôt d'Odyssai-one")
+                    .help(Copy.openRepository)
             }
             .controlSize(.small)
-            Text("Licence AGPL v3")
+            Text(Copy.agplLicense)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)

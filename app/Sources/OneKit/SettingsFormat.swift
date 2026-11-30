@@ -20,8 +20,8 @@ public enum SettingsFormat {
     /// Aide affichée sous l'interrupteur de lancement au démarrage ; nil quand il n'y a rien à dire.
     public static func loginText(_ status: LoginItemStatus) -> String? {
         switch status {
-        case .requiresApproval: "À autoriser dans Réglages Système › Général › Ouverture"
-        case .unavailable: "Disponible dans l'app installée"
+        case .requiresApproval: Copy.loginNeedsApproval
+        case .unavailable: Copy.availableInInstalledApp
         case .enabled, .disabled: nil
         }
     }

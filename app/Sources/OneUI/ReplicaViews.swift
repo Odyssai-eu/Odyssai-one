@@ -47,16 +47,6 @@ public struct ReplicaPanel: Sendable, Equatable {
     }
 }
 
-/// Textes de la confirmation de passage en mode replica, partagés par l'alerte native et la vue autonome.
-enum ReplicaCopy {
-    static let title = "Passer en mode replica ?"
-    static let message = "Ce Mac sera joignable par les autres Macs de votre réseau local. "
-        + "Une clé d'API protège l'accès. Le moteur va redémarrer."
-    static let cancel = "Annuler"
-    static let activate = "Activer"
-    static let roleLocked = "Déchargez le modèle pour changer de rôle."
-}
-
 /// Contenu de la confirmation de passage en mode replica, tel qu'une alerte native le présente.
 public struct ReplicaConfirmView: View {
     public let onCancel: () -> Void
@@ -74,18 +64,18 @@ public struct ReplicaConfirmView: View {
                     .font(.system(size: 30))
                     .foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(ReplicaCopy.title)
+                    Text(Copy.replicaModeTitle)
                         .font(.headline)
-                    Text(ReplicaCopy.message)
+                    Text(Copy.replicaModeMessage)
                         .font(.callout)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             HStack {
                 Spacer()
-                Button(ReplicaCopy.cancel, action: onCancel)
+                Button(Copy.cancel, action: onCancel)
                     .keyboardShortcut(.defaultAction)
-                Button(ReplicaCopy.activate, action: onActivate)
+                Button(Copy.activate, action: onActivate)
             }
         }
         .padding(16)
@@ -137,7 +127,7 @@ struct ReplicaSection: View {
             }
             roleRow
             if panel.roleLocked {
-                Text(ReplicaCopy.roleLocked)
+                Text(Copy.unloadToChangeRole)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -163,11 +153,11 @@ struct ReplicaSection: View {
 
     private var roleRow: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Text("Rôle")
+            Text(Copy.role)
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .frame(width: 64, alignment: .leading)
-            Picker("Rôle", selection: Binding(
+            Picker(Copy.role, selection: Binding(
                 get: { panel.role },
                 set: { value in
                     if value != panel.role {
@@ -175,13 +165,13 @@ struct ReplicaSection: View {
                     }
                 }
             )) {
-                Text("Master").tag("master")
-                Text("Replica").tag("replica")
+                Text(Copy.master).tag("master")
+                Text(Copy.replica).tag("replica")
             }
             .pickerStyle(.segmented)
             .labelsHidden()
             .disabled(panel.roleLocked)
-            .help(panel.roleLocked ? ReplicaCopy.roleLocked : "")
+            .help(panel.roleLocked ? Copy.unloadToChangeRole : "")
         }
     }
 
@@ -190,11 +180,11 @@ struct ReplicaSection: View {
     private var masterContent: some View {
         VStack(alignment: .leading, spacing: 8) {
             pairingBlock
-            Text("Replicas")
+            Text(Copy.replicas)
                 .font(.caption.bold())
                 .foregroundStyle(.secondary)
             if panel.rows.isEmpty {
-                Text("Aucun replica")
+                Text(Copy.replicaNone)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
@@ -213,18 +203,19 @@ struct ReplicaSection: View {
                     .font(.system(.title2, design: .monospaced).weight(.semibold))
                     .textSelection(.enabled)
                 TimelineView(.periodic(from: .now, by: 1)) { context in
-                    let left = PairingFormat.remaining(expiresAt: pairing.expiresAt,
-                                                       now: context.date.timeIntervalSince1970)
-                    Text(left == "expiré" ? "Code expiré" : "valable encore \(left)")
+                    let now = context.date.timeIntervalSince1970
+                    let expired = PairingFormat.isExpired(expiresAt: pairing.expiresAt, now: now)
+                    let left = PairingFormat.remaining(expiresAt: pairing.expiresAt, now: now)
+                    Text(expired ? Copy.codeExpired : Copy.codeValidFor(left))
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .monospacedDigit()
                 }
-                Button("Nouveau code", action: onNewCode)
+                Button(Copy.newCode, action: onNewCode)
                     .controlSize(.small)
             }
         } else {
-            Button("Code d'appairage", action: onNewCode)
+            Button(Copy.pairingCode, action: onNewCode)
                 .controlSize(.small)
         }
     }
@@ -237,15 +228,15 @@ struct ReplicaSection: View {
 
     private var joinContent: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("Masters découverts")
+            Text(Copy.mastersFound)
                 .font(.caption.bold())
                 .foregroundStyle(.secondary)
             if panel.masters.isEmpty {
-                Text("Aucun master trouvé sur le réseau")
+                Text(Copy.noMasterFound)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else {
-                Picker("Master", selection: $selectedMaster) {
+                Picker(Copy.master, selection: $selectedMaster) {
                     ForEach(panel.masters) { peer in
                         Text("\(peer.name) (\(peer.host))").tag(Optional(peer.name))
                     }
@@ -254,7 +245,7 @@ struct ReplicaSection: View {
                 .labelsHidden()
             }
             HStack(spacing: 8) {
-                Text("Code")
+                Text(Copy.code)
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .frame(width: 64, alignment: .leading)
@@ -262,7 +253,7 @@ struct ReplicaSection: View {
                     .textFieldStyle(.roundedBorder)
                     .font(.body.monospaced())
             }
-            Button("Rejoindre") {
+            Button(Copy.join) {
                 if let peer = selectedPeer {
                     onJoin(peer, code)
                 }
@@ -275,22 +266,22 @@ struct ReplicaSection: View {
 
     private var pairedContent: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Grappe \(panel.cluster)")
+            Text(Copy.clusterName(panel.cluster))
                 .font(.caption.bold())
             if let syncText = panel.syncText {
                 Text(syncText)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            Button("Quitter la grappe", role: .destructive) {
+            Button(Copy.leaveCluster, role: .destructive) {
                 confirmLeave = true
             }
             .controlSize(.small)
-            .confirmationDialog("Quitter la grappe ?", isPresented: $confirmLeave, titleVisibility: .visible) {
-                Button("Quitter la grappe", role: .destructive, action: onLeave)
-                Button("Annuler", role: .cancel) {}
+            .confirmationDialog(Copy.leaveClusterQuestion, isPresented: $confirmLeave, titleVisibility: .visible) {
+                Button(Copy.leaveCluster, role: .destructive, action: onLeave)
+                Button(Copy.cancel, role: .cancel) {}
             } message: {
-                Text("Ce Mac ne fera plus partie de la grappe.")
+                Text(Copy.leaveClusterDetail)
             }
         }
     }
@@ -304,11 +295,11 @@ struct RestartBanner: View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
-            Text("Redémarrage du moteur nécessaire")
+            Text(Copy.restartNeeded)
                 .font(.caption)
                 .lineLimit(2)
             Spacer(minLength: 4)
-            Button("Redémarrer", action: action)
+            Button(Copy.restart, action: action)
                 .controlSize(.small)
         }
         .padding(8)

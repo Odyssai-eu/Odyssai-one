@@ -1,3 +1,4 @@
+import OneKit
 import AppKit
 import SwiftUI
 
@@ -32,7 +33,7 @@ struct MetricTile: View {
     var monospaced = false
     /// Texte copié par le bouton ; nil : pas de bouton.
     var copyValue: String?
-    var copyHelp = "Copier la valeur"
+    var copyHelp = Copy.copyValue
 
     var body: some View {
         Card {

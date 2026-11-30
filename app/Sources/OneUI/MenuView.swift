@@ -37,8 +37,8 @@ public struct MenuView: View {
             header
             if let dashboard {
                 VStack(alignment: .leading, spacing: 6) {
-                    InfoRow(label: "Modèle", value: dashboard.modelText)
-                    InfoRow(label: "Débit", value: dashboard.tpsText)
+                    InfoRow(label: Copy.model, value: dashboard.modelText)
+                    InfoRow(label: Copy.throughput, value: dashboard.tpsText)
                     EndpointRow(text: dashboard.endpointText, endpoint: dashboard.state?.endpoint ?? "")
                 }
                 if let error = dashboard.errorText {
@@ -52,7 +52,7 @@ public struct MenuView: View {
                 EngineStatusView(state: engine, onRestart: onRestart)
             }
             Button(action: onOpenDashboard) {
-                Text("Tableau de bord…")
+                Text(Copy.openDashboard)
                     .frame(maxWidth: .infinity)
             }
             .buttonStyle(.borderedProminent)

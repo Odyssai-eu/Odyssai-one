@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import OneKit
 import OneUI
 import SwiftUI
 
@@ -13,8 +14,16 @@ enum OneSnapshot {
         _ = NSApplication.shared
         NSApplication.shared.setActivationPolicy(.accessory)
 
-        guard CommandLine.arguments.count == 2 else {
-            fail("usage : OneSnapshot <dossier de sortie>")
+        // Langue des textes : fr par défaut ; `en` pour les captures anglaises (à écrire dans un autre dossier).
+        guard CommandLine.arguments.count == 2 || CommandLine.arguments.count == 3 else {
+            fail("usage : OneSnapshot <dossier de sortie> [fr|en]")
+        }
+        if CommandLine.arguments.count == 3 {
+            switch CommandLine.arguments[2] {
+            case "fr": Copy.setLanguage(.fr)
+            case "en": Copy.setLanguage(.en)
+            default: fail("langue inconnue : \(CommandLine.arguments[2]) (fr ou en)")
+            }
         }
         let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
         do {

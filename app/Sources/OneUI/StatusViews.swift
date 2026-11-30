@@ -36,7 +36,7 @@ public struct EngineStatusView: View {
                 }
                 .frame(height: 120)
                 HStack {
-                    Button("Relancer le serveur", action: onRestart)
+                    Button(Copy.restartEngine, action: onRestart)
                         .buttonStyle(.bordered)
                         .controlSize(.regular)
                     Spacer()
@@ -78,7 +78,7 @@ struct ActivityList: View {
 
     var body: some View {
         if events.isEmpty {
-            Text("Aucune activité")
+            Text(Copy.noActivity)
                 .font(.caption)
                 .foregroundStyle(.secondary)
         } else {
@@ -105,11 +105,11 @@ struct ActivityList: View {
 extension EngineState {
     var label: String {
         switch self {
-        case .stopped: "Arrêté"
-        case .starting: "Démarrage…"
-        case .running: "En service"
-        case .restarting: "Redémarrage…"
-        case .failed: "En panne"
+        case .stopped: Copy.engineStopped
+        case .starting: Copy.engineStarting
+        case .running: Copy.engineRunning
+        case .restarting: Copy.engineRestarting
+        case .failed: Copy.engineFailed
         }
     }
 
