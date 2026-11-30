@@ -28,12 +28,13 @@ entitlement.
 
 ## Regles
 
-- **`engine/vendor/` ne se modifie jamais a la main.** C'est une copie d'OdyssAI-X figee par
-  `scripts/sync_core.py`, verifiee par `engine/tests/test_vendor.py`. Un amenagement de modele se
-  corrige dans OdyssAI-X, puis se rapatrie.
-  `engine/vendor/think.py` est genere : `sync_core.py` extrait la logique think de `api.py`
-  d'OdyssAI-X (symboles de `THINK_SEEDS` et leurs dependances). `engine/one/` n'ecrit aucune
-  table de balises.
+- **`engine/vendor/` est du code d'Odyssai-one.** Il contient le runner mlx-lm (`runner.py`), la table
+  des balises think (`think.py`), les amenagements de modeles (`mlx_models/`, `patches/`) et le serveur
+  de decision (`decision/`). Il se corrige ici et se teste ici. Origine : repris d'OdyssAI-X@2ce345f le
+  2026-11-30 ; le depot d'origine est fige depuis, il n'y a plus de synchronisation.
+  `think.py` est un fichier source, plus un fichier genere. `engine/one/` n'ecrit aucune table de
+  balises. Le dossier reste exclu de ruff (`extend-exclude` dans `pyproject.toml`) : reformater
+  5 000 lignes noierait l'historique.
 - **Pas de distribue.** Ni tensor/pipeline parallel, ni JACCL, ni RDMA, ni SSH entre machines.
 - **Le serveur n'importe ni mlx ni transformers.** Seul le runner les charge : la RAM hors poids reste
   celle du runner.

@@ -25,11 +25,11 @@ est cree s'il manque. En mode replica, un Mac recoit le modele de son master, au
 
 | Chemin | Contenu |
 |---|---|
-| `engine/vendor/` | coeur moteur copie d'OdyssAI-X (`scripts/sync_core.py`), jamais modifie a la main |
+| `engine/vendor/` | coeur moteur : runner mlx-lm, balises think, amenagements de modeles, serveur de decision. Repris d'OdyssAI-X le 2026-11-30, se corrige et se teste ici |
 | `engine/one/` | code propre a Odyssai-one : superviseur du runner, serveur HTTP, replica |
 | `engine/tests/` | tests pytest, sans chargement de modele |
 | `app/` | app menu bar Swift |
-| `scripts/` | vendorisation, build de l'app, dmg |
+| `scripts/` | build de l'app, dmg, licences |
 
 ## Controles
 

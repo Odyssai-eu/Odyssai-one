@@ -1,6 +1,6 @@
-"""Modele de decision : sonde du dossier et serveur `decision_serve.py` (vendorise, jamais modifie ici).
+"""Modele de decision : sonde du dossier et serveur `decision_serve.py` (`engine/vendor/decision/`).
 
-Aucune logique de modele ici : le format, le backend et les routes viennent du serveur vendorise.
+Aucune logique de modele dans ce fichier : le format, le backend et les routes viennent de ce serveur.
 """
 
 from __future__ import annotations

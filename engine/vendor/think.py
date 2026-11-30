@@ -1,6 +1,6 @@
-"""Logique think d'OdyssAI-X, extraite de `scripts/api.py` par `scripts/sync_core.py`.
+"""Logique think : table des balises par modele et decoupe du raisonnement.
 
-Fichier GENERE : ne pas modifier. Un correctif se fait dans `api.py` puis se rapatrie.
+Fichier source d'Odyssai-one (repris d'OdyssAI-X@2ce345f le 2026-11-30) : un correctif se fait ici.
 """
 
 from __future__ import annotations
