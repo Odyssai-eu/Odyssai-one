@@ -68,6 +68,7 @@ private struct FakeEngine {
         echo started >> '\(dir)/runs'
         printf '%s\\n' "$PYTHONPATH" > '\(dir)/env'
         printf '%s\\n' "$ODYSSAI_ONE_PYTHON_MLXVLM" >> '\(dir)/env'
+        printf '%s\\n' "$PYTHONDONTWRITEBYTECODE" >> '\(dir)/env'
         printf '%s\\n' "$@" > '\(dir)/args'
         exec /usr/bin/python3 '\(dir)/server.py' "$@"
 
@@ -172,7 +173,7 @@ struct EngineProcessTests {
         #expect(kill(pid, 0) != 0)
     }
 
-    @Test("PYTHONPATH et ODYSSAI_ONE_PYTHON_MLXVLM reçus par l'enfant")
+    @Test("PYTHONPATH, ODYSSAI_ONE_PYTHON_MLXVLM et PYTHONDONTWRITEBYTECODE reçus par l'enfant")
     func childEnvironment() async throws {
         let fake = try FakeEngine.make()
         defer { fake.remove() }
@@ -190,6 +191,8 @@ struct EngineProcessTests {
         #expect(lines.count >= 2)
         #expect(lines.first == fake.directory.path)
         #expect(lines.dropFirst().first == "/opt/mlx/python")
+        // Sans cette variable, Python écrit des `.pyc` dans le bundle et casse le sceau de signature.
+        #expect(lines.dropFirst(2).first == "1")
         await engine.stop()
     }
 

@@ -140,6 +140,9 @@ public final class EngineProcess {
         process.arguments = ["-m", "one.server", "--port", String(port)]
         var environment = ProcessInfo.processInfo.environment
         environment["PYTHONPATH"] = location.engine.path
+        // Python n'écrit jamais dans le bundle : un `.pyc` ajouté après la signature casse le sceau de l'app.
+        // Le serveur transmet son environnement au runner et au serveur de décision, qui en héritent.
+        environment["PYTHONDONTWRITEBYTECODE"] = "1"
         if let mlxvlmPython = location.mlxvlmPython {
             environment["ODYSSAI_ONE_PYTHON_MLXVLM"] = mlxvlmPython.path
         }
