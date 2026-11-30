@@ -336,13 +336,13 @@ else
   install_models "$PY_VLM"
 fi
 
-step 7 "Moteur : engine/one et engine/vendor (sans __pycache__, sans engine/tests)"
+step 7 "Moteur : engine/one, engine/vendor et engine/vlm (sans __pycache__, sans engine/tests)"
 if [ "$DRY_RUN" -eq 1 ]; then
-  say "[dry-run] cp -R engine/one engine/vendor vers $RES/engine/"
+  say "[dry-run] cp -R engine/one engine/vendor engine/vlm vers $RES/engine/"
   say "[dry-run] cp VERSION vers $RES/VERSION (engine/one/__init__.py lit VERSION a parents[2] de son fichier)"
 else
   mkdir -p "$RES/engine"
-  cp -R "$ROOT/engine/one" "$ROOT/engine/vendor" "$RES/engine/"
+  cp -R "$ROOT/engine/one" "$ROOT/engine/vendor" "$ROOT/engine/vlm" "$RES/engine/"
   find "$RES/engine" -type d -name __pycache__ -prune -exec rm -rf {} +
   find "$RES/engine" -type f -name '*.pyc' -delete
   # engine/one/__init__.py lit VERSION a parents[2] de son fichier : dans le depot c'est la racine, dans le
@@ -368,7 +368,9 @@ fi
 step 10 "Verification d'import avant signature (environnement vide)"
 check_import "$PY_MAIN/bin/python3.12" "import mlx.core, mlx_lm, transformers, numpy, tiktoken; import mlx_lm.models.glm5_next"
 if [ "$SKIP_MLXVLM" -eq 0 ]; then
-  check_import "$PY_VLM/bin/python3.12" "import mlx.core, mlx_vlm, mlx_vlm.server.cli, mlx_lm, mlx_audio, mlx_embeddings, transformers"
+  # Le runner mlx-vlm (engine/vlm/runner_vlm.py) est charge tel qu'embarque, avec les modules mlx-vlm qu'il
+  # n'importe qu'au chargement d'un modele (drafters, generation, gabarit, outils).
+  check_import "$PY_VLM/bin/python3.12" "import mlx.core, mlx_vlm, mlx_vlm.server.cli, mlx_lm, mlx_audio, mlx_embeddings, transformers; import mlx_vlm.generate, mlx_vlm.prompt_utils, mlx_vlm.speculative.drafters, mlx_vlm.tools.registry; import runpy; runpy.run_path('$RES/engine/vlm/runner_vlm.py', run_name='controle')"
 fi
 
 step 11 "Signature (hardened runtime, Mach-O un par un)"

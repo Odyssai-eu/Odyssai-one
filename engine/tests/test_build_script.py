@@ -204,3 +204,18 @@ def test_uninstall_targets_py_vlm_never_py_main():
     for line in lines:
         assert "$PY_VLM" in line
         assert "$PY_MAIN" not in line
+
+
+def test_bundle_carries_the_vlm_runner_and_the_second_python_loads_it():
+    text = SCRIPT.read_text(encoding="utf-8")
+    assert 'cp -R "$ROOT/engine/one" "$ROOT/engine/vendor" "$ROOT/engine/vlm" "$RES/engine/"' in text
+    lines = [line for line in text.splitlines() if re.search(r'^\s*check_import "\$PY_VLM/', line)]
+    assert len(lines) == 1
+    assert "engine/vlm/runner_vlm.py" in lines[0]
+    for module in (
+        "mlx_vlm.speculative.drafters",
+        "mlx_vlm.generate",
+        "mlx_vlm.prompt_utils",
+        "mlx_vlm.tools",
+    ):
+        assert module in lines[0], f"{module} absent de la verification d'import de PY_VLM"
