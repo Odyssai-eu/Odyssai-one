@@ -122,3 +122,21 @@ def test_k2_any_close_tag_ends_thinking_at_any_effort(effort, close, size):
     assert (reasoning_text, content_text) == ("Bref.\n", "391")
     for piece in emitted:
         assert "<" not in piece and ">" not in piece, piece
+
+
+GEMMA = "mlx-community/gemma-4-e4b-it-6bit"  # le modele ecrit lui-meme <|channel>thought ... <channel|>
+GEMMA_TEXT = "<|channel>thought\n17:05 + 1h50 = 18:55<channel|>Le train arrive à 18:55."
+
+
+@pytest.mark.parametrize("size", [1, 3, len(GEMMA_TEXT)])
+@pytest.mark.parametrize("enable_thinking", [None, True])
+def test_gemma4_thought_channel_goes_to_reasoning(size, enable_thinking):
+    splitter = reasoning.Splitter(GEMMA, enable_thinking)
+    reasoning_text, content_text, _ = run(splitter, cut(GEMMA_TEXT, size))
+    assert reasoning_text == "\n17:05 + 1h50 = 18:55"
+    assert content_text == "Le train arrive à 18:55."
+
+
+def test_gemma4_answer_without_thought_stays_whole():
+    splitter = reasoning.Splitter(GEMMA, False)
+    assert run(splitter, cut("Le train arrive à 18:55.", 2))[:2] == ("", "Le train arrive à 18:55.")

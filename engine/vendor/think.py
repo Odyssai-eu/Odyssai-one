@@ -70,6 +70,10 @@ _THINK_MARKERS = {
     # Mistral-Large-4: [THINK]…[/THINK], written by the model itself (the
     # template prefills nothing, chat_template.jinja checked 2026-10-30).
     "mistral-large-4": ("[THINK]", "[/THINK]"),
+    # Gemma 4: <|channel>thought\n…<channel|>ANSWER, written by the model itself
+    # when thinking is on; nothing when it is off (gemma-4-e4b-it-6bit, checked
+    # 2026-11-30 through the mlx-vlm runner of Odyssai-one).
+    "gemma-4": ("<|channel>thought", "<channel|>"),
     # K2-Horizon: the template prefills <ifm|think> (effort high, its default);
     # medium and low use <ifm|think_fast> / <ifm|think_faster> — see
     # _model_think_markers (checked 2026-11-01, "…</ifm|think>391" in content).
@@ -156,6 +160,9 @@ def _seed_in_think(model_id: Optional[str], enable_thinking) -> bool:
         return False
     # Mistral-Large-4 writes its own [THINK]; same rule.
     if "mistral-large-4" in (model_id or "").lower():
+        return False
+    # Gemma 4 writes its own <|channel>thought; same rule.
+    if "gemma-4" in (model_id or "").lower():
         return False
     return True
 
@@ -260,6 +267,10 @@ _MODELS_AUTO_OPEN_THINK = ("minimax", "qwen3.5", "qwen3.6", "step-3.7", "step3p7
                            # qui partait tel quel dans `content` (vérifié 2026-10-30,
                            # « [THINK]17 × 23 = 391.[/THINK]17 × 23 = 391. »).
                            "mistral-large-4",
+                           # Gemma 4 : <|channel>thought…<channel|> écrit par le
+                           # modèle, qui partait tel quel dans `content` (vérifié
+                           # 2026-11-30, Odyssai-one). Honore enable_thinking.
+                           "gemma-4",
                            # K2-Horizon : le template pré-ouvre <ifm|think> ;
                            # raisonnement + </ifm|think> partaient dans `content`
                            # (vérifié 2026-11-01 sur Argo).
