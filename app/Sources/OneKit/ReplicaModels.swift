@@ -156,9 +156,11 @@ public struct EngineConfig: Codable, Sendable, Equatable {
     public var published: Bool
     /// Dossier des modèles (`models_dir`), chemin absolu ; nil si le serveur ne l'a pas rendu.
     public var modelsDir: String?
+    /// Lot continu (`batch`) : le runner de conversation sert plusieurs requêtes à la fois. Faux si absent.
+    public var batch: Bool
 
     public init(mode: String = "normal", host: String = "127.0.0.1", port: Int = 8686, autoload: Bool = false,
-                apiKeySet: Bool = false, published: Bool = false, modelsDir: String? = nil) {
+                apiKeySet: Bool = false, published: Bool = false, modelsDir: String? = nil, batch: Bool = false) {
         self.mode = mode
         self.host = host
         self.port = port
@@ -166,10 +168,11 @@ public struct EngineConfig: Codable, Sendable, Equatable {
         self.apiKeySet = apiKeySet
         self.published = published
         self.modelsDir = modelsDir
+        self.batch = batch
     }
 
     private enum CodingKeys: String, CodingKey {
-        case mode, host, port, autoload, published
+        case mode, host, port, autoload, published, batch
         case apiKeySet = "api_key_set"
         case modelsDir = "models_dir"
     }
@@ -183,6 +186,7 @@ public struct EngineConfig: Codable, Sendable, Equatable {
         apiKeySet = try container.decodeIfPresent(Bool.self, forKey: .apiKeySet) ?? false
         published = try container.decodeIfPresent(Bool.self, forKey: .published) ?? false
         modelsDir = try container.decodeIfPresent(String.self, forKey: .modelsDir)
+        batch = try container.decodeIfPresent(Bool.self, forKey: .batch) ?? false
     }
 }
 

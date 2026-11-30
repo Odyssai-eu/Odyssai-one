@@ -98,13 +98,15 @@ class FakeNode:
         self.delay = 0.0
         self.down = False
         self.current: str | None = None
+        # Mode lot du dernier `/cluster/load` recu, rendu dans l'etat comme un vrai replica.
+        self.batch = False
 
     def next_sync(self) -> dict:
         return _take(self.sync.get(self.current, [dict(DONE)]))
 
     def next_state(self) -> dict:
         if self.runner is None:
-            return {"runner": "ready", "model": self.current, "error": None}
+            return {"runner": "ready", "model": self.current, "batch": self.batch, "error": None}
         return _take(self.runner)
 
 
@@ -157,6 +159,7 @@ class FakeNet:
                 self.spy.append((node.name, view["phase"], view["bytes_done"]))
             return 200, node.next_sync()
         if method == "POST" and path == "/cluster/load":
+            node.batch = bool((body or {}).get("batch", False))
             return node.load_post
         if method == "GET" and path == "/cluster/state":
             return 200, node.next_state()
@@ -230,7 +233,7 @@ def test_nominal_sequence_syncs_then_loads_then_is_ready(fleet_env):
     assert without_state == [("POST", "/cluster/sync")] + [("GET", "/cluster/sync")] * 3 + [
         ("POST", "/cluster/load")
     ]
-    assert [c.body for c in calls if c.path == "/cluster/load"] == [{"id": MODEL}]
+    assert [c.body for c in calls if c.path == "/cluster/load"] == [{"id": MODEL, "batch": False}]
     assert (calls[-1].method, calls[-1].path) == ("GET", "/cluster/state")
     assert ("R1", "syncing", 40) in net.spy and ("R1", "syncing", 80) in net.spy
     assert error_of(registry, "R1") is None
@@ -366,7 +369,7 @@ def test_a_new_request_cancels_the_running_sequence(fleet_env):
     # L'ancienne s'arrete avant que la nouvelle ne parle au replica : plus aucun appel pour elle apres.
     assert max(old_index) < min(new_index)
     assert count(net, "R1", "POST", "/cluster/load") == 1
-    assert [c.body for c in net.calls if c.path == "/cluster/load"] == [{"id": NEW}]
+    assert [c.body for c in net.calls if c.path == "/cluster/load"] == [{"id": NEW, "batch": False}]
 
 
 def test_unload_all_cancels_sequences_and_unloads_every_ok_replica(fleet_env):
@@ -392,6 +395,31 @@ def test_a_replica_that_appears_while_a_model_is_wanted_gets_it(fleet_env):
     net.add("R1")
     registry.poll_once()
     wait_until(lambda: phase_of(registry, "R1") == "ready", "R1 pret apres son apparition")
+
+
+def test_the_batch_mode_of_the_master_is_sent_to_each_replica(fleet_env):
+    net, registry, fleet = fleet_env()
+    net.add("R1")
+    net.add("R2")
+    registry.poll_once()
+    fleet.propagate(MODEL, TOTAL, batch=True)
+    wait_until(
+        lambda: phase_of(registry, "R1") == "ready" and phase_of(registry, "R2") == "ready",
+        "R1 et R2 prets en lot",
+    )
+    loads = [c for c in net.calls if c.path == "/cluster/load"]
+    assert sorted(c.name for c in loads) == ["R1", "R2"]
+    assert all(c.body == {"id": MODEL, "batch": True} for c in loads)
+
+
+def test_a_replica_that_appears_later_gets_the_batch_mode_wanted(fleet_env):
+    net, registry, fleet = fleet_env()
+    registry.poll_once()
+    fleet.propagate(MODEL, TOTAL, batch=True)
+    net.add("R1")
+    registry.poll_once()
+    wait_until(lambda: phase_of(registry, "R1") == "ready", "R1 pret apres son apparition")
+    assert [c.body for c in net.calls if c.path == "/cluster/load"] == [{"id": MODEL, "batch": True}]
 
 
 def test_an_error_replica_is_not_relaunched_but_a_reappearing_one_is(fleet_env):
@@ -659,3 +687,14 @@ def test_role_does_not_change_while_a_model_is_loaded(node):
             assert engine.config.role == other
         finally:
             engine.shutdown()
+
+
+def test_shows_compares_the_batch_mode_too():
+    from one.replicas import _shows
+
+    state = {"runner": "ready", "model": "m", "batch": True}
+    assert _shows(state, "m", True)
+    assert not _shows(state, "m", False)
+    # Un replica d'une version sans `batch` dans son etat : il ne montre jamais le mode lot.
+    assert not _shows({"runner": "ready", "model": "m"}, "m", True)
+    assert _shows({"runner": "ready", "model": "m"}, "m", False)

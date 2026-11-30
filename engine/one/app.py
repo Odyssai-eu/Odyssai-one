@@ -261,6 +261,10 @@ def _default_runner_factory(path: str) -> Runner:
     return Runner(*runner_command(sys.executable, path))
 
 
+def _default_batch_runner_factory(path: str) -> Runner:
+    return Runner(*runner_command(sys.executable, path, batch=True))
+
+
 def _default_drafter_runner_factory(python: str, path: str, draft: str) -> Runner:
     return Runner(*drafter_runner_command(python, path, draft))
 
@@ -316,6 +320,7 @@ class Engine:
         decision_probe: Callable[[str], dict] | None = None,
         drafter_runner_factory: Callable[[str, str, str], Runner] | None = None,
         embed_runner_factory: Callable[[str, str], Runner] | None = None,
+        batch_runner_factory: Callable[[str], Runner] | None = None,
     ):
         self.config = config
         # Fichier ou la configuration est ecrite. None : rien n'est ecrit sur disque.
@@ -338,6 +343,8 @@ class Engine:
         self.runner_factory = runner_factory or _default_runner_factory
         # Modele avec drafter : runner mlx-vlm (python, dossier du modele, dossier du drafter).
         self._drafter_runner_factory = drafter_runner_factory or _default_drafter_runner_factory
+        # Lot continu : runner mlx-lm en mode lot, pour un modele de conversation (drafter ignore).
+        self._batch_runner_factory = batch_runner_factory or _default_batch_runner_factory
         self.load_timeout_s = load_timeout_s
         self._ram_bytes = ram_bytes or models.ram_bytes
         self.activity = Activity()
@@ -464,7 +471,14 @@ class Engine:
             "targets": self.dispatcher.targets() if self.dispatching() else [],
             "drafter": self._drafter_state(runner),
             "embeddings": self._embeddings_state(),
+            "batch": self._batch_state(runner),
         }
+
+    def _batch_state(self, runner: Runner | DecisionServer | None) -> bool:
+        """Mode lot du runner de conversation charge ; faux sans runner de conversation."""
+        if runner is None or isinstance(runner, DecisionServer):
+            return False
+        return runner.batch
 
     def _embeddings_state(self) -> dict | None:
         """Etat du modele d'embeddings, ou None sans processus ni erreur."""
@@ -817,20 +831,25 @@ class Engine:
         publish: Any = _UNSET,
         api_key: Any = _UNSET,
         models_dir: Any = _UNSET,
+        batch: Any = _UNSET,
     ) -> None:
         """Applique les reglages donnes (absents = inchanges) et sauve une seule fois.
 
         Tout est valide avant la moindre modification : une valeur refusee ne change rien.
         `api_key` None efface la cle ; une chaine est retiree de ses espaces de bord et stockee ainsi.
         La cle est facultative, meme pour publier. `models_dir` : chemin du dossier des modeles, effet
-        immediat, sans redemarrage. Leve ValueError (message pour le client) si la demande est invalide.
+        immediat, sans redemarrage. `batch` : lot continu ; il ne change qu'a vide (leve `Busy` si un
+        modele est charge ou en chargement et que la valeur change). Leve ValueError (message pour le
+        client) si la demande est invalide.
         """
-        if all(value is _UNSET for value in (autoload, publish, api_key, models_dir)):
-            raise ValueError("au moins une clé requise : autoload, publish, api_key ou models_dir")
+        if all(value is _UNSET for value in (autoload, publish, api_key, models_dir, batch)):
+            raise ValueError("au moins une clé requise : autoload, publish, api_key, models_dir ou batch")
         if autoload is not _UNSET and not isinstance(autoload, bool):
             raise ValueError("autoload : un booléen attendu")
         if publish is not _UNSET and not isinstance(publish, bool):
             raise ValueError("publish : un booléen attendu")
+        if batch is not _UNSET and not isinstance(batch, bool):
+            raise ValueError("batch : un booléen attendu")
         if api_key is not _UNSET and api_key is not None:
             if not isinstance(api_key, str):
                 raise ValueError("api_key : une chaîne non vide, ou null")
@@ -839,6 +858,12 @@ class Engine:
                 raise ValueError("api_key : une chaîne non vide, ou null")
         folder = None if models_dir is _UNSET else _models_dir_path(models_dir)
         with self._lock:
+            changes_batch = batch is not _UNSET and batch != self.config.batch
+            if changes_batch and (self._loading or self.runner is not None):
+                raise Busy(
+                    "un modèle est chargé ou en cours de chargement : "
+                    "le décharger avant de changer ce réglage"
+                )
             host = self.config.host
             if publish is not _UNSET:
                 host = PUBLISHED_HOST if publish else LOCAL_HOST
@@ -854,6 +879,8 @@ class Engine:
                 self.config.models_dir = folder
             if autoload is not _UNSET:
                 self.config.autoload = autoload
+            if batch is not _UNSET:
+                self.config.batch = batch
             self.config.host = host
             self.config.api_key = key
             self._save_config()
@@ -1015,14 +1042,16 @@ class Engine:
             self.config.embeddings_model = None
             self._save_config()
 
-    def load(self, ref: str, force: bool = False, allow_code: bool = False) -> str:
+    def load(self, ref: str, force: bool = False, allow_code: bool = False, batch: bool | None = None) -> str:
         """Lance le chargement en arriere-plan et rend tout de suite l'id du modele.
 
         `ref` : id de la liste locale, ou chemin d'un dossier de modele. La sonde classe le dossier selon le
         mode (`LoadRefused` si ce n'est pas le bon mode ou format). Refuse (`TooLarge`) un modele
         qui ne tient pas dans la RAM, sauf avec `force`. Refuse (`UntrustedCode`) un modele dont le code
         n'est pas au registre de confiance (empreinte courante), sauf avec `allow_code`. Tous ces controles
-        precedent tout changement d'etat.
+        precedent tout changement d'etat. `batch` : mode lot pour ce chargement ; None prend le reglage
+        `config.batch`. Le lot ne concerne qu'un modele de conversation : embeddings et decision chargent
+        comme avant.
         """
         path = models.resolve(self.config.models_dir, ref)
         if path is None:
@@ -1036,9 +1065,11 @@ class Engine:
         if refusal is not None:
             raise CompressedTensorsRefused(refusal)
         decision_target = self._decision_target(path)
+        batch_mode = (self.config.batch if batch is None else batch) and decision_target is None
         # Modele de generation avec drafter : (interpreteur mlx-vlm, dossier du drafter), resolu une fois ici.
+        # En lot, le modele passe par le runner mlx-lm : le drafter est ignore.
         drafter: tuple[str, str] | None = None
-        draft_dir = models.drafter_dir(path) if decision_target is None else None
+        draft_dir = models.drafter_dir(path) if decision_target is None and not batch_mode else None
         if draft_dir is not None:
             python_mlxvlm = self.decision_pythons.get("mlxvlm")
             if python_mlxvlm is None:
@@ -1067,7 +1098,7 @@ class Engine:
             self.activity.add("load", {"model": model_id})
             self._thread = threading.Thread(
                 target=self._load_worker,
-                args=(str(path), model_id, ref, allow_code, decision_target, drafter),
+                args=(str(path), model_id, ref, allow_code, decision_target, drafter, batch_mode),
                 daemon=True,
             )
             self._thread.start()
@@ -1081,6 +1112,7 @@ class Engine:
         allow_code: bool,
         decision_target: tuple[str, int] | None,
         drafter: tuple[str, str] | None = None,
+        batch: bool = False,
     ) -> None:
         loaded = False
         try:
@@ -1101,7 +1133,9 @@ class Engine:
                 old.stop()
                 self.activity.add("unload", {"model": old_id})
             if decision_target is None:
-                if drafter is None:
+                if batch:
+                    runner = self._batch_runner_factory(path)
+                elif drafter is None:
                     runner = self.runner_factory(path)
                 else:
                     runner = self._drafter_runner_factory(drafter[0], path, drafter[1])
@@ -1136,7 +1170,7 @@ class Engine:
         # Hors du chargement : le manifeste peut hacher de gros fichiers, sans bloquer un load ni un unload.
         # Un modele de decision ne part jamais vers les replicas.
         if loaded and self.config.role == "master" and decision_target is None:
-            self._propagate(Path(path))
+            self._propagate(Path(path), batch)
 
     def _shareable_id(self, path: Path) -> str | None:
         """Id du modele de `models_dir` installe a `path`, ou None : le master ne sert que ceux-la."""
@@ -1146,8 +1180,9 @@ class Engine:
                 return item["id"]
         return None
 
-    def _propagate(self, path: Path) -> None:
-        """Master : pousse le modele charge vers les replicas. Erreur d'E/S : journal, replicas refuses."""
+    def _propagate(self, path: Path, batch: bool = False) -> None:
+        """Master : pousse le modele charge vers les replicas, avec son mode lot effectif. Erreur d'E/S :
+        journal, replicas refuses."""
         try:
             shareable = self._shareable_id(path)
             if shareable is None:
@@ -1157,7 +1192,7 @@ class Engine:
             with self._lock:
                 still_loaded = self.loaded() and self.model_id == shareable
             if still_loaded:
-                self.fleet.propagate(shareable, total)
+                self.fleet.propagate(shareable, total, batch=batch)
         except OSError as err:
             self.activity.add("error", {"message": f"propagation vers les replicas impossible : {err}"})
             self.fleet.refuse("manifest_unreadable")

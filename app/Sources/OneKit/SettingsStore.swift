@@ -25,6 +25,8 @@ public final class SettingsStore {
     public private(set) var launchAtLogin: LoginItemStatus
     /// Rechargement du dernier modèle au lancement du serveur. Vrai par défaut, comme côté serveur.
     public private(set) var autoload = true
+    /// Lot continu : le runner de conversation sert plusieurs requêtes à la fois. Faux par défaut.
+    public private(set) var batch = false
     /// Le serveur écoute sur le réseau local (effectif après redémarrage).
     public private(set) var published = false
     /// Dossier des modèles, chemin absolu, tel que le serveur le rend.
@@ -68,6 +70,7 @@ public final class SettingsStore {
             let key = try await get(APIKeyResponse.self, "/admin/api-key").apiKey
             let state = try await get(ServerState.self, "/admin/state")
             autoload = config.autoload
+            batch = config.batch
             published = config.published
             modelsDir = config.modelsDir
             apiKey = key
@@ -94,6 +97,16 @@ public final class SettingsStore {
         do {
             let config = try await post(EngineConfig.self, "/admin/config", body: ["autoload": enabled])
             autoload = config.autoload
+        } catch {
+            showError(error)
+        }
+    }
+
+    /// Change le lot continu. Le serveur refuse (409) tant qu'un modèle est chargé : le message est affiché.
+    public func setBatch(_ enabled: Bool) async {
+        do {
+            let config = try await post(EngineConfig.self, "/admin/config", body: ["batch": enabled])
+            batch = config.batch
         } catch {
             showError(error)
         }

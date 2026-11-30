@@ -22,7 +22,7 @@ MODEL_ID = "qwen3-0.6b"
 
 def _fake_runner() -> SimpleNamespace:
     """Runner factice : les champs que l'Engine lit, sans processus."""
-    return SimpleNamespace(state="ready", queue_depth=2, last_tps=41.5)
+    return SimpleNamespace(state="ready", queue_depth=2, last_tps=41.5, batch=False)
 
 
 def _call(url: str, method: str = "GET", body: bytes | None = None):
@@ -94,6 +94,7 @@ def test_admin_state_without_runner(start_server):
         "targets": [],
         "drafter": None,
         "embeddings": None,
+        "batch": False,
     }
     status, state = _json(base + "/admin/state")
     # restart_required et endpoint : couverts dans test_auth.py.
@@ -121,6 +122,7 @@ def test_admin_state_with_runner_and_error(start_server):
         "targets": [],
         "drafter": None,
         "embeddings": None,
+        "batch": False,
     }
     status, state = _json(base + "/admin/state")
     # restart_required et endpoint : couverts dans test_auth.py.

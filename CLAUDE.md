@@ -38,7 +38,7 @@ entitlement.
 - **Pas de distribue.** Ni tensor/pipeline parallel, ni JACCL, ni RDMA, ni SSH entre machines.
 - **Le serveur n'importe ni mlx ni transformers.** Seul le runner les charge : la RAM hors poids reste
   celle du runner.
-- **Le runner sert une requete a la fois** (`RUNNER_BATCH=0`). Le serveur met les requetes en file.
+- **Le runner sert une requete a la fois** par defaut (`RUNNER_BATCH=0`) ; le serveur met les requetes en file. Avec le reglage `batch` (« Lot continu », faux par defaut) le runner mlx-lm en mene 8 de front (`RUNNER_BATCH=1`), sans drafter ; le master impose son mode aux replicas.
 - **Aucun test ne charge un modele.** Les tests pilotent un faux runner qui parle le meme JSONL.
 - **Pas de Rust.** Mesure faite, il n'apporte rien ici.
 - Version dans `VERSION`, visible dans l'app ; build selon le skill `build`.

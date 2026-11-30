@@ -39,6 +39,15 @@ struct CommandsTests {
         }
     }
 
+    @Test("lot continu seulement sans modèle chargé, comme le rôle")
+    func canChangeBatch() {
+        #expect(Commands.canChangeBatch(for: nil) == false)
+        #expect(Commands.canChangeBatch(for: state(server: "running", runner: "absent")))
+        for runner in ["loading", "ready", "busy", "stopping", "error"] {
+            #expect(Commands.canChangeBatch(for: state(server: "running", runner: runner)) == false)
+        }
+    }
+
     @Test("changement de mode seulement sans modèle chargé")
     func canChangeMode() {
         #expect(Commands.canChangeMode(for: nil) == false)

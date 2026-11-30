@@ -27,7 +27,7 @@ from one.cluster_auth import signed_request
 # Echecs consecutifs avant qu'un replica passe `unreachable`.
 UNREACHABLE_AFTER = 3
 # Champs de l'etat recopies depuis `/cluster/state`.
-STATE_FIELDS = ("runner", "model", "queue", "tps", "free_disk_bytes", "ram_bytes")
+STATE_FIELDS = ("runner", "model", "batch", "queue", "tps", "free_disk_bytes", "ram_bytes")
 # Attente maximale de `stop()`. Une passe deja en cours finit en arriere-plan (thread daemon).
 STOP_WAIT_S = 0.9
 POLL_THREAD_NAME = "replica-poll"
@@ -340,6 +340,7 @@ class _Ended(Exception):
 class _Job:
     name: str
     model_id: str
+    batch: bool = False
     cancel: threading.Event = field(default_factory=threading.Event)
     thread: threading.Thread | None = None
 
@@ -366,8 +367,13 @@ def _count(value: Any, default: int) -> int:
     return value if type(value) is int else default
 
 
-def _shows(view: dict, model_id: str) -> bool:
-    return view.get("runner") in LOADED_RUNNERS and view.get("model") == model_id
+def _shows(view: dict, model_id: str, batch: bool = False) -> bool:
+    """Vrai si l'etat montre `model_id` charge dans le mode lot voulu (`batch` absent de l'etat : faux)."""
+    return (
+        view.get("runner") in LOADED_RUNNERS
+        and view.get("model") == model_id
+        and bool(view.get("batch")) == batch
+    )
 
 
 class Fleet:
@@ -399,8 +405,8 @@ class Fleet:
         self.timeout_s = timeout_s
         self._lock = threading.Lock()
         self._jobs: dict[str, _Job] = {}
-        # Modele que le master veut sur ses replicas, avec sa taille : None tant que rien n'est voulu.
-        self._wanted: tuple[str, int] | None = None
+        # Modele voulu par le master sur ses replicas : (id, taille, mode lot), ou None si rien n'est voulu.
+        self._wanted: tuple[str, int, bool] | None = None
 
     def _signed_call(self, peer: dict, method: str, path: str, body: dict | None) -> tuple[int, dict]:
         secret = self._secret()
@@ -410,13 +416,14 @@ class Fleet:
 
     # --- ordres du master ----------------------------------------------------------------------------
 
-    def propagate(self, model_id: str, total_bytes: int) -> None:
-        """Le master a charge `model_id` (`total_bytes` octets) : sequence pour chaque replica `ok`."""
+    def propagate(self, model_id: str, total_bytes: int, batch: bool = False) -> None:
+        """Le master a charge `model_id` (`total_bytes` octets, mode lot `batch`) : sequence pour chaque
+        replica `ok`."""
         with self._lock:
-            self._wanted = (model_id, total_bytes)
+            self._wanted = (model_id, total_bytes, batch)
             for view in self._registry.list():
                 if view["status"] == "ok":
-                    self._start_locked(view, model_id, total_bytes)
+                    self._start_locked(view, model_id, total_bytes, batch)
 
     def refuse(self, reason: str) -> None:
         """Modele non servable : rien n'est voulu, chaque replica `ok` passe en erreur."""
@@ -470,12 +477,12 @@ class Fleet:
 
     def reconcile(self) -> None:
         """A chaque tour du registre : lance la sequence des replicas `ok` en `idle` (apparus, ou remis en
-        `idle`) ; repasse en `idle` un replica `ready` qui ne montre plus le modele voulu. Un `error` n'est
-        jamais relance ici."""
+        `idle`) ; repasse en `idle` un replica `ready` qui ne montre plus le modele voulu dans le mode lot
+        voulu. Un `error` n'est jamais relance ici."""
         with self._lock:
             if self._wanted is None:
                 return
-            model_id, total = self._wanted
+            model_id, total, batch = self._wanted
             for view in self._registry.list():
                 name, phase = view["name"], view["phase"]
                 if view["status"] != "ok" or name in self._jobs:
@@ -483,23 +490,23 @@ class Fleet:
                 if phase in ("syncing", "loading"):
                     # Sequence absente sans phase finale (arret interrompu) : repartira au tour suivant.
                     self._registry.set_phase(name, "idle")
-                elif phase == "ready" and not _shows(view, model_id):
+                elif phase == "ready" and not _shows(view, model_id, batch):
                     # Un sondage parti avant le passage a `ready` montre encore l'ancien etat : on attend
                     # un etat demande apres, sinon le replica serait recharge pour rien.
                     if self._registry.state_is_fresh(name):
                         self._registry.set_phase(name, "idle")
                 elif phase == "idle":
-                    self._start_locked(view, model_id, total)
+                    self._start_locked(view, model_id, total, batch)
 
     # --- sequences -----------------------------------------------------------------------------------
 
-    def _start_locked(self, view: dict, model_id: str, total: int) -> None:
+    def _start_locked(self, view: dict, model_id: str, total: int, batch: bool = False) -> None:
         """Lance la sequence d'un replica, en annulant celle qui tourne. Sous `_lock`."""
         name = view["name"]
         previous = self._jobs.get(name)
         if previous is not None:
             previous.cancel.set()
-        job = _Job(name, model_id)
+        job = _Job(name, model_id, batch)
         self._jobs[name] = job
         job.thread = threading.Thread(
             target=self._run,
@@ -579,7 +586,7 @@ class Fleet:
             if state in ("error", "cancelled"):
                 self._fail(job, str(obj.get("error") or state))
         # 2. Chargement : le replica charge le modele qu'il vient de recevoir.
-        status, obj = self._ask(job, peer, "POST", "/cluster/load", {"id": model_id})
+        status, obj = self._ask(job, peer, "POST", "/cluster/load", {"id": model_id, "batch": job.batch})
         if status is None:
             self._fail(job, "unreachable")
         if not _ok(status):
@@ -600,7 +607,7 @@ class Fleet:
             failures = 0
             if obj.get("runner") == "error":
                 self._fail(job, str(obj.get("error") or "erreur du runner"))
-            if _shows(obj, model_id):
+            if _shows(obj, model_id, job.batch):
                 self._mark(job, "ready")
                 return
 

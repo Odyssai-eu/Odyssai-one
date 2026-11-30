@@ -21,6 +21,10 @@ enum SettingsScenarios {
         DashboardScenarios.snapshot("dashboard-settings", section: .settings, dashboard: dashboard, settings: SettingsPanel(
             launchAtLogin: .enabled, autoload: true, published: true, modelsDir: folder, apiKey: key
         ), licensesAvailable: true),
+        // Lot continu verrouille : un modele est charge, l'interrupteur est desactive et l'aide le dit.
+        DashboardScenarios.snapshot("dashboard-settings-batch-locked", section: .settings, dashboard: dashboard, settings: SettingsPanel(
+            launchAtLogin: .enabled, autoload: true, batch: true, batchLocked: true, published: false, modelsDir: folder, apiKey: nil
+        ), licensesAvailable: true),
         DashboardScenarios.snapshot("dashboard-settings-restart", section: .settings, dashboard: dashboard, settings: SettingsPanel(
             launchAtLogin: .requiresApproval, autoload: false, published: true, modelsDir: folder, apiKey: key,
             needsRestart: true

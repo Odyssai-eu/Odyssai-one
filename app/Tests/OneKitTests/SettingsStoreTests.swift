@@ -52,11 +52,11 @@ private final class RestartProbe: @unchecked Sendable {
 }
 
 private func configBody(autoload: Bool = false, published: Bool = false, apiKeySet: Bool = false,
-                        modelsDir: String = "/Users/test/models") -> [String: Any] {
+                        modelsDir: String = "/Users/test/models", batch: Bool = false) -> [String: Any] {
     [
         "mode": "normal", "host": published ? "0.0.0.0" : "127.0.0.1", "port": 8686,
         "autoload": autoload, "model": NSNull(), "api_key_set": apiKeySet, "published": published,
-        "models_dir": modelsDir,
+        "models_dir": modelsDir, "batch": batch,
     ]
 }
 
@@ -189,6 +189,42 @@ struct SettingsStoreTests {
         #expect(last.body["autoload"] as? Bool == true)
         #expect(store.autoload)
         #expect(store.lastError == nil)
+    }
+
+    @Test("setBatch(true) envoie batch et reflète la réponse")
+    func batchSendsAndReflects() async throws {
+        let server = try await startServer(settingsRoutes().merging([
+            "POST /admin/config": .init(status: 200, body: configBody(batch: true)),
+        ]) { _, new in new })
+        defer { server.stop() }
+        let store = makeStore(server)
+        await store.refresh()
+        #expect(!store.batch)
+
+        await store.setBatch(true)
+
+        let last = try #require(server.requests().last)
+        #expect(last.line == "POST /admin/config")
+        #expect(last.body["batch"] as? Bool == true)
+        #expect(store.batch)
+        #expect(store.lastError == nil)
+    }
+
+    @Test("setBatch refusé pendant un chargement (409) : lastError, valeur inchangée")
+    func batchRefusedWhileLoaded() async throws {
+        let server = try await startServer(settingsRoutes().merging([
+            "POST /admin/config": .init(status: 409, body: ["error": ["type": "busy",
+                "message": "un modèle est chargé ou en cours de chargement : le décharger avant de changer ce réglage"]]
+                as [String: Any]),
+        ]) { _, new in new })
+        defer { server.stop() }
+        let store = makeStore(server)
+        await store.refresh()
+
+        await store.setBatch(true)
+
+        #expect(store.lastError == "un modèle est chargé ou en cours de chargement : le décharger avant de changer ce réglage")
+        #expect(!store.batch)
     }
 
     @Test("setAutoload refusé : lastError, valeur inchangée")
@@ -493,6 +529,14 @@ struct SettingsResponseTests {
         #expect(config.apiKeySet)
         #expect(config.published)
         #expect(!config.autoload)
+    }
+
+    @Test("GET /admin/config : lot continu absent, faux ; présent, sa valeur")
+    func configBatch() throws {
+        let absent = try decode(EngineConfig.self, #"{"mode": "normal", "autoload": true}"#)
+        #expect(absent.batch == false)
+        let present = try decode(EngineConfig.self, #"{"mode": "normal", "batch": true}"#)
+        #expect(present.batch)
     }
 
     @Test("POST /admin/config {autoload: true} : la réponse reflète autoload")

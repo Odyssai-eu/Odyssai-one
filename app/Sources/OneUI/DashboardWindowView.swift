@@ -64,6 +64,8 @@ public struct DashboardWindowView: View {
     public var onLeave: () -> Void
     public var onLaunchAtLogin: (Bool) -> Void
     public var onAutoload: (Bool) -> Void
+    /// Lot continu (« Lot continu » dans les réglages).
+    public var onBatch: (Bool) -> Void
     /// « Choisir… » à côté du dossier des modèles.
     public var onChooseModelsDir: () -> Void
     public var onPublish: (Bool) -> Void
@@ -108,6 +110,7 @@ public struct DashboardWindowView: View {
         onLeave: @escaping () -> Void = {},
         onLaunchAtLogin: @escaping (Bool) -> Void = { _ in },
         onAutoload: @escaping (Bool) -> Void = { _ in },
+        onBatch: @escaping (Bool) -> Void = { _ in },
         onChooseModelsDir: @escaping () -> Void = {},
         onPublish: @escaping (Bool) -> Void = { _ in },
         onRenewKey: @escaping () -> Void = {},
@@ -145,6 +148,7 @@ public struct DashboardWindowView: View {
         self.onLeave = onLeave
         self.onLaunchAtLogin = onLaunchAtLogin
         self.onAutoload = onAutoload
+        self.onBatch = onBatch
         self.onChooseModelsDir = onChooseModelsDir
         self.onPublish = onPublish
         self.onRenewKey = onRenewKey
@@ -453,6 +457,7 @@ public struct DashboardWindowView: View {
                     pasteOpened: settingsPasteOpened,
                     onLaunchAtLogin: onLaunchAtLogin,
                     onAutoload: onAutoload,
+                    onBatch: onBatch,
                     onChooseModelsDir: onChooseModelsDir,
                     onPublish: onPublish,
                     onRenewKey: onRenewKey,

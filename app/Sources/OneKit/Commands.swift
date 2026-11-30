@@ -43,6 +43,11 @@ public enum Commands {
         canChangeMode(for: state)
     }
 
+    /// Le lot continu ne change que sans modèle chargé ni en cours de chargement, comme côté serveur.
+    public static func canChangeBatch(for state: ServerState?) -> Bool {
+        canChangeMode(for: state)
+    }
+
     public static func path(for command: Command) -> String {
         "/admin/\(command.rawValue)"
     }

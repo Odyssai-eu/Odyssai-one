@@ -5,6 +5,10 @@ import SwiftUI
 public struct SettingsPanel: Sendable, Equatable {
     public var launchAtLogin: LoginItemStatus
     public var autoload: Bool
+    /// Lot continu ; faux tant que le moteur ne l'a pas rendu.
+    public var batch: Bool
+    /// Vrai quand un modèle est chargé : le lot ne peut pas changer.
+    public var batchLocked: Bool
     public var published: Bool
     /// Dossier des modèles ; nil tant que le moteur ne l'a pas rendu.
     public var modelsDir: String?
@@ -18,6 +22,8 @@ public struct SettingsPanel: Sendable, Equatable {
     public init(
         launchAtLogin: LoginItemStatus = .disabled,
         autoload: Bool = true,
+        batch: Bool = false,
+        batchLocked: Bool = false,
         published: Bool = false,
         modelsDir: String? = nil,
         apiKey: String? = nil,
@@ -27,6 +33,8 @@ public struct SettingsPanel: Sendable, Equatable {
     ) {
         self.launchAtLogin = launchAtLogin
         self.autoload = autoload
+        self.batch = batch
+        self.batchLocked = batchLocked
         self.published = published
         self.modelsDir = modelsDir
         self.apiKey = apiKey
@@ -51,6 +59,8 @@ enum SettingsCopy {
     static let save = "Enregistrer"
     static let generate = "Générer"
     static let publishedWithoutKey = "Publié sans clé : toute machine du réseau local peut utiliser l'API."
+    static let batchHelp = "Sert plusieurs requêtes à la fois. Le drafter est ignoré : une requête seule est plus lente."
+    static let batchLocked = "Déchargez le modèle pour changer ce réglage."
 }
 
 /// Contenu de la confirmation de renouvellement de la clé, tel qu'une alerte native la présente.
@@ -96,6 +106,7 @@ struct SettingsSection: View {
     let showRestart: Bool
     let onLaunchAtLogin: (Bool) -> Void
     let onAutoload: (Bool) -> Void
+    let onBatch: (Bool) -> Void
     let onChooseModelsDir: () -> Void
     let onPublish: (Bool) -> Void
     /// « Générer » : tire une nouvelle clé (confirmée ici si une clé existe déjà).
@@ -117,6 +128,7 @@ struct SettingsSection: View {
 
     init(panel: SettingsPanel, showRestart: Bool, revealed: Bool, pasteOpened: Bool = false,
          onLaunchAtLogin: @escaping (Bool) -> Void, onAutoload: @escaping (Bool) -> Void,
+         onBatch: @escaping (Bool) -> Void,
          onChooseModelsDir: @escaping () -> Void,
          onPublish: @escaping (Bool) -> Void, onRenewKey: @escaping () -> Void,
          onPasteKey: @escaping (String) -> Void, onClearKey: @escaping () -> Void,
@@ -127,6 +139,7 @@ struct SettingsSection: View {
         self.showRestart = showRestart
         self.onLaunchAtLogin = onLaunchAtLogin
         self.onAutoload = onAutoload
+        self.onBatch = onBatch
         self.onChooseModelsDir = onChooseModelsDir
         self.onPublish = onPublish
         self.onRenewKey = onRenewKey
@@ -147,6 +160,16 @@ struct SettingsSection: View {
             }
             launchRow
             SettingToggle(title: "Recharger le dernier modèle", isOn: panel.autoload, onChange: onAutoload)
+            SettingToggle(
+                title: "Lot continu",
+                isOn: panel.batch,
+                enabled: !panel.batchLocked,
+                onChange: onBatch
+            )
+            Text(panel.batchLocked ? SettingsCopy.batchLocked : SettingsCopy.batchHelp)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
             modelsDirRow
             SettingToggle(title: "Publier sur le réseau local", isOn: panel.published, onChange: onPublish)
             Text(SettingsCopy.publishHelp)

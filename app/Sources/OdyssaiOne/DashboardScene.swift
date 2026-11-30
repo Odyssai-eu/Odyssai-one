@@ -58,6 +58,12 @@ struct DashboardContainer: View {
                     await settings?.refresh()
                 }
             },
+            onBatch: { enabled in
+                Task {
+                    await settings?.setBatch(enabled)
+                    await settings?.refresh()
+                }
+            },
             onChooseModelsDir: {
                 guard let path = Self.pickModelsDirectory(current: settings?.modelsDir) else {
                     return
@@ -165,6 +171,8 @@ struct DashboardContainer: View {
         return SettingsPanel(
             launchAtLogin: store.launchAtLogin,
             autoload: store.autoload,
+            batch: store.batch,
+            batchLocked: !Commands.canChangeBatch(for: engine.dashboardModel?.dashboard.state),
             published: store.published,
             modelsDir: store.modelsDir,
             apiKey: store.apiKey,

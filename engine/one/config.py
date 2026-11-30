@@ -42,6 +42,8 @@ class Config:
     port: int = 8686
     host: str = "127.0.0.1"
     autoload: bool = True
+    # Lot continu : le runner de conversation sert plusieurs requetes a la fois (voir supervisor).
+    batch: bool = False
     api_key: str | None = None
     models_dir: Path = field(default_factory=default_models_dir)
     role: str = "replica"
@@ -53,6 +55,8 @@ def _validate(cfg: Config) -> None:
         raise ValueError(f"mode invalide : {cfg.mode!r} (attendu : {', '.join(MODES)})")
     if cfg.role not in ROLES:
         raise ValueError(f"role invalide : {cfg.role!r} (attendu : {', '.join(ROLES)})")
+    if not isinstance(cfg.batch, bool):
+        raise ValueError(f"batch invalide : {cfg.batch!r} (attendu : booleen)")
     if isinstance(cfg.port, bool) or not isinstance(cfg.port, int):
         raise ValueError(f"port invalide : {cfg.port!r} (attendu : entier)")
     if not 1 <= cfg.port <= 65535:

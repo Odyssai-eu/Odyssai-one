@@ -22,20 +22,25 @@ STDERR_TAIL = 20
 # Delai court accorde aux fils lecteurs pour finir (EOF) avant de fermer les tubes restants.
 STOP_GRACE_S = 2
 TERMINAL_EVENTS = ("done", "error")
+# Nombre de generations menees de front par le runner en mode lot (continuous batching).
+BATCH_SIZE = 8
 
 
 class RunnerError(Exception):
     """Le runner est mort avant `ready`, ou n'a pas repondu dans le delai."""
 
 
-def runner_command(python: str, model_path: str | Path) -> tuple[list[str], dict[str, str]]:
-    """Commande et environnement du runner reel, en single-node."""
+def runner_command(
+    python: str, model_path: str | Path, batch: bool = False
+) -> tuple[list[str], dict[str, str]]:
+    """Commande et environnement du runner reel, en single-node. `batch` : mode lot du runner."""
     env = {
         "MLX_WORLD_SIZE": "1",  # sans cette valeur le runner part en distribue
         "MLX_RANK": "0",
         "RUNNER_MODEL": str(Path(model_path).expanduser().resolve()),
         "RUNNER_MODE": "tensor",
-        "RUNNER_BATCH": "0",
+        "RUNNER_BATCH": "1" if batch else "0",
+        "RUNNER_BATCH_SIZE": str(BATCH_SIZE),
         "HF_HUB_OFFLINE": "1",
         "MLX_METAL_FAST_SYNCH": "1",
     }
@@ -92,6 +97,8 @@ class Runner:
     def __init__(self, command: list[str], env: dict[str, str]):
         self.command = command
         self.env = dict(env)
+        # Nombre de `gen` envoyes au runner en meme temps : 1, ou BATCH_SIZE en mode lot.
+        self.slots = BATCH_SIZE if self.batch else 1
         self.state = "absent"
         self._proc: subprocess.Popen[str] | None = None
         self._lock = threading.RLock()
@@ -101,12 +108,17 @@ class Runner:
         self._threads: list[threading.Thread] = []
         # File de generation, protegee par `_lock`. `_queues` contient toute requete non terminee,
         # active ou en attente ; chacune a sa propre queue d'evenements.
-        self._active: str | None = None
+        self._active: set[str] = set()
         self._waiting: collections.deque[dict] = collections.deque()
         self._queues: dict[str, queue.Queue[dict]] = {}
         self._last_tps: float | None = None
         # Evenement `ready` du processus courant, ou None. Protege par `_lock`.
         self._ready_event: dict | None = None
+
+    @property
+    def batch(self) -> bool:
+        """Vrai si ce runner tourne en mode lot (`RUNNER_BATCH=1` dans son environnement)."""
+        return self.env.get("RUNNER_BATCH") == "1"
 
     @property
     def alive(self) -> bool:
@@ -208,7 +220,7 @@ class Runner:
             self._liberer(self._proc)  # ancien processus : `alive` faux, il est donc recolte
         with self._lock:
             self._events, self._stderr = [], []
-            self._active = None
+            self._active = set()
             self._waiting.clear()
             self._queues.clear()
             self._last_tps = None
@@ -326,31 +338,36 @@ class Runner:
         rien envoyer, et son iterateur rend un seul `done` `cancelled`. Id inconnu : rien.
         """
         with self._lock:
-            target = self._active if request_id is None else request_id
-            if target is None:
+            if request_id is None:
+                for target in list(self._active):
+                    if not self._send({"cmd": "cancel", "id": target}):
+                        self.state = "error"
+                        self._fail_all("runner died")
+                        return
                 return
-            if target == self._active:
-                if not self._send({"cmd": "cancel", "id": target}):
+            if request_id in self._active:
+                if not self._send({"cmd": "cancel", "id": request_id}):
                     self.state = "error"
                     self._fail_all("runner died")
                 return
             for req in self._waiting:
-                if req["id"] == target:
+                if req["id"] == request_id:
                     self._waiting.remove(req)
-                    q = self._queues.pop(target)
-                    q.put({"event": "done", "id": target, "finish_reason": "cancelled"})
+                    q = self._queues.pop(request_id)
+                    q.put({"event": "done", "id": request_id, "finish_reason": "cancelled"})
                     return
 
     def _advance(self) -> None:
-        """Lance la requete suivante si rien n'est actif. Appele sous `_lock`."""
-        if self._active is None and self._waiting:
+        """Lance les requetes suivantes tant qu'il reste une place active. Appele sous `_lock`."""
+        while len(self._active) < self.slots and self._waiting:
             req = self._waiting.popleft()
-            self._active = req["id"]
+            self._active.add(req["id"])
             self.state = "busy"
             if not self._send({"cmd": "gen", **req}):
                 self.state = "error"
                 self._fail_all("runner died")
-        elif self._active is None and self.state == "busy":
+                return
+        if not self._active and self.state == "busy":
             self.state = "ready"
 
     def _dispatch(self, event: dict) -> None:
@@ -364,8 +381,8 @@ class Runner:
         if event.get("event") in TERMINAL_EVENTS:
             # Etat mis a jour avant le terminal : le consommateur ne voit jamais un `ready` en retard.
             del self._queues[rid]
-            if rid == self._active:
-                self._active = None
+            if rid in self._active:
+                self._active.discard(rid)
                 self._advance()
         q.put(event)
 
@@ -376,7 +393,7 @@ class Runner:
         """
         pending = list(self._queues.items())
         self._queues.clear()
-        self._active = None
+        self._active = set()
         self._waiting.clear()
         for rid, q in pending:
             q.put({"event": "error", "id": rid, "error": message})

@@ -126,7 +126,7 @@ def _admin_api_key_new(handler: RequestHandler) -> None:
 
 
 # Seuls reglages modifiables par POST /admin/config.
-CONFIG_KEYS = ("autoload", "publish", "api_key", "models_dir")
+CONFIG_KEYS = ("autoload", "publish", "api_key", "models_dir", "batch")
 
 
 def _admin_config_set(handler: RequestHandler) -> None:
@@ -141,6 +141,9 @@ def _admin_config_set(handler: RequestHandler) -> None:
         handler.server.engine.update_config(**body)
     except ValueError as err:
         send_error_json(handler, 400, "invalid_request_error", str(err))
+        return
+    except Busy as err:
+        send_error_json(handler, 409, "busy", str(err))
         return
     send_json(handler, 200, handler.server.engine.public_config())
 
@@ -162,10 +165,15 @@ def _admin_load(handler: RequestHandler) -> None:
     _start_load(handler, model, force, allow_code)
 
 
-def _start_load(handler: RequestHandler, model: str, force: bool, allow_code: bool) -> None:
-    """Lance un chargement : 202 si accepte, codes d'erreur communs a `/admin/load` et `/cluster/load`."""
+def _start_load(
+    handler: RequestHandler, model: str, force: bool, allow_code: bool, batch: bool | None = None
+) -> None:
+    """Lance un chargement : 202 si accepte, codes d'erreur communs a `/admin/load` et `/cluster/load`.
+
+    `batch` None : le reglage `config.batch` du serveur ; un booleen l'impose pour ce chargement.
+    """
     try:
-        model_id = handler.server.engine.load(model, force=force, allow_code=allow_code)
+        model_id = handler.server.engine.load(model, force=force, allow_code=allow_code, batch=batch)
     except ValueError as err:
         send_error_json(handler, 400, "invalid_request_error", str(err))
         return
@@ -227,12 +235,18 @@ def _cluster_load(handler: RequestHandler) -> None:
     if engine.config.role != "replica":
         send_error_json(handler, 409, "not_replica", "seul un replica charge un modèle reçu du master")
         return
-    model_id = (handler.body or {}).get("id")
+    body = handler.body or {}
+    model_id = body.get("id")
     local_ids = {item["id"] for item in models.scan(engine.config.models_dir)}
     if not isinstance(model_id, str) or model_id not in local_ids:
         send_error_json(handler, 400, "invalid_request_error", "id : modèle de la liste locale requis")
         return
-    _start_load(handler, model_id, False, False)
+    # Mode lot voulu par le master ; absent : faux, le reglage du replica ne s'applique pas.
+    batch = body.get("batch", False)
+    if not isinstance(batch, bool):
+        send_error_json(handler, 400, "invalid_request_error", "batch : un booléen attendu")
+        return
+    _start_load(handler, model_id, False, False, batch)
 
 
 def _cluster_unload(handler: RequestHandler) -> None:
@@ -928,6 +942,8 @@ ROUTES: dict[tuple[str, str], Callable[[RequestHandler], None]] = {
 
 class _Server(ThreadingHTTPServer):
     engine: Engine
+    # File d'attente de connexions (defaut de la bibliotheque : 5, trop court pour le lot).
+    request_queue_size = 512
 
 
 class RequestHandler(BaseHTTPRequestHandler):
