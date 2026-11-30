@@ -30,6 +30,10 @@ CODE_CONFIG_FILES = (
     "processor_config.json",
     "preprocessor_config.json",
 )
+# Dossier d'un drafter speculatif (MTP, DFlash, ...) : propriete du modele. Un `drafter/config.json`
+# present = un drafter.
+# Son code et ses configurations entrent dans l'empreinte et le test de code, comme ceux de la racine.
+DRAFTER_DIR = "drafter"
 
 
 # Familles stock dont le runner MLX ne decode pas un checkpoint compressed-tensors (FP8, ...) :
@@ -89,6 +93,20 @@ def _read_config(folder: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def drafter_dir(path: Path) -> Path | None:
+    """`<path>/drafter` si ce dossier contient un `config.json` (un drafter), sinon None."""
+    folder = Path(path) / DRAFTER_DIR
+    return folder if (folder / "config.json").is_file() else None
+
+
+def drafter_info(path: Path) -> dict | None:
+    """None sans drafter, sinon `{"model_type": ...}` lu dans `drafter/config.json` (None si illisible)."""
+    folder = drafter_dir(path)
+    if folder is None:
+        return None
+    return {"model_type": _read_config(folder).get("model_type")}
+
+
 def sha256_file(path: Path, cancel: threading.Event | None = None) -> str:
     """Empreinte sha256 hexadecimale. `cancel` (optionnel) est lu entre deux blocs ; s'il est pose, leve
     `HashCancelled`."""
@@ -143,26 +161,41 @@ def _json_object(path: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def _config_paths(root: Path) -> list[Path]:
+    """Configurations de code du modele : celles de la racine, puis celles de `drafter/`."""
+    return [root / name for name in CODE_CONFIG_FILES] + [
+        root / DRAFTER_DIR / name for name in CODE_CONFIG_FILES
+    ]
+
+
 def has_custom_code(path: Path) -> bool:
-    """Vrai si le modele embarque du code Python : un `*.py`, ou un `auto_map` a la racine d'une config."""
+    """Vrai si le modele embarque du code Python : un `*.py` (drafter compris), ou un `auto_map` dans une
+    configuration de code, a la racine ou dans `drafter/`."""
     root = Path(path)
     if code_files(root):
         return True
     return any(
-        (data := _json_object(root / name)) is not None and "auto_map" in data for name in CODE_CONFIG_FILES
+        (data := _json_object(config)) is not None and "auto_map" in data for config in _config_paths(root)
     )
 
 
 def code_digest(path: Path) -> str:
     """Empreinte du code d'un modele : sha256 hexadecimal de la liste triee `<chemin>\\t<sha256>` par fichier.
 
-    Fichiers : tous les `*.py` (`code_files`) et les `CODE_CONFIG_FILES` presents a la racine. Changer un
-    de ces fichiers change l'empreinte ; les poids, `mode.txt` et le reste n'y entrent pas.
+    Fichiers : tous les `*.py` (`code_files`) et les `CODE_CONFIG_FILES` presents a la racine, puis les
+    memes configurations dans `drafter/` (cle `drafter/<nom>`). Changer un de ces fichiers change
+    l'empreinte ; les poids, `mode.txt` et le reste n'y entrent pas. Sans `drafter/`, la liste est celle
+    d'avant.
     Leve OSError si un fichier listé devient illisible.
     """
     root = Path(path)
     rows = [(rel, sha256_file(root / rel)) for rel in code_files(root)]
     rows += [(name, sha256_file(root / name)) for name in CODE_CONFIG_FILES if (root / name).is_file()]
+    rows += [
+        (f"{DRAFTER_DIR}/{name}", sha256_file(root / DRAFTER_DIR / name))
+        for name in CODE_CONFIG_FILES
+        if (root / DRAFTER_DIR / name).is_file()
+    ]
     text = "".join(f"{rel}\t{digest}\n" for rel, digest in sorted(rows))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -179,6 +212,7 @@ def _entry(folder: Path, model_id: str, trusted: Callable[[Path], bool] | None) 
         "quantization": config.get("quantization"),
         "custom_code": custom,
         "trusted": (not custom) or (trusted is not None and bool(trusted(folder))),
+        "drafter": drafter_info(folder),
     }
 
 

@@ -10,7 +10,11 @@ Trois processus au plus sur un Mac :
 1. **L'app Swift** (`app/`) : menu bar, lance et surveille le serveur, ne fait aucune inference.
 2. **Le serveur** (`engine/one/`) : Python, bibliotheque standard seule pour le HTTP (pas de FastAPI,
    pas de pydantic). Traduit HTTP en JSONL pour le runner, filtre les balises think, tient l'etat.
-3. **Le runner** (`engine/vendor/runner.py`) : charge le modele, genere. Lance avec `MLX_WORLD_SIZE=1`.
+3. **Le runner** : charge le modele, genere. Un seul vit a la fois, deux runners possibles :
+   `engine/vendor/runner.py` (mlx-lm, premier Python, `MLX_WORLD_SIZE=1`) par defaut, et
+   `engine/vlm/runner_vlm.py` (mlx-vlm, second Python `ODYSSAI_ONE_PYTHON_MLXVLM`) pour un modele dont le
+   dossier contient `drafter/config.json`. Regle : un drafter est une propriete du modele, sans reglage
+   de chargement ni table d'association.
 
 Faits mesures (Qwen3-0.6B-4bit, MacBook M5) : le runner tourne seul sans orchestrateur ; il rend les
 tool calls parses dans l'evenement `done` et laisse passer les balises think brutes dans les tokens ;

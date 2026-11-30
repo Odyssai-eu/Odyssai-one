@@ -41,7 +41,7 @@ from one.decision import NO_MODEL_CODE_BACKENDS, DecisionError, DecisionServer
 from one.dispatch import Dispatcher
 from one.download import DownloadBusy, Downloads, _default_free
 from one.replicas import Fleet, Registry
-from one.supervisor import Runner, RunnerError, runner_command
+from one.supervisor import Runner, RunnerError, drafter_runner_command, runner_command
 from one.sync_replica import Puller
 
 # Cles de la configuration jamais exposees par `public_config`.
@@ -145,6 +145,12 @@ class DecisionBackendMissing(LoadRefused):
     type = "decision_backend_not_installed"
 
 
+class DrafterBackendMissing(LoadRefused):
+    """Modele avec drafter (`drafter/config.json`) : l'interpreteur qui porte mlx-vlm n'est pas configure."""
+
+    type = "drafter_backend_not_installed"
+
+
 class DecisionModelNeedsDecisionMode(LoadRefused):
     """Modele de decision charge hors du mode decision : refuse."""
 
@@ -239,6 +245,10 @@ def _default_runner_factory(path: str) -> Runner:
     return Runner(*runner_command(sys.executable, path))
 
 
+def _default_drafter_runner_factory(python: str, path: str, draft: str) -> Runner:
+    return Runner(*drafter_runner_command(python, path, draft))
+
+
 def _models_dir_path(raw: Any) -> Path:
     """Chemin demande pour le dossier des modeles : une chaine, absolue apres `~`, pas un fichier.
 
@@ -284,6 +294,7 @@ class Engine:
         decision_pythons: dict[str, str] | None = None,
         decision_factory: Callable[[str, str, int, str], DecisionServer] | None = None,
         decision_probe: Callable[[str], dict] | None = None,
+        drafter_runner_factory: Callable[[str, str, str], Runner] | None = None,
     ):
         self.config = config
         # Fichier ou la configuration est ecrite. None : rien n'est ecrit sur disque.
@@ -304,6 +315,8 @@ class Engine:
         self.model_path = model_path
         self.error: str | None = None
         self.runner_factory = runner_factory or _default_runner_factory
+        # Modele avec drafter : runner mlx-vlm (python, dossier du modele, dossier du drafter).
+        self._drafter_runner_factory = drafter_runner_factory or _default_drafter_runner_factory
         self.load_timeout_s = load_timeout_s
         self._ram_bytes = ram_bytes or models.ram_bytes
         self.activity = Activity()
@@ -408,7 +421,19 @@ class Engine:
             "cluster": discovery.cluster_tag(self.config.cluster_secret),
             "role": self.config.role,
             "targets": self.dispatcher.targets() if self.dispatching() else [],
+            "drafter": self._drafter_state(runner),
         }
+
+    @staticmethod
+    def _drafter_state(runner: Runner | None) -> dict | None:
+        """`drafter` de l'evenement `ready` du runner charge, ou None (pas de drafter, ou pas encore pret)."""
+        if runner is None or runner.state not in LOADED_STATES:
+            return None
+        ready = getattr(runner, "ready", None)
+        if not isinstance(ready, dict):
+            return None
+        drafter = ready.get("drafter")
+        return drafter if isinstance(drafter, dict) else None
 
     def cluster_state(self) -> dict:
         """Etat servi aux autres Macs : `state()` plus disque libre et RAM. Ni clé ni secret."""
@@ -845,6 +870,17 @@ class Engine:
         if refusal is not None:
             raise CompressedTensorsRefused(refusal)
         decision_target = self._decision_target(path)
+        # Modele de generation avec drafter : (interpreteur mlx-vlm, dossier du drafter), resolu une fois ici.
+        drafter: tuple[str, str] | None = None
+        draft_dir = models.drafter_dir(path) if decision_target is None else None
+        if draft_dir is not None:
+            python_mlxvlm = self.decision_pythons.get("mlxvlm")
+            if python_mlxvlm is None:
+                raise DrafterBackendMissing(
+                    "ce modèle a un drafter (drafter/config.json) : il exige mlx-vlm, et l'interpréteur "
+                    f"qui le porte n'est pas configuré (variable {PYTHON_MLXVLM_ENV})"
+                )
+            drafter = (python_mlxvlm, str(draft_dir))
         if not self._loader_ignores_model_code(path, decision_target):
             if models.has_custom_code(path) and not self.code_trusted(path) and not allow_code:
                 raise UntrustedCode(models.code_files(path))
@@ -861,14 +897,20 @@ class Engine:
             self.activity.add("load", {"model": model_id})
             self._thread = threading.Thread(
                 target=self._load_worker,
-                args=(str(path), model_id, ref, allow_code, decision_target),
+                args=(str(path), model_id, ref, allow_code, decision_target, drafter),
                 daemon=True,
             )
             self._thread.start()
         return model_id
 
     def _load_worker(
-        self, path: str, model_id: str, ref: str, allow_code: bool, decision_target: tuple[str, int] | None
+        self,
+        path: str,
+        model_id: str,
+        ref: str,
+        allow_code: bool,
+        decision_target: tuple[str, int] | None,
+        drafter: tuple[str, str] | None = None,
     ) -> None:
         loaded = False
         try:
@@ -889,7 +931,10 @@ class Engine:
                 old.stop()
                 self.activity.add("unload", {"model": old_id})
             if decision_target is None:
-                runner = self.runner_factory(path)
+                if drafter is None:
+                    runner = self.runner_factory(path)
+                else:
+                    runner = self._drafter_runner_factory(drafter[0], path, drafter[1])
             else:
                 python, port = decision_target
                 runner = self._decision_factory(python, path, port, model_id)

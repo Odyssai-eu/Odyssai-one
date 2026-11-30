@@ -9,6 +9,7 @@ Usage: fake_runner.py MODE
   ignore     : ready, puis ignore stop et continue de dormir
   slowbye    : ready, puis sur stop repond bye et met 0,5 s a sortir (destructeurs)
   lateready  : annonce ready apres 0,3 s
+  drafter    : ready, avec "drafter": {"kind": "mtp"} (comme le runner mlx-vlm d'un modele a drafter)
   gen        : ready, puis traite les gen sans les sérialiser (requêtes en parallèle,
                un `overlap` est écrit si un gen arrive pendant un autre). Champs de requête :
                n_tokens (3), delay (0,02 s entre tokens), die_after (sortie après k tokens),
@@ -143,7 +144,10 @@ def main():
         print("ligne non JSON qui n'est pas un evenement", flush=True)
     if mode == "lateready":
         time.sleep(0.3)
-    emit({"event": "ready", "pid": 1234})
+    ready = {"event": "ready", "pid": 1234}
+    if mode == "drafter":
+        ready["drafter"] = {"kind": "mtp"}
+    emit(ready)
     if mode == "gen":
         serve_gen()
         return

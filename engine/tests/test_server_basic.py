@@ -92,6 +92,7 @@ def test_admin_state_without_runner(start_server):
         "cluster": "",
         "role": "replica",
         "targets": [],
+        "drafter": None,
     }
     status, state = _json(base + "/admin/state")
     # restart_required et endpoint : couverts dans test_auth.py.
@@ -117,6 +118,7 @@ def test_admin_state_with_runner_and_error(start_server):
         "cluster": "",
         "role": "replica",
         "targets": [],
+        "drafter": None,
     }
     status, state = _json(base + "/admin/state")
     # restart_required et endpoint : couverts dans test_auth.py.

@@ -14,6 +14,8 @@ from collections.abc import Iterator
 from pathlib import Path
 
 DEFAULT_RUNNER = Path(__file__).resolve().parents[1] / "vendor" / "runner.py"
+# Runner mlx-vlm : lance par l'interpreteur qui porte mlx-vlm, pour un modele qui a un drafter.
+VLM_RUNNER = Path(__file__).resolve().parents[1] / "vlm" / "runner_vlm.py"
 STDERR_TAIL = 20
 # Delai court accorde aux fils lecteurs pour finir (EOF) avant de fermer les tubes restants.
 STOP_GRACE_S = 2
@@ -36,6 +38,22 @@ def runner_command(python: str, model_path: str | Path) -> tuple[list[str], dict
         "MLX_METAL_FAST_SYNCH": "1",
     }
     return [str(python), str(DEFAULT_RUNNER)], env
+
+
+def drafter_runner_command(
+    python: str, model_path: str | Path, draft_path: str | Path
+) -> tuple[list[str], dict[str, str]]:
+    """Commande et environnement du runner mlx-vlm, avec le drafter `draft_path` (dossier du drafter).
+
+    Pas de `MLX_METAL_FAST_SYNCH` ici : avec elle la generation speculative se fige dans `mx.async_eval`
+    (mesure sur Mac mini M4, mlx 0.32.3 : 4 blocages sur 8, 0 sur 8 sans ; voir ml-explore/mlx#3830, #3142).
+    """
+    env = {
+        "RUNNER_MODEL": str(Path(model_path).expanduser().resolve()),
+        "RUNNER_DRAFT_MODEL": str(Path(draft_path).expanduser().resolve()),
+        "HF_HUB_OFFLINE": "1",
+    }
+    return [str(python), str(VLM_RUNNER)], env
 
 
 def _fermer(tube) -> None:
@@ -76,6 +94,8 @@ class Runner:
         self._waiting: collections.deque[dict] = collections.deque()
         self._queues: dict[str, queue.Queue[dict]] = {}
         self._last_tps: float | None = None
+        # Evenement `ready` du processus courant, ou None. Protege par `_lock`.
+        self._ready_event: dict | None = None
 
     @property
     def alive(self) -> bool:
@@ -101,6 +121,12 @@ class Runner:
         with self._lock:
             return self._last_tps
 
+    @property
+    def ready(self) -> dict | None:
+        """Evenement `ready` du processus courant (il porte p. ex. `drafter`), ou None avant `ready`."""
+        with self._lock:
+            return self._ready_event
+
     def _read_stdout(self, proc: subprocess.Popen[str]) -> None:
         assert proc.stdout is not None
         try:
@@ -116,6 +142,7 @@ class Runner:
                         return  # ancien processus : il ne touche plus au runner courant
                     self._events.append(event)
                     if event.get("event") == "ready":
+                        self._ready_event = event
                         self._ready.set()
                     self._dispatch(event)
         finally:
@@ -164,6 +191,8 @@ class Runner:
             raise RunnerError("le runner tourne deja")
         self.state = "loading"
         self._ready.clear()
+        with self._lock:
+            self._ready_event = None
         if self._proc is not None:
             self._liberer(self._proc)  # ancien processus : `alive` faux, il est donc recolte
         with self._lock:
