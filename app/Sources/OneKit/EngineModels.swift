@@ -8,9 +8,10 @@ public struct ServerState: Codable, Sendable, Equatable {
     public struct Target: Codable, Sendable, Equatable {
         public var name: String
         public var queue: Int
-        public var served: Bool
+        /// Nombre de requetes servies par cette cible depuis le demarrage du serveur.
+        public var served: Int
 
-        public init(name: String, queue: Int = 0, served: Bool = false) {
+        public init(name: String, queue: Int = 0, served: Int = 0) {
             self.name = name
             self.queue = queue
             self.served = served
@@ -24,7 +25,7 @@ public struct ServerState: Codable, Sendable, Equatable {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
             queue = try container.decodeIfPresent(Int.self, forKey: .queue) ?? 0
-            served = try container.decodeIfPresent(Bool.self, forKey: .served) ?? false
+            served = try container.decodeIfPresent(Int.self, forKey: .served) ?? 0
         }
     }
 

@@ -76,11 +76,11 @@ struct ServerStateDecodingTests {
 
     @Test("targets avec served et queue")
     func targets() throws {
-        let json = #"{"targets": [{"name": "a", "queue": 2, "served": true}, {"name": "b"}]}"#
+        let json = #"{"targets": [{"name": "a", "queue": 2, "served": 3}, {"name": "b"}]}"#
         let state = try decode(ServerState.self, json)
         #expect(state.targets == [
-            ServerState.Target(name: "a", queue: 2, served: true),
-            ServerState.Target(name: "b", queue: 0, served: false),
+            ServerState.Target(name: "a", queue: 2, served: 3),
+            ServerState.Target(name: "b", queue: 0, served: 0),
         ])
     }
 
