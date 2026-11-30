@@ -20,7 +20,8 @@ STOP_GRACE_S = 2
 
 # Ligne `Add`/`Rmv` de `dns-sd -B` : heure, action, drapeaux, interface, domaine, type, puis le nom d'instance
 # (tout ce qui suit la colonne du type, espaces et parentheses compris).
-_BROWSE_RE = re.compile(r"^\S+\s+(Add|Rmv)\s+\d+\s+(\d+)\s+\S+\s+\S+\s+(.*?)\s*$")
+# L'heure est cadree a droite : avant 10 h la ligne commence par un espace (` 0:29:42.406`).
+_BROWSE_RE = re.compile(r"^\s*\S+\s+(Add|Rmv)\s+\d+\s+(\d+)\s+\S+\s+\S+\s+(.*?)\s*$")
 # Ligne `can be reached at` de `dns-sd -L` : hote suivi du port, puis `(interface N)`.
 _REACH_RE = re.compile(r"can be reached at (\S+):(\d+) ")
 # Separateur TXT : un espace non precede d'une barre oblique inverse.

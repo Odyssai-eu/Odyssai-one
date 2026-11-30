@@ -638,3 +638,11 @@ def test_ipv4_host_keeps_the_name_when_it_has_no_ipv4(monkeypatch):
 
 def test_ipv4_host_leaves_an_ipv4_literal_alone():
     assert discovery.ipv4_host("127.0.0.1") == "127.0.0.1"
+
+
+def test_browse_line_before_ten_o_clock_starts_with_a_space():
+    # Releve sur m4pro-24 le 2026-12-01 a 00:29 : l'heure est cadree a droite, la ligne commence par un espace.
+    line = " 0:29:42.406  Add        3   7 local.               _odyssai-one._tcp.   mini-16b.lan"
+    assert parse_browse_line(line) == ("add", "7", "mini-16b.lan")
+    line = " 9:59:59.999  Rmv        0  17 local.               _odyssai-one._tcp.   m4-16.lan"
+    assert parse_browse_line(line) == ("rmv", "17", "m4-16.lan")
