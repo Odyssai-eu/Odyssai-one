@@ -59,7 +59,7 @@ enum SettingsCopy {
     static let save = "Enregistrer"
     static let generate = "Générer"
     static let publishedWithoutKey = "Publié sans clé : toute machine du réseau local peut utiliser l'API."
-    static let batchHelp = "Sert plusieurs requêtes à la fois. Le drafter est ignoré : une requête seule est plus lente."
+    static let batchHelp = "Sert plusieurs requêtes à la fois. Le drafter est ignoré."
     static let batchLocked = "Déchargez le modèle pour changer ce réglage."
 }
 
