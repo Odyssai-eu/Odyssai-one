@@ -15,6 +15,7 @@ from collections.abc import Callable
 from typing import Any
 
 from one.cluster_auth import sign
+from one.discovery import ipv4_host
 
 # Nom de la cible « runner du master ».
 LOCAL = "local"
@@ -217,7 +218,7 @@ def relay(
         "X-One-Signature": sign(secret, "POST", full, raw_body, timestamp),
         "Connection": "close",
     }
-    conn = http.client.HTTPConnection(peer["host"], peer["port"], timeout=CONNECT_TIMEOUT_S)
+    conn = http.client.HTTPConnection(ipv4_host(peer["host"]), peer["port"], timeout=CONNECT_TIMEOUT_S)
     try:
         try:
             conn.connect()

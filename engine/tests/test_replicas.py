@@ -193,6 +193,52 @@ def test_a_reply_brings_back_ok_and_resets_the_counter():
     assert status_of(registry, "R1") == "ok"
 
 
+def test_failed_probe_keeps_its_text_and_a_reply_clears_it():
+    fleet = Fleet([peer("R1")])
+    fleet.replies["R1"] = state()
+    registry = registry_for(fleet)
+    registry.poll_once()
+    assert registry.get("R1")["probe_error"] is None
+    fleet.replies["R1"] = OSError("coupé")
+    registry.poll_once()
+    entry = registry.get("R1")
+    assert entry["probe_error"] == "coupé"
+    assert entry["error"] is None  # `error` reste celui des phases de Fleet
+    fleet.replies["R1"] = urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
+    registry.poll_once()
+    assert registry.get("R1")["probe_error"] == "[Errno 111] Connection refused"
+    fleet.replies["R1"] = state(runner="busy")
+    registry.poll_once()
+    assert registry.get("R1")["probe_error"] is None
+
+
+def test_mute_probe_reports_the_timeout_then_a_reply_clears_it():
+    fleet = Fleet([peer("R1")])
+    fleet.replies["R1"] = state()
+    release = threading.Event()
+    mute = threading.Event()
+
+    def fetch(pair: dict, secret: str) -> dict:
+        if mute.is_set():
+            release.wait(TIMEOUT)
+            raise OSError("trop tard")
+        return fleet.fetch(pair, secret)
+
+    registry = Registry(
+        peers=lambda: fleet.peers_list, secret=lambda: fleet.secret, fetch=fetch, timeout_s=0.05
+    )
+    registry.poll_once()
+    mute.set()
+    try:
+        registry.poll_once()
+        assert registry.get("R1")["probe_error"] == "pas de reponse en 0.05 s"
+    finally:
+        release.set()
+    mute.clear()
+    registry.poll_once()
+    assert registry.get("R1")["probe_error"] is None
+
+
 def test_never_joined_replica_is_absent_then_unreachable_at_the_third_failure():
     fleet = Fleet([peer("Jamais")])
     registry = registry_for(fleet)

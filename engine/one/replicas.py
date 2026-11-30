@@ -49,7 +49,7 @@ class PeerUnreachable(OSError):
 
 def fetch_state(peer: dict, secret: str, timeout_s: float) -> dict:
     """`GET /cluster/state` signe, sur le pair. Leve une exception si le pair ne repond pas correctement."""
-    url = f"http://{peer['host']}:{peer['port']}/cluster/state"
+    url = f"http://{discovery.ipv4_host(peer['host'])}:{peer['port']}/cluster/state"
     with urllib.request.urlopen(signed_request(secret, "GET", url), timeout=timeout_s) as resp:
         obj = json.loads(resp.read().decode("utf-8"))
     if not isinstance(obj, dict):
@@ -64,7 +64,7 @@ def http_call(
 
     Leve `PeerUnreachable` si le replica ne repond pas ou si sa reponse n'est pas un objet JSON.
     """
-    url = f"http://{peer['host']}:{peer['port']}{path}"
+    url = f"http://{discovery.ipv4_host(peer['host'])}:{peer['port']}{path}"
     data = None if body is None else json.dumps(body).encode("utf-8")
     request = signed_request(secret, method, url, data)
     try:
@@ -93,7 +93,9 @@ class _Entry:
     phase: str = "idle"
     bytes_done: int = 0
     bytes_total: int = 0
-    error: str | None = None
+    error: str | None = None  # erreur de phase (`Fleet`) : ne sert pas aux sondages
+    # Texte de la derniere sonde ratee (`_ask`), None quand le replica a repondu. Distinct de `error`.
+    probe_error: str | None = None
     # Horloge monotone : debut du sondage qui a donne `state`, et pose de `phase`. Un etat sonde avant
     # la pose de la phase ne dit rien sur elle (voir `state_is_fresh`).
     state_at: float = 0.0
@@ -136,12 +138,13 @@ class Registry:
             with self._lock:
                 self._sync_entries(replicas)
             started = time.monotonic()
-            answers = self._query_all(replicas, secret) if replicas else {}
+            answers, errors = self._query_all(replicas, secret) if replicas else ({}, {})
             with self._lock:
                 for peer in replicas:
                     entry = self._entries.get(peer["name"])
                     if entry is not None:
-                        self._record(entry, answers.get(peer["name"]), started)
+                        name = peer["name"]
+                        self._record(entry, answers.get(name), started, errors.get(name, ""))
             if self._on_round is not None:
                 self._on_round()
 
@@ -167,9 +170,10 @@ class Registry:
                 self._entries[peer["name"]] = entry
             entry.host, entry.port = peer["host"], peer["port"]
 
-    def _query_all(self, replicas: list[dict], secret: str) -> dict[str, dict]:
+    def _query_all(self, replicas: list[dict], secret: str) -> tuple[dict[str, dict], dict[str, str]]:
         """Interroge chaque replica dans son thread. Attente bornee a `timeout_s` au total : un pair muet
-        est compte en echec sans retarder les autres. Rend les reponses recues, par nom."""
+        est compte en echec sans retarder les autres. Rend les reponses recues, par nom, et le texte de
+        l'echec de chaque sonde ratee, par nom (un pair muet au-dela du delai a un texte de delai)."""
         boxes: dict[str, dict] = {}
         threads = []
         for peer in replicas:
@@ -181,24 +185,35 @@ class Registry:
         deadline = time.monotonic() + self.timeout_s
         for thread in threads:
             thread.join(max(0.0, deadline - time.monotonic()))
-        return {name: box["answer"] for name, box in boxes.items() if "answer" in box}
+        answers = {name: box["answer"] for name, box in boxes.items() if "answer" in box}
+        errors = {
+            name: box.get("error", f"pas de reponse en {self.timeout_s:g} s")
+            for name, box in boxes.items()
+            if name not in answers
+        }
+        return answers, errors
 
     def _ask(self, peer: dict, secret: str, box: dict) -> None:
         try:
             answer = self._fetch(peer, secret)
-        except Exception:  # pair injoignable ou reponse illisible : un echec, rien de plus
+        except Exception as err:  # pair injoignable ou reponse illisible : un echec, son texte est garde
+            box["error"] = _short_error(err)
             return
         if isinstance(answer, dict):
             box["answer"] = answer
+        else:
+            box["error"] = "reponse non JSON objet"
 
-    def _record(self, entry: _Entry, answer: dict | None, started: float = 0.0) -> None:
+    def _record(self, entry: _Entry, answer: dict | None, started: float = 0.0, error: str = "") -> None:
         """Applique le resultat d'un tour a un replica. Sous `_lock`."""
         if answer is None:
             entry.failures += 1
+            entry.probe_error = error or "pas de reponse"
             if entry.failures >= UNREACHABLE_AFTER:
                 entry.status = "unreachable"
             return
         entry.failures = 0
+        entry.probe_error = None
         entry.status = "ok"
         entry.state = {key: answer.get(key) for key in STATE_FIELDS}
         entry.state_at = started
@@ -290,6 +305,7 @@ class Registry:
             "bytes_done": entry.bytes_done,
             "bytes_total": entry.bytes_total,
             "error": entry.error,
+            "probe_error": entry.probe_error,
         }
 
     def list(self) -> list[dict]:
@@ -326,6 +342,13 @@ class _Job:
     model_id: str
     cancel: threading.Event = field(default_factory=threading.Event)
     thread: threading.Thread | None = None
+
+
+def _short_error(err: BaseException) -> str:
+    """Texte court d'une exception de sonde : son message, sans trace."""
+    reason = getattr(err, "reason", None)  # urllib.error.URLError : la cause reseau est dans `reason`
+    text = str(reason if reason is not None else err).strip()
+    return text or type(err).__name__
 
 
 def _ok(status: int) -> bool:
