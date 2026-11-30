@@ -53,7 +53,9 @@ struct Scenario {
         queue: Int = 0,
         tps: Double? = nil,
         error: String? = nil,
-        endpoint: String? = "http://127.0.0.1:8686/v1"
+        endpoint: String? = "http://127.0.0.1:8686/v1",
+        targets: [ServerState.Target] = [],
+        activity: ServerState.Activity = .rest
     ) -> ServerState {
         ServerState(
             version: "1.0.0",
@@ -67,7 +69,9 @@ struct Scenario {
             error: error,
             endpoint: endpoint,
             cluster: "local",
-            role: mode
+            role: mode,
+            targets: targets,
+            activity: activity
         )
     }
 
@@ -108,6 +112,51 @@ struct Scenario {
                         + "Déchargez les autres modèles puis relancez le chargement."
                 ),
                 memory: memory(used: 30.1, total: 32)
+            )
+        ),
+        // Activité en direct : un préremplissage seul, une génération avec une file, un lot de trois requêtes.
+        Scenario(
+            name: "menu-activity-prefill",
+            engine: .running,
+            dashboard: Dashboard(
+                state: state(
+                    runner: "busy",
+                    model: qwen,
+                    tps: 31.5,
+                    activity: .init(active: 1, prefill: .init(done: 1240, total: 3000), tps: 0)
+                ),
+                memory: memory(used: 18.2, total: 32)
+            )
+        ),
+        Scenario(
+            name: "menu-activity-decode",
+            engine: .running,
+            dashboard: Dashboard(
+                state: state(
+                    runner: "busy",
+                    model: qwen,
+                    tps: 31.5,
+                    activity: .init(active: 1, waiting: 2, decodeTokens: 412, tps: 48.2)
+                ),
+                memory: memory(used: 18.2, total: 32)
+            )
+        ),
+        Scenario(
+            name: "menu-activity-batch",
+            engine: .running,
+            dashboard: Dashboard(
+                state: state(
+                    runner: "busy",
+                    model: qwen,
+                    tps: 31.5,
+                    activity: .init(
+                        active: 3,
+                        prefill: .init(done: 1240, total: 3000),
+                        decodeTokens: 412,
+                        tps: 48.2
+                    )
+                ),
+                memory: memory(used: 18.2, total: 32)
             )
         ),
         Scenario(

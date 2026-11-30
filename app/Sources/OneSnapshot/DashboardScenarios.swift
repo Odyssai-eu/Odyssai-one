@@ -91,6 +91,33 @@ enum DashboardScenarios {
         snapshot("dashboard-overview-failed", section: .overview, dashboard: nil, engine: .failed(
             "OSError: [Errno 48] Address already in use: port 8686"
         )),
+        // Activité en direct : une génération avec une file, sur un master qui répartit vers une replica.
+        snapshot("dashboard-overview-activity", section: .overview, dashboard: Dashboard(
+            state: Scenario.state(
+                runner: "busy",
+                model: Scenario.qwen,
+                tps: 31.5,
+                targets: [
+                    ServerState.Target(name: "local", queue: 2, served: 14),
+                    ServerState.Target(name: "ultra-256a", queue: 1, served: 9),
+                ],
+                activity: .init(active: 3, waiting: 2, prefill: .init(done: 1240, total: 3000), decodeTokens: 412, tps: 48.2)
+            ),
+            memory: Scenario.memory(used: 18.2, total: 32)
+        ), events: [
+            Scenario.event(2, "request", ["id": .string("req-44")]),
+            Scenario.event(1, "loaded", ["model": .string(Scenario.qwen)]),
+        ]),
+        // Préremplissage seul : aucune génération encore, le débit reste celui de la dernière requête.
+        snapshot("dashboard-overview-activity-prefill", section: .overview, dashboard: Dashboard(
+            state: Scenario.state(
+                runner: "busy",
+                model: Scenario.qwen,
+                tps: 31.5,
+                activity: .init(active: 1, prefill: .init(done: 1240, total: 3000), tps: 0)
+            ),
+            memory: Scenario.memory(used: 18.2, total: 32)
+        )),
         // Largeur minimale de la fenêtre : les tuiles passent sur deux rangées.
         snapshot("dashboard-overview-narrow", section: .overview, dashboard: Dashboard(
             state: Scenario.state(runner: "ready", model: Scenario.qwen, tps: 31.5),

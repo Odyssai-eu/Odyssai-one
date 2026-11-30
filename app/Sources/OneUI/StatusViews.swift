@@ -15,6 +15,22 @@ public struct MenuBarIcon: View {
     }
 }
 
+/// Pastille qui pulse pendant qu'une requête tourne. Une animation simple, sans état partagé.
+struct PulsingDot: View {
+    let tint: Color
+    @State private var dim = false
+
+    var body: some View {
+        Circle()
+            .fill(tint)
+            .frame(width: 8, height: 8)
+            .opacity(dim ? 0.35 : 1)
+            .animation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true), value: dim)
+            .onAppear { dim = true }
+            .accessibilityHidden(true)
+    }
+}
+
 /// Quand le processus ne tourne pas : sa sortie d'erreur et le bouton de relance, s'il est en panne.
 public struct EngineStatusView: View {
     public let state: EngineState
@@ -51,13 +67,15 @@ struct InfoRow: View {
     let label: String
     let value: String
     var monospaced = false
+    /// Largeur de la colonne des libellés ; plus large pour les libellés longs (Préremplissage).
+    var labelWidth: CGFloat = 64
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Text(label)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .frame(width: 64, alignment: .leading)
+                .frame(width: labelWidth, alignment: .leading)
             Text(value)
                 .font(monospaced ? .caption.monospaced() : .caption)
                 .lineLimit(1)

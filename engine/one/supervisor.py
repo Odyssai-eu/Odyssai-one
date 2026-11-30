@@ -24,6 +24,8 @@ STOP_GRACE_S = 2
 TERMINAL_EVENTS = ("done", "error")
 # Nombre de generations menees de front par le runner en mode lot (continuous batching).
 BATCH_SIZE = 8
+# Fenetre glissante du debit instantane (activite) : jetons generes sur les 2 dernieres secondes.
+FENETRE_DEBIT_S = 2.0
 
 
 class RunnerError(Exception):
@@ -94,9 +96,11 @@ def _iter_queue(q: queue.Queue[dict]) -> Iterator[dict]:
 class Runner:
     """Un processus runner. Etats : absent, loading, ready, busy, stopping, error."""
 
-    def __init__(self, command: list[str], env: dict[str, str]):
+    def __init__(self, command: list[str], env: dict[str, str], clock=time.monotonic):
         self.command = command
         self.env = dict(env)
+        # Horloge du debit instantane ; injectable pour les tests (defaut : `time.monotonic`).
+        self._clock = clock
         # Nombre de `gen` envoyes au runner en meme temps : 1, ou BATCH_SIZE en mode lot.
         self.slots = BATCH_SIZE if self.batch else 1
         self.state = "absent"
@@ -112,6 +116,11 @@ class Runner:
         self._waiting: collections.deque[dict] = collections.deque()
         self._queues: dict[str, queue.Queue[dict]] = {}
         self._last_tps: float | None = None
+        # Activite, protegee par `_lock` : par requete active {phase, done, total, ntoks} ; fenetre
+        # glissante de (instant, jetons ajoutes) ; instant du premier jeton de la periode active.
+        self._progres: dict[str, dict] = {}
+        self._fenetre: collections.deque[tuple[float, int]] = collections.deque()
+        self._decode_depuis: float | None = None
         # Evenement `ready` du processus courant, ou None. Protege par `_lock`.
         self._ready_event: dict | None = None
 
@@ -143,6 +152,29 @@ class Runner:
     def last_tps(self) -> float | None:
         with self._lock:
             return self._last_tps
+
+    @property
+    def activity(self) -> dict:
+        """Activite en direct : requetes actives et en file, preremplissage, jetons generes, debit.
+
+        `prefill` est la somme (done, total) des requetes actives en preremplissage, None sinon.
+        `tps` est le debit sur la fenetre glissante, None quand rien n'est actif.
+        """
+        with self._lock:
+            maintenant = self._clock()
+            self._purger(maintenant)
+            actives = [self._progres[r] for r in self._active if r in self._progres]
+            pre = [p for p in actives if p["phase"] == "prefill"]
+            prefill = None
+            if pre:
+                prefill = {"done": sum(p["done"] for p in pre), "total": sum(p["total"] for p in pre)}
+            return {
+                "active": len(self._active),
+                "waiting": len(self._waiting),
+                "prefill": prefill,
+                "decode_tokens": sum(p["ntoks"] for p in actives),
+                "tps": self._debit(maintenant) if self._active else None,
+            }
 
     @property
     def ready(self) -> dict | None:
@@ -224,6 +256,7 @@ class Runner:
             self._waiting.clear()
             self._queues.clear()
             self._last_tps = None
+            self._remettre_activite()
         try:
             proc = subprocess.Popen(
                 self.command,
@@ -362,6 +395,7 @@ class Runner:
         while len(self._active) < self.slots and self._waiting:
             req = self._waiting.popleft()
             self._active.add(req["id"])
+            self._progres[req["id"]] = {"phase": None, "done": 0, "total": 0, "ntoks": 0}
             self.state = "busy"
             if not self._send({"cmd": "gen", **req}):
                 self.state = "error"
@@ -378,13 +412,62 @@ class Runner:
         q = self._queues.get(rid) if isinstance(rid, str) else None
         if q is None:
             return
+        self._suivre(rid, event)
         if event.get("event") in TERMINAL_EVENTS:
             # Etat mis a jour avant le terminal : le consommateur ne voit jamais un `ready` en retard.
             del self._queues[rid]
+            self._progres.pop(rid, None)
             if rid in self._active:
                 self._active.discard(rid)
                 self._advance()
+            if not self._active:
+                self._remettre_activite()
         q.put(event)
+
+    def _suivre(self, rid: str, event: dict) -> None:
+        """Met a jour les compteurs d'une requete active d'apres son evenement. Appele sous `_lock`.
+
+        Un evenement sans `ntoks` (ancien runner) ne fait bouger que la phase, jamais le compteur.
+        """
+        progres = self._progres.get(rid) if rid in self._active else None
+        if progres is None:
+            return
+        nom = event.get("event")
+        if nom == "progress" and event.get("phase") == "prefill":
+            progres["phase"] = "prefill"
+            progres["done"] = int(event.get("processed") or 0)
+            progres["total"] = int(event.get("total") or 0)
+            return
+        if nom in ("token", "progress", "done") and isinstance(event.get("ntoks"), int):
+            progres["phase"] = "decode"
+            n = event["ntoks"]
+            if not isinstance(n, bool) and n > progres["ntoks"]:
+                maintenant = self._clock()
+                if self._decode_depuis is None:
+                    self._decode_depuis = maintenant
+                self._fenetre.append((maintenant, n - progres["ntoks"]))
+                progres["ntoks"] = n
+
+    def _purger(self, maintenant: float) -> None:
+        """Retire de la fenetre les ajouts plus vieux que `FENETRE_DEBIT_S`. Appele sous `_lock`."""
+        while self._fenetre and self._fenetre[0][0] < maintenant - FENETRE_DEBIT_S:
+            self._fenetre.popleft()
+
+    def _debit(self, maintenant: float) -> float:
+        """Jetons de la fenetre divises par sa duree : `FENETRE_DEBIT_S`, ou le temps ecoule depuis le
+        premier jeton si la periode est plus courte. Appele sous `_lock`."""
+        if self._decode_depuis is None:
+            return 0.0
+        duree = min(FENETRE_DEBIT_S, maintenant - self._decode_depuis)
+        if duree <= 0:
+            return 0.0
+        return round(sum(d for _, d in self._fenetre) / duree, 1)
+
+    def _remettre_activite(self) -> None:
+        """Remet a zero les compteurs d'activite (plus rien en cours). Appele sous `_lock`."""
+        self._progres.clear()
+        self._fenetre.clear()
+        self._decode_depuis = None
 
     def _fail_all(self, message: str) -> None:
         """Termine la requete active et toutes celles en file par une erreur. Appele sous `_lock`.
@@ -395,6 +478,7 @@ class Runner:
         self._queues.clear()
         self._active = set()
         self._waiting.clear()
+        self._remettre_activite()
         for rid, q in pending:
             q.put({"event": "error", "id": rid, "error": message})
 

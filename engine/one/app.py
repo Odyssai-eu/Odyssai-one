@@ -195,6 +195,10 @@ TORCH_INSTALLS = ("julia", "clm")
 PYTHON_MLXVLM_ENV = "ODYSSAI_ONE_PYTHON_MLXVLM"
 
 
+# Bloc `activity` au repos : toujours present dans `/admin/state`, meme sans runner.
+ACTIVITY_REPOS = {"active": 0, "waiting": 0, "prefill": None, "decode_tokens": 0, "tps": None}
+
+
 def _default_decision_factory(python: str, model_dir: str, port: int, name: str) -> DecisionServer:
     return DecisionServer(python, model_dir, port, name)
 
@@ -472,7 +476,15 @@ class Engine:
             "drafter": self._drafter_state(runner),
             "embeddings": self._embeddings_state(),
             "batch": self._batch_state(runner),
+            "activity": self._activity_state(runner),
         }
+
+    @staticmethod
+    def _activity_state(runner: Runner | DecisionServer | None) -> dict:
+        """`activity` du runner de conversation ; bloc de repos sans runner ou avec un serveur de decision."""
+        if isinstance(runner, Runner):
+            return runner.activity
+        return dict(ACTIVITY_REPOS)
 
     def _batch_state(self, runner: Runner | DecisionServer | None) -> bool:
         """Mode lot du runner de conversation charge ; faux sans runner de conversation."""

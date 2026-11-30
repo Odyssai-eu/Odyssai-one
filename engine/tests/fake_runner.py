@@ -17,6 +17,7 @@ Usage: fake_runner.py MODE
                un `overlap` est écrit si un gen arrive pendant un autre). Champs de requête :
                n_tokens (3), delay (0,02 s entre tokens), die_after (sortie après k tokens),
                fail (erreur au lieu de générer), echo_tool_calls (recopié dans done),
+               prefill (k : k progress prefill avant les jetons), ntoks porte sur chaque token,
                token_text (texte de chaque token, défaut "t<i>"), token_texts (liste, un texte
                par token : prime sur token_text ; n_tokens vaut alors sa longueur par défaut),
                prompt_tokens (7, recopié
@@ -60,6 +61,12 @@ def run_job(cmd, flag, jobs, jobs_lock):
     delay = cmd.get("delay", 0.02)
     die_after = cmd.get("die_after")
     emitted = 0
+    # `prefill` : k evenements de preremplissage (processed 1..k sur total k) avant le premier jeton.
+    prefill = cmd.get("prefill")
+    if prefill:
+        for k in range(1, int(prefill) + 1):
+            emit({"event": "progress", "id": rid, "phase": "prefill", "processed": k, "total": int(prefill)})
+            time.sleep(delay)
     for i in range(n):
         if die_after is not None and emitted >= die_after:
             os._exit(1)
@@ -67,7 +74,7 @@ def run_job(cmd, flag, jobs, jobs_lock):
             finish({"event": "done", "id": rid, "finish_reason": "cancelled"})
             return
         text = texts[i] if texts is not None else cmd.get("token_text", f"t{i}")
-        emit({"event": "token", "id": rid, "text": text})
+        emit({"event": "token", "id": rid, "text": text, "ntoks": emitted + 1})
         emitted += 1
         if i < n - 1:
             time.sleep(delay)

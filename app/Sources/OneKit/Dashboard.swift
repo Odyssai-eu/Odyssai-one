@@ -98,6 +98,62 @@ public struct Dashboard: Sendable, Equatable {
         return "\(NumberText.oneDecimal(tps)) tok/s"
     }
 
+    /// Activité du runner de conversation ; le bloc de repos sans état.
+    public var activity: ServerState.Activity {
+        state?.activity ?? .rest
+    }
+
+    /// Vrai pendant qu'au moins une requête tourne sur ce Mac.
+    public var isRunning: Bool {
+        activity.active > 0
+    }
+
+    /// « En cours · 3 requêtes », pour le titre d'état du menu.
+    public var runningTitle: String {
+        Copy.runningRequests(activity.active)
+    }
+
+    /// « 1 240 / 3 000 jetons » ; nil quand aucune requête active ne préremplit.
+    public var prefillText: String? {
+        guard let prefill = activity.prefill, prefill.total > 0 else {
+            return nil
+        }
+        return Copy.prefillValue(NumberText.grouped(prefill.done), NumberText.grouped(prefill.total))
+    }
+
+    /// « 412 jetons · 48,2 tok/s » ; nil sans jeton généré. Le débit n'apparaît que lorsqu'il est connu.
+    public var generationText: String? {
+        guard activity.decodeTokens > 0 else {
+            return nil
+        }
+        let tokens = Copy.generatedTokens(activity.decodeTokens, NumberText.grouped(activity.decodeTokens))
+        guard let tps = activity.tps, tps > 0 else {
+            return tokens
+        }
+        return "\(tokens) · \(NumberText.oneDecimal(tps)) tok/s"
+    }
+
+    /// Requêtes en file sur ce Mac, ou nil quand la file est vide.
+    public var waitingText: String? {
+        activity.waiting > 0 ? String(activity.waiting) : nil
+    }
+
+    /// « 8 requêtes dans la grappe » : somme des files de chaque cible. Nil sans cible, hors d'un master.
+    public var clusterRequestsText: String? {
+        guard let targets = state?.targets, !targets.isEmpty else {
+            return nil
+        }
+        return Copy.requestsInCluster(targets.reduce(0) { $0 + $1.queue })
+    }
+
+    /// Débit de la tuile : l'instantané pendant une génération, le dernier débit sinon.
+    public var throughputText: String {
+        if activity.decodeTokens > 0, let tps = activity.tps {
+            return "\(NumberText.oneDecimal(tps)) tok/s"
+        }
+        return tpsText
+    }
+
     private var hasMemory: Bool {
         guard let memory else {
             return false

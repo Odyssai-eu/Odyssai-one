@@ -11,7 +11,7 @@ Stdin protocol (one JSON per line):
 
 Stdout events (rank 0 only, one JSON per line):
     {"event": "ready", ...}
-    {"event": "token", "id": "...", "text": "..."}
+    {"event": "token", "id": "...", "text": "...", "ntoks": N}
     {"event": "done", "id": "...", "tool_calls": [...], ...}
     {"event": "bye"}
 """
@@ -2067,7 +2067,7 @@ def _gated_event(gate: "ToolMarkupGate", text: str, req_id, ntoks: int,
     Progress carries the counts a client shows while nothing is visible (#113)."""
     out = gate.feed(text)
     if out:
-        return {"event": "token", "id": req_id, "text": out}
+        return {"event": "token", "id": req_id, "text": out, "ntoks": ntoks}
     return {"event": "progress", "id": req_id, "phase": "decode", "ntoks": ntoks,
             "prompt_tokens": prompt_tokens}
 
@@ -3598,7 +3598,7 @@ def _run_legacy_main(model, tokenizer, repo: str, kv_q8_default: bool,
         _out = markup_gate.feed(muse_router.feed("".join(buf)) + muse_router.flush()) \
             + markup_gate.release(_offered_tool_names(tools))
         if _out:
-            emit(rank, {"event": "token", "id": req_id, "text": _out})
+            emit(rank, {"event": "token", "id": req_id, "text": _out, "ntoks": ntoks})
         try:
             faulthandler.cancel_dump_traceback_later()
         except Exception:
@@ -3818,7 +3818,7 @@ def _run_batched_main(model, tokenizer, repo: str, kv_q8_default: bool,
             + s["gate"].release(_offered_tool_names(s["tools"]))
         s["buf"].clear()
         if _out:
-            emit(rank, {"event": "token", "id": s["req_id"], "text": _out})
+            emit(rank, {"event": "token", "id": s["req_id"], "text": _out, "ntoks": s["ntoks"]})
         elapsed = time.time() - s["t_gen"]
         tps = (s["ntoks"] / elapsed) if elapsed > 0 else 0.0
         # Tool-call parsing on the full text

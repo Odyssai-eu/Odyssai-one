@@ -342,7 +342,7 @@ public struct DashboardWindowView: View {
         VStack(alignment: .leading, spacing: 16) {
             stateCard
             TileGrid() {
-                MetricTile(label: Copy.throughput, value: metrics.tpsText)
+                MetricTile(label: Copy.throughput, value: metrics.throughputText)
                 MetricTile(label: Copy.queue, value: metrics.queueValue)
                 MetricTile(label: Copy.ram, value: metrics.memoryValue)
                 MetricTile(
@@ -361,7 +361,10 @@ public struct DashboardWindowView: View {
             if let commandError {
                 errorLine(commandError)
             }
-            activityCard
+            if dashboard != nil {
+                LiveActivityCard(dashboard: metrics)
+            }
+            journalCard
         }
     }
 
@@ -400,10 +403,10 @@ public struct DashboardWindowView: View {
         }
     }
 
-    private var activityCard: some View {
+    private var journalCard: some View {
         Card {
             VStack(alignment: .leading, spacing: 8) {
-                Text(Copy.activity)
+                Text(Copy.journal)
                     .font(.subheadline.bold())
                 ActivityList(events: events)
             }

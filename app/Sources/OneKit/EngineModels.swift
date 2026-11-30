@@ -29,6 +29,67 @@ public struct ServerState: Codable, Sendable, Equatable {
         }
     }
 
+    /// Activité en direct du runner de conversation : requêtes en cours et en file, préremplissage, jetons générés,
+    /// débit instantané. Absent des réponses sans runner : c'est alors le bloc de repos (`Activity.rest`).
+    public struct Activity: Codable, Sendable, Equatable {
+        /// Préremplissage agrégé des requêtes actives qui en font ; `done` et `total` sont des jetons.
+        public struct Prefill: Codable, Sendable, Equatable {
+            public var done: Int
+            public var total: Int
+
+            public init(done: Int, total: Int) {
+                self.done = done
+                self.total = total
+            }
+
+            private enum CodingKeys: String, CodingKey {
+                case done, total
+            }
+
+            public init(from decoder: Decoder) throws {
+                let container = try decoder.container(keyedBy: CodingKeys.self)
+                done = try container.decodeIfPresent(Int.self, forKey: .done) ?? 0
+                total = try container.decodeIfPresent(Int.self, forKey: .total) ?? 0
+            }
+        }
+
+        /// Requêtes en cours dans le runner de ce Mac.
+        public var active: Int
+        /// Requêtes en file sur ce Mac.
+        public var waiting: Int
+        /// Nil quand aucune requête active ne préremplit, ou quand le runner ne le dit pas.
+        public var prefill: Prefill?
+        /// Jetons générés par les requêtes actives.
+        public var decodeTokens: Int
+        /// Débit instantané agrégé ; nil au repos.
+        public var tps: Double?
+
+        public static let rest = Activity(active: 0, waiting: 0, prefill: nil, decodeTokens: 0, tps: nil)
+
+        public init(active: Int = 0, waiting: Int = 0, prefill: Prefill? = nil, decodeTokens: Int = 0, tps: Double? = nil) {
+            self.active = active
+            self.waiting = waiting
+            self.prefill = prefill
+            self.decodeTokens = decodeTokens
+            self.tps = tps
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case active, waiting, prefill
+            case decodeTokens = "decode_tokens"
+            case tps
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            active = try container.decodeIfPresent(Int.self, forKey: .active) ?? 0
+            waiting = try container.decodeIfPresent(Int.self, forKey: .waiting) ?? 0
+            prefill = try container.decodeIfPresent(Prefill.self, forKey: .prefill)
+            decodeTokens = try container.decodeIfPresent(Int.self, forKey: .decodeTokens) ?? 0
+            tps = try container.decodeIfPresent(Double.self, forKey: .tps)
+        }
+    }
+
     public var version: String
     /// `normal`, `replica` ou `decision`.
     public var mode: String
@@ -47,6 +108,7 @@ public struct ServerState: Codable, Sendable, Equatable {
     public var cluster: String
     public var role: String
     public var targets: [Target]
+    public var activity: Activity
 
     public init(
         version: String = "",
@@ -62,7 +124,8 @@ public struct ServerState: Codable, Sendable, Equatable {
         endpoint: String? = nil,
         cluster: String = "",
         role: String = "",
-        targets: [Target] = []
+        targets: [Target] = [],
+        activity: Activity = .rest
     ) {
         self.version = version
         self.mode = mode
@@ -78,12 +141,13 @@ public struct ServerState: Codable, Sendable, Equatable {
         self.cluster = cluster
         self.role = role
         self.targets = targets
+        self.activity = activity
     }
 
     private enum CodingKeys: String, CodingKey {
         case version, mode, server, runner, kind, model, queue, tps, error
         case restartRequired = "restart_required"
-        case endpoint, cluster, role, targets
+        case endpoint, cluster, role, targets, activity
     }
 
     public init(from decoder: Decoder) throws {
@@ -102,6 +166,8 @@ public struct ServerState: Codable, Sendable, Equatable {
         cluster = try container.decodeIfPresent(String.self, forKey: .cluster) ?? ""
         role = try container.decodeIfPresent(String.self, forKey: .role) ?? ""
         targets = try container.decodeIfPresent([Target].self, forKey: .targets) ?? []
+            // Tolerant : un bloc d'une forme inconnue vaut le repos, il ne fait pas échouer tout l'état.
+            activity = (try? container.decodeIfPresent(Activity.self, forKey: .activity)) ?? .rest
     }
 }
 
@@ -228,6 +294,19 @@ public enum ActivityFormat {
 
 /// Nombres affichés selon la langue : virgule décimale en français, point en anglais.
 enum NumberText {
+    /// Entier avec séparateur de milliers : 1240 -> "1 240" (fr, espace fine insécable) ou "1,240" (en).
+    static func grouped(_ value: Int) -> String {
+        let digits = String(value.magnitude)
+        var result = ""
+        for (index, character) in digits.enumerated() {
+            if index > 0 && (digits.count - index) % 3 == 0 {
+                result += Copy.thousandsSeparator
+            }
+            result.append(character)
+        }
+        return value < 0 ? "-" + result : result
+    }
+
     /// Une décimale, toujours : 31.5 -> "31,5" (fr) ou "31.5" (en), 31 -> "31,0".
     static func oneDecimal(_ value: Double) -> String {
         String(format: "%.1f", value).replacingOccurrences(of: ".", with: Copy.decimalSeparator)

@@ -192,6 +192,43 @@ public enum Copy {
         t("Erreur : \(message)", "Error: \(message)")
     }
 
+    // MARK: - Activité en direct
+
+    public static var journal: String { t("Journal", "Log") }
+    public static var liveRunning: String { t("En cours", "Running") }
+    public static var liveWaiting: String { t("En file", "Waiting") }
+    public static var livePrefill: String { t("Préremplissage", "Prefill") }
+    public static var liveGeneration: String { t("Génération", "Generation") }
+    /// Séparateur de milliers : espace fine insécable en français, virgule en anglais.
+    public static var thousandsSeparator: String { t("\u{202F}", ",") }
+
+    /// « En cours · 3 requêtes » ; au singulier, « 1 requête ».
+    public static func runningRequests(_ count: Int) -> String {
+        t("En cours · \(count) \(count == 1 ? "requête" : "requêtes")",
+          "Running · \(count) \(count == 1 ? "request" : "requests")")
+    }
+
+    /// « 1 240 / 3 000 jetons », les nombres déjà groupés.
+    public static func prefillValue(_ done: String, _ total: String) -> String {
+        t("\(done) / \(total) jetons", "\(done) / \(total) tokens")
+    }
+
+    /// « 412 jetons » ; au singulier, « 1 jeton ». `text` est le nombre déjà groupé.
+    public static func generatedTokens(_ count: Int, _ text: String) -> String {
+        if count == 1 {
+            return t("\(text) jeton", "\(text) token")
+        }
+        return t("\(text) jetons", "\(text) tokens")
+    }
+
+    /// « 3 requêtes dans la grappe » ; au singulier, « 1 requête dans la grappe ».
+    public static func requestsInCluster(_ count: Int) -> String {
+        if count == 1 {
+            return t("1 requête dans la grappe", "1 request in the cluster")
+        }
+        return t("\(count) requêtes dans la grappe", "\(count) requests in the cluster")
+    }
+
     // MARK: - Grappe
 
     public static var replicaNone: String { t("Aucun replica", "No replica") }

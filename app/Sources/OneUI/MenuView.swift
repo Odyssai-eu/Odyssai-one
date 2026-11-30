@@ -36,9 +36,20 @@ public struct MenuView: View {
         VStack(alignment: .leading, spacing: 10) {
             header
             if let dashboard {
+                // Une colonne de libellés pour toutes les lignes : plus large quand une ligne d'activité est là.
+                let labelWidth: CGFloat = dashboard.isRunning ? 96 : 64
                 VStack(alignment: .leading, spacing: 6) {
-                    InfoRow(label: Copy.model, value: dashboard.modelText)
-                    InfoRow(label: Copy.throughput, value: dashboard.tpsText)
+                    InfoRow(label: Copy.model, value: dashboard.modelText, labelWidth: labelWidth)
+                    InfoRow(label: Copy.throughput, value: dashboard.throughputText, labelWidth: labelWidth)
+                    if let prefill = dashboard.prefillText {
+                        InfoRow(label: Copy.livePrefill, value: prefill, labelWidth: labelWidth)
+                    }
+                    if let generation = dashboard.generationText {
+                        InfoRow(label: Copy.liveGeneration, value: generation, labelWidth: labelWidth)
+                    }
+                    if let waiting = dashboard.waitingText {
+                        InfoRow(label: Copy.liveWaiting, value: waiting, labelWidth: labelWidth)
+                    }
                     EndpointRow(text: dashboard.endpointText, endpoint: dashboard.state?.endpoint ?? "")
                 }
                 if let error = dashboard.errorText {
@@ -75,9 +86,13 @@ public struct MenuView: View {
                     .foregroundStyle(.secondary)
             }
             HStack(spacing: 6) {
-                Image(systemName: "circle.fill")
-                    .font(.caption)
-                    .foregroundStyle(status.tint)
+                if dashboard?.isRunning == true {
+                    PulsingDot(tint: status.tint)
+                } else {
+                    Image(systemName: "circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(status.tint)
+                }
                 Text(status.text)
                     .font(.caption)
             }
@@ -85,9 +100,11 @@ public struct MenuView: View {
     }
 
     /// Pastille et libellé : ceux du tableau de bord quand il est présent, sinon ceux du processus.
+    /// Pendant une requête, le libellé compte les requêtes en cours.
     private var status: (text: String, tint: Color) {
         if let dashboard {
-            return (dashboard.statusText, dashboard.health.tint)
+            let text = dashboard.isRunning ? dashboard.runningTitle : dashboard.statusText
+            return (text, dashboard.health.tint)
         }
         return (engine.label, engine.tint)
     }

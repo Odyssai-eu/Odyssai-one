@@ -15,7 +15,7 @@ Entree (stdin), une ligne JSON par commande :
 
 Sortie (stdout, une ligne JSON par evenement, rien d'autre) :
     {"event": "ready", ...}
-    {"event": "token", "id": "...", "text": "..."}
+    {"event": "token", "id": "...", "text": "...", "ntoks": N}
     {"event": "done", "id": "...", "ntoks": N, ..., "finish_reason": "stop" | "length" | "cancelled"}
     {"event": "error", "id": "...", "error": "..."}
     {"event": "bye"}
@@ -186,7 +186,7 @@ def _executer(backend, req: dict, rid, stdout, annulation: threading.Event) -> N
                     stats[cle] = morceau[cle]
             texte = coupe.feed(morceau.get("text") or "")
             if texte:
-                _emit(stdout, {"event": "token", "id": rid, "text": texte})
+                _emit(stdout, {"event": "token", "id": rid, "text": texte, "ntoks": ntoks})
             if coupe.stopped:
                 raison = "stop"
                 break
@@ -209,7 +209,7 @@ def _executer(backend, req: dict, rid, stdout, annulation: threading.Event) -> N
     if not appels and not (raison == "cancelled" and coupe.retenu):
         reste = coupe.reste()
         if reste:
-            _emit(stdout, {"event": "token", "id": rid, "text": reste})
+            _emit(stdout, {"event": "token", "id": rid, "text": reste, "ntoks": ntoks})
 
     duree = time.monotonic() - debut
     ntoks = stats["generation_tokens"] if "generation_tokens" in stats else ntoks

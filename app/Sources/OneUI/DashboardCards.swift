@@ -61,6 +61,36 @@ struct MetricTile: View {
     }
 }
 
+/// Carte « Activité » de la vue d'ensemble : requêtes en cours et en file, préremplissage, génération, et sur un
+/// master le nombre de requêtes dans la grappe. Au repos elle n'affiche que « En cours » à zéro.
+struct LiveActivityCard: View {
+    let dashboard: Dashboard
+
+    var body: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(Copy.activity)
+                    .font(.subheadline.bold())
+                InfoRow(label: Copy.liveRunning, value: String(dashboard.activity.active), labelWidth: 120)
+                if let waiting = dashboard.waitingText {
+                    InfoRow(label: Copy.liveWaiting, value: waiting, labelWidth: 120)
+                }
+                if let prefill = dashboard.prefillText {
+                    InfoRow(label: Copy.livePrefill, value: prefill, labelWidth: 120)
+                }
+                if let generation = dashboard.generationText {
+                    InfoRow(label: Copy.liveGeneration, value: generation, labelWidth: 120)
+                }
+                if let cluster = dashboard.clusterRequestsText {
+                    Text(cluster)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+    }
+}
+
 /// Tuiles égales : quatre sur une rangée à partir de 700 points de large, deux par ligne en dessous.
 struct TileGrid: Layout {
     /// Largeur à partir de laquelle les quatre tuiles tiennent sur une rangée.

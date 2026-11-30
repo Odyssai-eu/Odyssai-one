@@ -95,6 +95,7 @@ def test_admin_state_without_runner(start_server):
         "drafter": None,
         "embeddings": None,
         "batch": False,
+        "activity": {"active": 0, "waiting": 0, "prefill": None, "decode_tokens": 0, "tps": None},
     }
     status, state = _json(base + "/admin/state")
     # restart_required et endpoint : couverts dans test_auth.py.
@@ -123,6 +124,7 @@ def test_admin_state_with_runner_and_error(start_server):
         "drafter": None,
         "embeddings": None,
         "batch": False,
+        "activity": {"active": 0, "waiting": 0, "prefill": None, "decode_tokens": 0, "tps": None},
     }
     status, state = _json(base + "/admin/state")
     # restart_required et endpoint : couverts dans test_auth.py.
