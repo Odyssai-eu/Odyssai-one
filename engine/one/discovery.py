@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import socket
 import subprocess
 import threading
 
@@ -45,28 +46,74 @@ def _parse_txt(line: str) -> dict[str, str]:
     return txt
 
 
+def _reach_entry(line: str) -> dict | None:
+    """Entree `{host, port, txt}` (TXT encore vide) pour une ligne `can be reached at` ; None sinon."""
+    match = _REACH_RE.search(line)
+    if match is None:
+        return None
+    host, port = match.group(1), int(match.group(2))
+    return {"host": host.removesuffix("."), "port": port, "txt": {}}
+
+
+class _LecteurBlocs:
+    """Decoupe la sortie de `dns-sd -L` en blocs, ligne a ligne.
+
+    Un bloc = une ligne `can be reached at`, puis la ligne qui la complete : la ligne TXT (indentee d'un
+    espace), ou toute autre ligne, ce qui donne un TXT vide. Le bloc n'est rendu que quand cette ligne
+    arrive. Une ligne `can be reached at` suivie d'une autre `can be reached at` est un bloc a TXT vide,
+    et la seconde ligne ouvre le bloc suivant (elle n'est pas perdue).
+    """
+
+    def __init__(self) -> None:
+        self._attente: dict | None = None
+
+    def en_attente(self) -> dict | None:
+        """Bloc dont la ligne qui le complete n'est pas encore lue, ou None."""
+        return self._attente
+
+    def donner(self, line: str) -> dict | None:
+        """Passe une ligne ; rend le bloc qu'elle complete, ou None."""
+        line = line.rstrip("\r\n")
+        rendu = None
+        if self._attente is not None:
+            rendu = self._attente
+            self._attente = None
+            if line.startswith(" "):
+                rendu["txt"] = _parse_txt(line)
+                return rendu
+            # Pas de ligne TXT : bloc complet, TXT vide. La ligne courante est traitee ci-dessous.
+        entree = _reach_entry(line)
+        if entree is not None:
+            self._attente = entree
+        return rendu
+
+
 def parse_resolve_block(lines: list[str]) -> dict | None:
     """Premiere resolution de la sortie de `dns-sd -L` : hote, port, TXT. None si aucune.
 
     La ligne TXT est la ligne qui suit `can be reached at`, indentee d'un espace. Absente : TXT vide.
+    Une `can be reached at` en derniere ligne de la liste compte avec un TXT vide.
     """
-    for index, line in enumerate(lines):
-        match = _REACH_RE.search(line)
-        if match is None:
-            continue
-        host, port = match.group(1), int(match.group(2))
-        following = lines[index + 1] if index + 1 < len(lines) else ""
-        txt = _parse_txt(following) if following.startswith(" ") else {}
-        return {"host": host.removesuffix("."), "port": port, "txt": txt}
-    return None
+    lecteur = _LecteurBlocs()
+    for line in lines:
+        bloc = lecteur.donner(line)
+        if bloc is not None:
+            return bloc
+    return lecteur.en_attente()
 
 
-def _reach_is_followed(lines: list[str]) -> bool:
-    """Vrai si la premiere ligne `can be reached at` a deja une ligne qui la suit."""
-    for index, line in enumerate(lines):
-        if _REACH_RE.search(line) is not None:
-            return index + 1 < len(lines)
-    return False
+def ipv4_host(host: str) -> str:
+    """Adresse IPv4 du pair `host`, ou `host` tel quel s'il n'en a pas.
+
+    Un nom Bonjour (`X.local`) porte une dizaine d'adresses IPv6 avant son IPv4, et le serveur n'ecoute
+    qu'en IPv4 : par le nom, chaque adresse IPv6 est refusee apres une seconde (8 s mesurees le 2026-11-30,
+    pour un sondage qui abandonne a 3 s). Tout appel vers un pair passe donc par cette adresse.
+    """
+    try:
+        found = socket.getaddrinfo(host, None, socket.AF_INET, socket.SOCK_STREAM)
+    except OSError:
+        return host
+    return found[0][4][0] if found else host
 
 
 def txt_args(txt: dict) -> list[str]:
@@ -178,7 +225,12 @@ class _Resolution:
 
 
 class Browser:
-    """Liste les pairs annonces. Un pair = un nom d'instance, present tant qu'une interface l'annonce."""
+    """Liste les pairs annonces. Un pair = un nom d'instance, present tant qu'une interface l'annonce.
+
+    La resolution d'un pair reste ouverte tant qu'il est annonce : chaque bloc `dns-sd -L` complet remplace
+    son entree (hote, port, TXT), si bien qu'un TXT change est relu. `resolve_timeout_s` est conserve pour
+    les appelants mais sans effet : rien ne coupe plus la resolution sur un delai.
+    """
 
     def __init__(
         self,
@@ -270,7 +322,11 @@ class Browser:
                     _stop_process(resolution.proc)
 
     def _resolve(self, resolution: _Resolution) -> None:
-        """Lance `dns-sd -L` pour un nom, lit jusqu'a une resolution complete ou le delai, puis le tue."""
+        """Lance `dns-sd -L` pour un nom et lit ses blocs jusqu'a sa fin.
+
+        Le processus vit tant que le pair est annonce : `_remove` ou `stop` le tuent, ce qui termine la
+        lecture. Ce thread possede son tube : il le ferme a la sortie.
+        """
         with self._lock:
             if self._stopped or resolution.cancelled:
                 self._resolutions.discard(resolution)
@@ -289,36 +345,26 @@ class Browser:
                 self._resolutions.discard(resolution)
                 return
             resolution.proc = proc
-        found: dict | None = None
-        done = threading.Event()
-        lines: list[str] = []
+        assert proc.stdout is not None
+        lecteur = _LecteurBlocs()
+        try:
+            for line in proc.stdout:
+                bloc = lecteur.donner(line)
+                if bloc is not None:
+                    self._publier(resolution, bloc)
+        finally:
+            _fermer(proc.stdout)  # le thread possede son tube : il le ferme a sa sortie
+            _stop_process(proc)  # sans effet si le processus est deja sorti ; evite le zombie
+            with self._lock:
+                self._resolutions.discard(resolution)
 
-        def read() -> None:
-            nonlocal found
-            assert proc.stdout is not None
-            try:
-                for line in proc.stdout:
-                    lines.append(line)
-                    # Une ligne `can be reached` n'est complete qu'avec la ligne qui la suit (TXT, ou autre).
-                    if found is None and _reach_is_followed(lines):
-                        found = parse_resolve_block(lines)
-                        if found is not None:
-                            done.set()
-                            return
-            finally:
-                _fermer(proc.stdout)  # le lecteur possede son tube : il le ferme a sa sortie
-            done.set()
-
-        reader = threading.Thread(target=read, daemon=True)
-        reader.start()
-        done.wait(self.resolve_timeout_s)
-        _stop_process(proc)
-        reader.join(STOP_GRACE_S)
+    def _publier(self, resolution: _Resolution, bloc: dict) -> None:
+        """Remplace l'entree du pair par ce bloc complet, sauf resolution annulee ou pair parti."""
         with self._lock:
-            current = resolution in self._resolutions and not self._stopped
-            self._resolutions.discard(resolution)
-            if current and found is not None and self._counts.get(resolution.name, 0) > 0:
-                self._peers[resolution.name] = {"name": resolution.name, **found}
+            if resolution.cancelled or self._stopped:
+                return
+            if self._counts.get(resolution.name, 0) > 0:
+                self._peers[resolution.name] = {"name": resolution.name, **bloc}
 
     def stop(self) -> None:
         """Arrete la recherche et toute resolution en cours. Aucun processus `dns-sd` ne survit."""
@@ -339,4 +385,4 @@ class Browser:
         if self._thread is not None:
             self._thread.join(STOP_GRACE_S)
         for thread in threads:
-            thread.join(self.resolve_timeout_s + STOP_GRACE_S)
+            thread.join(STOP_GRACE_S)

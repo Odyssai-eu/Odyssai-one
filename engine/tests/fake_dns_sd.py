@@ -7,7 +7,9 @@ Variable d'environnement `FAKE_DNS_SD_DIR` : dossier d'etat, ou tout est ecrit.
                                                 `browse.txt` (directive `sleep <s>` possible) et suit
                                                 le fichier : les lignes ajoutees pendant l'execution
                                                 sont emises.
-  -L <nom> <type> <domaine>                   : emet `resolve-<nom nettoye>.txt` s'il existe, puis dort.
+  -L <nom> <type> <domaine>                   : emet `resolve-<nom nettoye>.txt` s'il existe, puis le suit
+                                                comme `browse.txt` : les lignes ajoutees pendant l'execution
+                                                sont emises. Ne se termine pas : il tourne jusqu'a sa mort.
 Chaque invocation cree `pids/<R|B|L>-<pid>`, pour que les tests verifient qu'aucun processus ne survit.
 """
 
@@ -85,12 +87,20 @@ def emit_browse_line(line: str) -> None:
 
 
 def run_resolve(name: str) -> None:
+    """Suit le fichier de resolution : son contenu existant puis tout ce qui y est ajoute, sans fin."""
     note_pid("L")
-    block = state_dir() / resolve_file_name(name)
-    if block.exists():
-        sys.stdout.write(block.read_text(encoding="utf-8"))
-        sys.stdout.flush()
-    sleep_forever()
+    path = state_dir() / resolve_file_name(name)
+    position = 0
+    while True:
+        if path.exists():
+            with path.open("rb") as handle:
+                handle.seek(position)
+                data = handle.read()
+            if data:
+                position += len(data)
+                sys.stdout.write(data.decode("utf-8"))
+                sys.stdout.flush()
+        time.sleep(0.02)
 
 
 def main(argv: list[str]) -> int:

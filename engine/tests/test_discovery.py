@@ -19,7 +19,7 @@ from pathlib import Path
 import one.server as server
 import pytest
 from fake_dns_sd import resolve_file_name
-from one import VERSION
+from one import VERSION, discovery
 from one.app import Engine
 from one.config import Config
 from one.discovery import Advertiser, Browser, cluster_tag, parse_browse_line, parse_resolve_block, txt_args
@@ -115,22 +115,42 @@ def rmv(name: str, iface: str = "1") -> str:
     return f"22:18:03.955  Rmv        0  {iface:>2} local.               _odyssai-one._tcp.   {name}\n"
 
 
-def write_block(state: Path, name: str, host: str, port: int = 48686, txt: str = "role=replica") -> None:
-    """Bloc de resolution `dns-sd -L` pour `name`, sur le modele des sorties reelles."""
+def reach_line(host: str, port: int = 48686, name: str = "Alpha Mac") -> str:
+    """Seule la ligne `can be reached at` d'un bloc `dns-sd -L`, sans ligne TXT."""
     escaped = name.replace(" ", "\\032")
+    return (
+        f"22:17:59.806  {escaped}._odyssai-one._tcp.local. "
+        f"can be reached at {host}:{port} (interface 14) Flags: 1\n"
+    )
+
+
+def reach_lines(name: str, host: str, port: int = 48686, txt: str = "role=replica") -> str:
+    """Un bloc de `dns-sd -L` : la ligne `can be reached at` et sa ligne TXT, comme la sortie reelle."""
+    return reach_line(host, port, name) + f" {txt}\n"
+
+
+def write_block(state: Path, name: str, host: str, port: int = 48686, txt: str = "role=replica") -> None:
+    """Fichier de resolution de `name` : l'en-tete reel puis un bloc. Le `-L` le lit des son lancement."""
     text = (
         f"Lookup {name}._odyssai-one._tcp.local\n"
         "DATE: ---Fri 27 Nov 2026---\n"
-        "22:17:59.805  ...STARTING...\n"
-        f"22:17:59.806  {escaped}._odyssai-one._tcp.local. "
-        f"can be reached at {host}:{port} (interface 14) Flags: 1\n"
-        f" {txt}\n"
+        "22:17:59.805  ...STARTING...\n" + reach_lines(name, host, port, txt)
     )
     (state / resolve_file_name(name)).write_text(text, encoding="utf-8")
 
 
+def resolve_append(state: Path, name: str, text: str) -> None:
+    """Ajoute des lignes au fichier de resolution de `name` : le `-L` qui le suit les emet."""
+    with (state / resolve_file_name(name)).open("a", encoding="utf-8") as handle:
+        handle.write(text)
+
+
 def peer_names(browser: Browser) -> list[str]:
     return [peer["name"] for peer in browser.peers()]
+
+
+def peer_by_name(browser: Browser, name: str) -> dict | None:
+    return next((peer for peer in browser.peers() if peer["name"] == name), None)
 
 
 def sync(state: Path, browser: Browser, tag: str) -> None:
@@ -383,14 +403,78 @@ def test_peer_stays_until_every_interface_is_gone(browsing):
     assert "Alpha Mac" not in peer_names(browser)
 
 
-def test_unresolved_peer_is_absent(browsing):
+def test_unresolved_peer_is_absent_while_its_lookup_stays_open(browsing):
     state, make = browsing
     browser = make(timeout=0.5)
     browse(state, add("Muet"))
     sync(state, browser, "muet")
     wait_until(lambda: launched(state, "L") == 2, "resolutions lancees")
-    wait_until(lambda: alive_pids(state, "L") == [], "resolutions terminees")
+    # Le `-L` d'un pair annonce reste ouvert, meme sans bloc : le pair n'est pas liste pour autant.
+    assert len(alive_pids(state, "L")) == 2
     assert "Muet" not in peer_names(browser)
+
+
+def test_resolved_peer_gets_its_new_txt_without_browse_event(browsing):
+    state, make = browsing
+    write_block(state, "Alpha Mac", "mbp-alpha.local.", txt="role=replica cluster=")
+    browser = make()
+    browse(state, add("Alpha Mac"))
+    wait_until(lambda: peer_by_name(browser, "Alpha Mac") is not None, "Alpha Mac resolu")
+    browse_before = (state / "browse.txt").read_text(encoding="utf-8")
+
+    # Le pair rejoint un cluster : son TXT change, sans Rmv ni Add dans la recherche.
+    new_block = reach_lines("Alpha Mac", "mbp-alpha.local.", txt="role=replica cluster=abc")
+    resolve_append(state, "Alpha Mac", new_block)
+    wait_until(lambda: peer_by_name(browser, "Alpha Mac")["txt"].get("cluster") == "abc", "TXT relu")
+    assert (state / "browse.txt").read_text(encoding="utf-8") == browse_before
+    assert peer_by_name(browser, "Alpha Mac")["txt"] == {"role": "replica", "cluster": "abc"}
+
+
+def test_one_lookup_per_announced_peer_then_none_after_its_removal(browsing):
+    state, make = browsing
+    write_block(state, "Alpha Mac", "mbp-alpha.local.")
+    browser = make()
+    browse(state, add("Alpha Mac", "1") + add("Alpha Mac", "17"))
+    wait_until(lambda: peer_by_name(browser, "Alpha Mac") is not None, "Alpha Mac resolu")
+    sync(state, browser, "barriere")  # le second Add d'Alpha est traite avant le compte
+    assert launched(state, "L") == 2  # Alpha et Sync : une seule resolution par pair
+    assert len(alive_pids(state, "L")) == 2
+
+    browse(state, rmv("Alpha Mac", "1") + rmv("Alpha Mac", "17"))
+    wait_until(lambda: peer_by_name(browser, "Alpha Mac") is None, "Alpha Mac retire")
+    wait_until(lambda: len(alive_pids(state, "L")) == 1, "resolution d'Alpha tuee")  # Sync reste annonce
+
+    browser.stop()
+    assert alive_pids(state) == []
+
+
+def test_block_without_txt_line_is_empty_and_the_next_block_is_kept(browsing):
+    state, make = browsing
+    # Premier bloc sans ligne TXT, suivi directement du second bloc (autre hote, autre port).
+    first = reach_line("mbp-alpha.local.", 48686)
+    second = reach_line("mbp-beta.local.", 48687)
+    (state / resolve_file_name("Alpha Mac")).write_text(first + second, encoding="utf-8")
+    browser = make()
+    browse(state, add("Alpha Mac"))
+
+    # Le premier bloc n'a pas de ligne TXT : il est complet, vide, des que le second commence.
+    wait_until(lambda: peer_by_name(browser, "Alpha Mac") is not None, "premier bloc")
+    assert peer_by_name(browser, "Alpha Mac") == {
+        "name": "Alpha Mac",
+        "host": "mbp-alpha.local",
+        "port": 48686,
+        "txt": {},
+    }
+
+    # Le second bloc a son TXT ensuite : il remplace le premier.
+    resolve_append(state, "Alpha Mac", " role=master\n")
+    wait_until(lambda: peer_by_name(browser, "Alpha Mac")["host"] == "mbp-beta.local", "second bloc")
+    assert peer_by_name(browser, "Alpha Mac") == {
+        "name": "Alpha Mac",
+        "host": "mbp-beta.local",
+        "port": 48687,
+        "txt": {"role": "master"},
+    }
 
 
 def test_stop_leaves_no_dns_sd_process(browsing):
@@ -527,3 +611,30 @@ def test_shutdown_leaves_no_process(fake_dns, serve, tmp_path):
     engine.shutdown()
     assert alive_pids(state) == []
     assert engine.peers() == []
+
+
+# --- adresse IPv4 d'un pair ---------------------------------------------------------------------
+
+
+def test_ipv4_host_asks_for_ipv4_only_and_returns_the_first_address(monkeypatch):
+    asked = []
+
+    def fake(host, port, family=0, type=0, *args):
+        asked.append((host, family))
+        return [(family, type, 6, "", ("192.168.86.46", 0)), (family, type, 6, "", ("192.168.86.68", 0))]
+
+    monkeypatch.setattr(discovery.socket, "getaddrinfo", fake)
+    assert discovery.ipv4_host("M4-16.local") == "192.168.86.46"
+    assert asked == [("M4-16.local", discovery.socket.AF_INET)]
+
+
+def test_ipv4_host_keeps_the_name_when_it_has_no_ipv4(monkeypatch):
+    def fake(*args, **kwargs):
+        raise discovery.socket.gaierror(8, "nodename nor servname provided")
+
+    monkeypatch.setattr(discovery.socket, "getaddrinfo", fake)
+    assert discovery.ipv4_host("inconnu.local") == "inconnu.local"
+
+
+def test_ipv4_host_leaves_an_ipv4_literal_alone():
+    assert discovery.ipv4_host("127.0.0.1") == "127.0.0.1"
