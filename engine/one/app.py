@@ -561,9 +561,22 @@ class Engine:
             self.replicas.clear()
 
     def set_role(self, role: str) -> None:
-        """Change le role, sauve, republie le TXT Bonjour, demarre ou arrete le sondage. Leve ValueError."""
+        """Change le role, sauve, republie le TXT Bonjour, demarre ou arrete le sondage.
+
+        Leve ValueError (role inconnu) ou Busy : le role ne change pas tant qu'un modele de chat est charge ou
+        en chargement. Quitter le role master arrete la flotte et oublie le modele pousse ; y revenir ne le
+        repousse pas, la grappe resterait sur le master seul. Le meme role : sans effet. Le modele
+        d'embeddings ne compte pas : il est local.
+        """
         if role not in ROLES:
             raise ValueError(f"role invalide : {role!r} (attendu : {', '.join(ROLES)})")
+        with self._lock:
+            if role == self.config.role:
+                return
+            if self._loading or self.runner is not None:
+                raise Busy(
+                    "un modèle est chargé ou en cours de chargement : le décharger avant de changer de rôle"
+                )
         if role == "replica":
             # Un replica ne pousse plus rien : la flotte s'arrete et oublie le modele voulu.
             self.fleet.stop()

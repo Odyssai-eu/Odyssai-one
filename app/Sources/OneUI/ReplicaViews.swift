@@ -13,6 +13,8 @@ public struct ReplicaPanel: Sendable, Equatable {
     public var syncText: String?
     public var lastError: String?
     public var needsRestart: Bool
+    /// Vrai tant qu'un modèle est chargé : le rôle ne se change pas.
+    public var roleLocked: Bool
     /// Code saisi au départ (valeur d'exemple pour les captures).
     public var draftCode: String
     /// Nom du master sélectionné au départ.
@@ -27,6 +29,7 @@ public struct ReplicaPanel: Sendable, Equatable {
         syncText: String? = nil,
         lastError: String? = nil,
         needsRestart: Bool = false,
+        roleLocked: Bool = false,
         draftCode: String = "",
         selectedMaster: String? = nil
     ) {
@@ -38,6 +41,7 @@ public struct ReplicaPanel: Sendable, Equatable {
         self.syncText = syncText
         self.lastError = lastError
         self.needsRestart = needsRestart
+        self.roleLocked = roleLocked
         self.draftCode = draftCode
         self.selectedMaster = selectedMaster
     }
@@ -50,6 +54,7 @@ enum ReplicaCopy {
         + "Une clé d'API protège l'accès. Le moteur va redémarrer."
     static let cancel = "Annuler"
     static let activate = "Activer"
+    static let roleLocked = "Déchargez le modèle pour changer de rôle."
 }
 
 /// Contenu de la confirmation de passage en mode replica, tel qu'une alerte native le présente.
@@ -131,6 +136,12 @@ struct ReplicaSection: View {
                 RestartBanner(action: onRestart)
             }
             roleRow
+            if panel.roleLocked {
+                Text(ReplicaCopy.roleLocked)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             if panel.role == "master" {
                 masterContent
             } else if panel.role == "replica" {
@@ -169,6 +180,8 @@ struct ReplicaSection: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
+            .disabled(panel.roleLocked)
+            .help(panel.roleLocked ? ReplicaCopy.roleLocked : "")
         }
     }
 

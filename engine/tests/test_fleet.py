@@ -636,3 +636,26 @@ def test_a_replica_role_or_normal_mode_load_starts_no_fleet_thread(node, tmp_pat
     finally:
         solo.shutdown()
         lonely.shutdown()
+
+
+def test_role_does_not_change_while_a_model_is_loaded(node):
+    """Quitter le role master detache les replicas, et y revenir ne repousse rien : refuse modele charge."""
+    for start, other in (("master", "replica"), ("replica", "master")):
+        engine, base = node(
+            f"n-{start}", role=start, cluster_secret=SECRET, runner_factory=fake_runner_factory
+        )
+        try:
+            put_model(engine.config.models_dir, MODEL, MODEL_FILES)
+            status, body = post_json(base, "/admin/load", {"model": MODEL})
+            assert status == 202, body
+            wait_until(lambda base=base: get_json(base, "/admin/state")["runner"] == "ready", "charge")
+            status, body = post_json(base, "/admin/role", {"role": other})
+            assert (status, body["error"]["type"]) == (409, "busy"), body
+            assert engine.config.role == start
+            # Le meme role : accepte, sans effet.
+            assert post_json(base, "/admin/role", {"role": start})[0] == 200
+            assert post_json(base, "/admin/unload", {})[0] == 200
+            assert post_json(base, "/admin/role", {"role": other})[0] == 200
+            assert engine.config.role == other
+        finally:
+            engine.shutdown()

@@ -30,6 +30,15 @@ struct CommandsTests {
         #expect(Commands.available(for: nil).isEmpty)
     }
 
+    @Test("changement de rôle seulement sans modèle chargé")
+    func canChangeRole() {
+        #expect(Commands.canChangeRole(for: nil) == false)
+        #expect(Commands.canChangeRole(for: state(server: "running", runner: "absent")))
+        for runner in ["loading", "ready", "busy", "stopping", "error"] {
+            #expect(Commands.canChangeRole(for: state(server: "running", runner: runner)) == false)
+        }
+    }
+
     @Test("changement de mode seulement sans modèle chargé")
     func canChangeMode() {
         #expect(Commands.canChangeMode(for: nil) == false)

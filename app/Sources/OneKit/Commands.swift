@@ -37,6 +37,12 @@ public enum Commands {
         return state.runner == "absent"
     }
 
+    /// Le rôle ne change que si aucun modèle de chat n'est chargé ni en cours de chargement : quitter le
+    /// rôle master détache les replicas, et y revenir ne leur repousse pas le modèle.
+    public static func canChangeRole(for state: ServerState?) -> Bool {
+        canChangeMode(for: state)
+    }
+
     public static func path(for command: Command) -> String {
         "/admin/\(command.rawValue)"
     }

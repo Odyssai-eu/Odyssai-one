@@ -187,7 +187,8 @@ struct DashboardContainer: View {
             pairing: store.pairing,
             syncText: store.syncText,
             lastError: store.lastError,
-            needsRestart: store.needsRestart
+            needsRestart: store.needsRestart,
+            roleLocked: !Commands.canChangeRole(for: engine.dashboardModel?.dashboard.state)
         )
     }
 }

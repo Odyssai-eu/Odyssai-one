@@ -863,6 +863,9 @@ def _admin_role(handler: RequestHandler) -> None:
     except ValueError as err:
         send_error_json(handler, 400, "invalid_request_error", str(err))
         return
+    except Busy as err:
+        send_error_json(handler, 409, "busy", str(err))
+        return
     send_json(handler, 200, {"role": role})
 
 
