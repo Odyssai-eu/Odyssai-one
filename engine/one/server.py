@@ -487,7 +487,7 @@ def _chat_local(handler: RequestHandler) -> None:
     except chat.BadRequest as err:
         send_error_json(handler, 400, "invalid_request_error", str(err))
         return
-    splitter = reasoning.Splitter(model, *chat.thinking_params(handler.body))
+    splitter = reasoning.Splitter(model, *chat.thinking_params(handler.body, model))
     if chat.wants_stream(handler.body):
         _stream_chat(handler, engine, req, handler.body, splitter)
         return
@@ -582,7 +582,7 @@ def _messages_local(handler: RequestHandler) -> None:
     except chat.BadRequest as err:
         send_json(handler, 400, anthropic.error_body("invalid_request_error", str(err)))
         return
-    splitter = reasoning.Splitter(model, *chat.thinking_params(body))
+    splitter = reasoning.Splitter(model, *chat.thinking_params(body, model))
     message_id = anthropic.message_id()
     events = _open_events(handler, engine, req, _anthropic_unavailable, _messages_decision_refused)
     if events is None:

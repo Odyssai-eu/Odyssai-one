@@ -78,9 +78,9 @@ def _reasoning_effort(body: dict) -> str | None:
     return value
 
 
-def thinking_params(body: dict) -> tuple[bool | None, str | None]:
+def thinking_params(body: dict, model: str | None = None) -> tuple[bool | None, str | None]:
     """(enable_thinking, reasoning_effort brut) lus comme `build_runner_request`, pour le `Splitter`."""
-    return _enable_thinking(body), _reasoning_effort(body)
+    return reasoning.resolve_thinking(model, _enable_thinking(body)), _reasoning_effort(body)
 
 
 def build_runner_request(body: dict, model: str | None = None) -> dict:
@@ -100,7 +100,7 @@ def build_runner_request(body: dict, model: str | None = None) -> dict:
         max_tokens = body.get("max_completion_tokens")
     if max_tokens is not None:
         req["max_tokens"] = max_tokens
-    enable_thinking = _enable_thinking(body)
+    enable_thinking = reasoning.resolve_thinking(model, _enable_thinking(body))
     if enable_thinking is not None:
         req["enable_thinking"] = enable_thinking
     effort = reasoning.map_effort(model, _reasoning_effort(body))

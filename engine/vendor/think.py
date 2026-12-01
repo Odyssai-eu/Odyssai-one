@@ -439,6 +439,21 @@ def _model_ignores_enable_thinking_flag(model_id: Optional[str]) -> bool:
     return any(key in needle for key in _MODELS_IGNORE_ENABLE_THINKING_FLAG)
 
 
+# Modeles dont le gabarit, sans `enable_thinking`, repond directement SANS fermer la balise de
+# reflexion qu'il a pre-ouverte : le decoupage ne peut pas savoir ou finit la reflexion. Pour eux,
+# « non precise » vaut « desactive », pour le rendu comme pour le decoupage (ERNIE-5.5 : mesure
+# 2026-12-02 sur ultra-256, la reponse entiere partait dans reasoning_content, content vide).
+_MODELS_UNSET_THINKING_IS_OFF = ("ernie",)
+
+
+def _resolve_enable_thinking(model_id: Optional[str], enable_thinking):
+    """`enable_thinking` effectif : la valeur demandee, ou False pour un modele de
+    `_MODELS_UNSET_THINKING_IS_OFF` quand rien n'est demande. Sinon None (defaut du gabarit)."""
+    if enable_thinking is None and any(k in (model_id or "").lower() for k in _MODELS_UNSET_THINKING_IS_OFF):
+        return False
+    return enable_thinking
+
+
 def _should_filter_think(model_id: Optional[str], enable_thinking) -> bool:
     """Whether to split a <think> block off the wire into reasoning_content.
 

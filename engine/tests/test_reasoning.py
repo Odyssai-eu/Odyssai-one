@@ -4,7 +4,7 @@ Les attentes decrivent ce que fait `vendor.think` pour ces noms de modele, elles
 """
 
 import pytest
-from one import reasoning
+from one import chat, reasoning
 
 QWEN = "qwen3-0.6b-4bit"  # hors table : le modele ecrit lui-meme <think>
 LING = "ling-3-2-air-q8h16-gs32"  # le template pre-ouvre <think>
@@ -140,3 +140,28 @@ def test_gemma4_thought_channel_goes_to_reasoning(size, enable_thinking):
 def test_gemma4_answer_without_thought_stays_whole():
     splitter = reasoning.Splitter(GEMMA, False)
     assert run(splitter, cut("Le train arrive à 18:55.", 2))[:2] == ("", "Le train arrive à 18:55.")
+
+
+def test_ernie_without_the_flag_is_rendered_and_split_with_thinking_off():
+    """ERNIE-5.5 sans `enable_thinking` : le runner recoit False et la reponse reste dans content."""
+    model = "odyssai/ERNIE-5.5-Flash-Preview-mxfp4h16"
+    body = {"messages": [{"role": "user", "content": "x"}]}
+    assert chat.build_runner_request(body, model)["enable_thinking"] is False
+    splitter = reasoning.Splitter(model, *chat.thinking_params(body, model))
+    assert splitter.feed("391") == ("", "391")
+
+
+def test_ernie_with_thinking_asked_keeps_its_reasoning_apart():
+    model = "odyssai/ERNIE-5.5-Flash-Preview-mxfp4h16"
+    body = {"messages": [{"role": "user", "content": "x"}], "enable_thinking": True}
+    assert chat.build_runner_request(body, model)["enable_thinking"] is True
+    splitter = reasoning.Splitter(model, *chat.thinking_params(body, model))
+    reasoning_text, content = splitter.feed("17*23</ernie:think>391")
+    tail = splitter.flush()
+    assert reasoning_text + tail[0] == "17*23" and content + tail[1] == "391"
+
+
+def test_another_model_without_the_flag_keeps_the_default_of_its_template():
+    body = {"messages": [{"role": "user", "content": "x"}]}
+    assert "enable_thinking" not in chat.build_runner_request(body, "odyssai/Qwen3.8-27B-Q9h32")
+    assert chat.thinking_params(body, "odyssai/Qwen3.8-27B-Q9h32")[0] is None

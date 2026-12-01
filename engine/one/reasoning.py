@@ -40,6 +40,12 @@ class Splitter:
         return reasoning, content
 
 
+def resolve_thinking(model: str | None, enable_thinking: bool | None) -> bool | None:
+    """`enable_thinking` effectif pour ce modele : la valeur demandee, sinon le defaut que le gabarit du
+    modele applique reellement quand rien n'est demande (None : le gabarit decide)."""
+    return think._resolve_enable_thinking(model, enable_thinking)
+
+
 def map_effort(model: str | None, effort: str | None):
     """Traduit l'effort demande dans le vocabulaire du modele. Valeur vide : None."""
     if effort is None or effort == "":
