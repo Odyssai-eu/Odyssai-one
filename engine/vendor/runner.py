@@ -4218,6 +4218,17 @@ def _run_batched_main(model, tokenizer, repo: str, kv_q8_default: bool,
             time.sleep(0.005)
             continue
 
+        # Avancement du preremplissage, un evenement par requete qui a progresse (comme la boucle simple).
+        for resp in prompt_responses:
+            s = slot.get(getattr(resp, "uid", None))
+            avance = getattr(resp, "progress", None)
+            if s is None or not isinstance(avance, tuple) or len(avance) != 2:
+                continue
+            if avance[0] > s.get("pf_done", 0):
+                s["pf_done"] = avance[0]
+                emit(rank, {"event": "progress", "id": s["req_id"], "phase": "prefill",
+                            "processed": int(avance[0]), "total": int(avance[1])})
+
         # Build the set of stop-token ids so we don't emit them as text.
         stop_ids = {seq[0] for seq in eos_seqs if len(seq) == 1}
         for resp in gen_responses:

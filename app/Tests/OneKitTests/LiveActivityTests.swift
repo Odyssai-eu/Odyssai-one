@@ -91,6 +91,13 @@ struct ActivityTextTests {
         #expect(Copy.$pinnedLanguage.withValue(.en) { board.prefillText } == "1,240 / 3,000 tokens")
     }
 
+    @Test("préremplissage sans avancement connu : la taille du prompt seule")
+    func prefillSansAvancement() {
+        let board = dashboard(activity: .init(active: 1, prefill: .init(done: 0, total: 3000)))
+        #expect(board.prefillText == "3\(nbsp)000 jetons")
+        #expect(Copy.$pinnedLanguage.withValue(.en) { board.prefillText } == "3,000 tokens")
+    }
+
     @Test("préremplissage nul ou inconnu : pas de ligne")
     func prefillAbsent() {
         #expect(dashboard(activity: .init(active: 1, prefill: .init(done: 0, total: 0))).prefillText == nil)

@@ -15,6 +15,7 @@ Entree (stdin), une ligne JSON par commande :
 
 Sortie (stdout, une ligne JSON par evenement, rien d'autre) :
     {"event": "ready", ...}
+    {"event": "progress", "id": "...", "phase": "prefill", "processed": 0, "total": N}
     {"event": "token", "id": "...", "text": "...", "ntoks": N}
     {"event": "done", "id": "...", "ntoks": N, ..., "finish_reason": "stop" | "length" | "cancelled"}
     {"event": "error", "id": "...", "error": "..."}
@@ -170,6 +171,12 @@ def _executer(backend, req: dict, rid, stdout, annulation: threading.Event) -> N
     budget = NO_CAP if req.get("max_tokens") is None else int(req["max_tokens"])
     marqueurs = backend.tool_markers(tools) if tools else None
     coupe = _Coupe(_arrets(req.get("stop")), marqueurs[0] if marqueurs else None)
+
+    # mlx-vlm n'annonce pas l'avancement du preremplissage : on donne la taille du prompt, rien de traite.
+    compter = getattr(backend, "count_tokens", None)
+    total = compter(prompt) if compter is not None else None
+    if total:
+        _emit(stdout, {"event": "progress", "id": rid, "phase": "prefill", "processed": 0, "total": total})
 
     stats: dict = {}
     ntoks = 0
@@ -389,6 +396,17 @@ class MlxVlmBackend:
 
         config = getattr(self.modele, "config", None)
         return apply_chat_template(self.processeur, config, messages, tools=tools, **template_kwargs)
+
+    def count_tokens(self, prompt: str) -> int | None:
+        """Nombre de jetons du prompt, compte comme mlx-vlm le tokenise. None si le compte echoue."""
+        from mlx_vlm.utils import should_add_special_tokens
+
+        try:
+            tokenizer = getattr(self.processeur, "tokenizer", self.processeur)
+            speciaux = should_add_special_tokens(self.modele.config.model_type, self.processeur)
+            return len(tokenizer.encode(prompt, add_special_tokens=speciaux))
+        except Exception:
+            return None
 
     def generate(self, prompt: str, max_tokens: int, temperature, top_p):
         """Rend les morceaux de la generation : {"text": ...}, et les compteurs sur le dernier."""

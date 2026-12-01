@@ -229,6 +229,28 @@ def test_gen_emet_les_tokens_puis_done(run):
     assert backend.calls[0] == {"prompt": "PROMPT", "max_tokens": 10, "temperature": 0.3, "top_p": 0.9}
 
 
+def test_gen_annonce_la_taille_du_prompt_avant_le_premier_jeton(run):
+    backend = FakeBackend(script=["Bon", "jour"])
+    backend.count_tokens = lambda prompt: 2123 if prompt == "PROMPT" else 0
+    s = run(backend)
+    s.lines.push(gen("r1", max_tokens=10))
+    s.lines.push({"cmd": "stop"})
+    assert s.join() == 0
+    evs = s.out.events()
+    assert kinds(evs) == ["ready", "progress", "token", "token", "done", "bye"]
+    assert evs[1] == {"event": "progress", "id": "r1", "phase": "prefill", "processed": 0, "total": 2123}
+
+
+def test_gen_sans_compte_de_jetons_n_annonce_rien(run):
+    backend = FakeBackend(script=["Bon"])
+    backend.count_tokens = lambda prompt: None
+    s = run(backend)
+    s.lines.push(gen("r1", max_tokens=10))
+    s.lines.push({"cmd": "stop"})
+    assert s.join() == 0
+    assert kinds(s.out.events()) == ["ready", "token", "done", "bye"]
+
+
 def test_max_tokens_atteint_donne_length(run):
     s = run(FakeBackend(script=["a", "b", "c"]))
     s.lines.push(gen("r1", max_tokens=2))

@@ -114,9 +114,13 @@ public struct Dashboard: Sendable, Equatable {
     }
 
     /// « 1 240 / 3 000 jetons » ; nil quand aucune requête active ne préremplit.
+    /// Sans avancement connu (runner mlx-vlm), la taille du prompt seule : « 3 000 jetons ».
     public var prefillText: String? {
         guard let prefill = activity.prefill, prefill.total > 0 else {
             return nil
+        }
+        if prefill.done == 0 {
+            return Copy.generatedTokens(prefill.total, NumberText.grouped(prefill.total))
         }
         return Copy.prefillValue(NumberText.grouped(prefill.done), NumberText.grouped(prefill.total))
     }
