@@ -90,6 +90,40 @@ public struct ServerState: Codable, Sendable, Equatable {
         }
     }
 
+    /// Modèle d'embeddings chargé à côté du chat (`embeddings` de `GET /admin/state`). Nil quand il n'y en a pas.
+    public struct Embeddings: Codable, Sendable, Equatable {
+        public var model: String?
+        /// `absent`, `loading`, `ready`, `busy`, `stopping` ou `error`.
+        public var state: String
+        public var error: String?
+        /// Requêtes en cours (actives et en file) sur l'embedder.
+        public var active: Int
+
+        public init(model: String? = nil, state: String = "absent", error: String? = nil, active: Int = 0) {
+            self.model = model
+            self.state = state
+            self.error = error
+            self.active = active
+        }
+
+        /// Id du modèle d'embeddings une fois chargé : nil pendant un chargement, en erreur, ou sans modèle.
+        public var loadedModel: String? {
+            state == "loading" || state == "error" ? nil : model
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case model, state, error, active
+        }
+
+        public init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            model = try container.decodeIfPresent(String.self, forKey: .model)
+            state = try container.decodeIfPresent(String.self, forKey: .state) ?? "absent"
+            error = try container.decodeIfPresent(String.self, forKey: .error)
+            active = try container.decodeIfPresent(Int.self, forKey: .active) ?? 0
+        }
+    }
+
     public var version: String
     /// `normal`, `replica` ou `decision`.
     public var mode: String
@@ -109,6 +143,8 @@ public struct ServerState: Codable, Sendable, Equatable {
     public var role: String
     public var targets: [Target]
     public var activity: Activity
+    /// Nil quand aucun modèle d'embeddings n'est chargé ni en erreur.
+    public var embeddings: Embeddings?
 
     public init(
         version: String = "",
@@ -125,7 +161,8 @@ public struct ServerState: Codable, Sendable, Equatable {
         cluster: String = "",
         role: String = "",
         targets: [Target] = [],
-        activity: Activity = .rest
+        activity: Activity = .rest,
+        embeddings: Embeddings? = nil
     ) {
         self.version = version
         self.mode = mode
@@ -142,12 +179,13 @@ public struct ServerState: Codable, Sendable, Equatable {
         self.role = role
         self.targets = targets
         self.activity = activity
+        self.embeddings = embeddings
     }
 
     private enum CodingKeys: String, CodingKey {
         case version, mode, server, runner, kind, model, queue, tps, error
         case restartRequired = "restart_required"
-        case endpoint, cluster, role, targets, activity
+        case endpoint, cluster, role, targets, activity, embeddings
     }
 
     public init(from decoder: Decoder) throws {
@@ -168,6 +206,8 @@ public struct ServerState: Codable, Sendable, Equatable {
         targets = try container.decodeIfPresent([Target].self, forKey: .targets) ?? []
             // Tolerant : un bloc d'une forme inconnue vaut le repos, il ne fait pas échouer tout l'état.
             activity = (try? container.decodeIfPresent(Activity.self, forKey: .activity)) ?? .rest
+        // Tolerant comme `activity` : un bloc d'une forme inconnue vaut absent.
+        embeddings = try? container.decodeIfPresent(Embeddings.self, forKey: .embeddings)
     }
 }
 

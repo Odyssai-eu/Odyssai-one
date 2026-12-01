@@ -164,9 +164,19 @@ private struct ModelRowView: View {
     var body: some View {
         HStack(alignment: .center, spacing: 10) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(row.id)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                HStack(spacing: 6) {
+                    Text(row.id)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if row.isEmbeddings {
+                        Text(Copy.embeddings)
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Capsule().fill(Color.primary.opacity(0.08)))
+                    }
+                }
                 Text(detailLine)
                     .font(.caption)
                     .foregroundStyle(.secondary)

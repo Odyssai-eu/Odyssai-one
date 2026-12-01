@@ -91,6 +91,40 @@ struct LiveActivityCard: View {
     }
 }
 
+/// Carte « Embeddings » de la vue d'ensemble : nom, état, erreur, requêtes en cours, et le bouton de déchargement.
+/// Affichée seulement quand le serveur rend un modèle d'embeddings.
+struct EmbeddingsCard: View {
+    let dashboard: Dashboard
+    let busy: Bool
+    let onUnload: () -> Void
+
+    var body: some View {
+        Card {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .center, spacing: 8) {
+                    Text(Copy.embeddings)
+                        .font(.subheadline.bold())
+                    Spacer(minLength: 0)
+                    Button(Copy.commandUnload, action: onUnload)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(busy || !dashboard.canUnloadEmbeddings)
+                }
+                InfoRow(label: Copy.model, value: dashboard.embeddingsName, labelWidth: 120)
+                InfoRow(label: Copy.state, value: dashboard.embeddingsStateText, labelWidth: 120)
+                InfoRow(label: Copy.liveRunning, value: dashboard.embeddingsRunningText, labelWidth: 120)
+                if let error = dashboard.embeddingsErrorText {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                        .lineLimit(3)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+        }
+    }
+}
+
 /// Tuiles égales : quatre sur une rangée à partir de 700 points de large, deux par ligne en dessous.
 struct TileGrid: Layout {
     /// Largeur à partir de laquelle les quatre tuiles tiennent sur une rangée.

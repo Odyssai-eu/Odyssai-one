@@ -34,6 +34,9 @@ struct DashboardContainer: View {
             onCommand: { command in
                 Task { await commands?.perform(command) }
             },
+            onUnloadEmbeddings: {
+                Task { await commands?.unloadEmbeddings() }
+            },
             onMode: { mode in
                 Task { await commands?.setMode(mode) }
             },

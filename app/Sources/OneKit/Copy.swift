@@ -174,6 +174,12 @@ public enum Copy {
 
     public static var unloadingGeneric: String { t("Déchargement", "Unloading") }
 
+    // MARK: - Embeddings
+
+    /// Le modèle d'embeddings, à côté du modèle de chat : carte, ligne du menu, étiquette des modèles.
+    public static var embeddings: String { t("Embeddings", "Embeddings") }
+    public static var state: String { t("État", "State") }
+
     // MARK: - Activité
 
     public static var request: String { t("Requête", "Request") }

@@ -12,9 +12,11 @@ public final class CommandCenter {
     public private(set) var inFlight: Command?
     /// Vrai pendant un changement de mode en cours.
     public private(set) var modeInFlight = false
+    /// Vrai pendant le déchargement du modèle d'embeddings.
+    public private(set) var embeddingsInFlight = false
 
-    /// Une commande ou un changement de mode est en cours.
-    public var isBusy: Bool { inFlight != nil || modeInFlight }
+    /// Une commande, un changement de mode ou un déchargement d'embeddings est en cours.
+    public var isBusy: Bool { inFlight != nil || modeInFlight || embeddingsInFlight }
 
     @ObservationIgnored private let client: EngineClient
     @ObservationIgnored private let dashboard: DashboardModel
@@ -49,6 +51,21 @@ public final class CommandCenter {
         defer { modeInFlight = false }
         do {
             try await client.setMode(mode)
+            await succeeded()
+        } catch {
+            failed(error)
+        }
+    }
+
+    /// Décharge le modèle d'embeddings ; le modèle de chat ne bouge pas.
+    public func unloadEmbeddings() async {
+        guard !isBusy else {
+            return
+        }
+        embeddingsInFlight = true
+        defer { embeddingsInFlight = false }
+        do {
+            try await client.unload(kind: "embeddings")
             await succeeded()
         } catch {
             failed(error)

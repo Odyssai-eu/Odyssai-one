@@ -27,9 +27,12 @@ public struct LocalModel: Codable, Sendable, Equatable {
     public var customCode: Bool
     /// Absent : traité comme non approuvé.
     public var trusted: Bool
+    /// `"embeddings"` pour un modèle d'embeddings, nil pour un modèle de chat.
+    public var kind: String?
 
     public init(id: String, path: String = "", sizeBytes: Int64? = nil, modelType: String? = nil,
-                quantization: Quantization? = nil, customCode: Bool = false, trusted: Bool = false) {
+                quantization: Quantization? = nil, customCode: Bool = false, trusted: Bool = false,
+                kind: String? = nil) {
         self.id = id
         self.path = path
         self.sizeBytes = sizeBytes
@@ -37,10 +40,11 @@ public struct LocalModel: Codable, Sendable, Equatable {
         self.quantization = quantization
         self.customCode = customCode
         self.trusted = trusted
+        self.kind = kind
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, path, quantization, trusted
+        case id, path, quantization, trusted, kind
         case sizeBytes = "size_bytes"
         case modelType = "model_type"
         case customCode = "custom_code"
@@ -55,6 +59,7 @@ public struct LocalModel: Codable, Sendable, Equatable {
         quantization = try? container.decodeIfPresent(Quantization.self, forKey: .quantization)
         customCode = try container.decodeIfPresent(Bool.self, forKey: .customCode) ?? false
         trusted = try container.decodeIfPresent(Bool.self, forKey: .trusted) ?? false
+        kind = try container.decodeIfPresent(String.self, forKey: .kind)
     }
 }
 

@@ -223,6 +223,28 @@ struct ModelsStoreTests {
         #expect(store.isUnreachable == false)
     }
 
+    @Test("refresh retient l'embedder chargé et marque sa ligne comme chargée")
+    func refreshKeepsLoadedEmbedder() async throws {
+        let server = try await ModelsTestServer.start()
+        defer { server.stop() }
+        try server.set("GET /admin/state", [
+            "version": "0.1.0", "mode": "normal", "server": "running", "runner": "absent",
+            "kind": NSNull(), "model": NSNull(), "queue": 0, "tps": NSNull(), "error": NSNull(),
+            "restart_required": false, "endpoint": NSNull(), "cluster": "", "role": "", "targets": [],
+            "embeddings": ["model": "emb", "state": "ready", "error": NSNull(), "active": 0],
+        ])
+        try server.set("GET /admin/models/local", ["models": [
+            ["id": "emb", "path": "/m/emb", "custom_code": false, "trusted": true, "kind": "embeddings"],
+        ]])
+        let store = makeStore(server)
+
+        await store.refresh()
+
+        #expect(store.loadedEmbeddings == "emb")
+        #expect(store.rows.first?.status == .loaded)
+        #expect(store.rows.first?.isEmbeddings == true)
+    }
+
     @Test("refresh lit models_dir dans GET /admin/config à chaque passage")
     func refreshReadsModelsDir() async throws {
         let server = try await ModelsTestServer.start()

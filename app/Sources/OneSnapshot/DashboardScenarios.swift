@@ -118,6 +118,19 @@ enum DashboardScenarios {
             ),
             memory: Scenario.memory(used: 18.2, total: 32)
         )),
+        // Modèle d'embeddings prêt à côté du chat, avec deux requêtes en cours.
+        snapshot("dashboard-overview-embeddings", section: .overview, dashboard: Dashboard(
+            state: Scenario.state(
+                runner: "ready",
+                model: Scenario.qwen,
+                tps: 31.5,
+                embeddings: .init(model: Scenario.embedder, state: "ready", active: 2)
+            ),
+            memory: Scenario.memory(used: 20.4, total: 32)
+        ), events: [
+            Scenario.event(2, "loaded", ["model": .string(Scenario.embedder)]),
+            Scenario.event(1, "load", ["model": .string(Scenario.embedder)]),
+        ]),
         // Largeur minimale de la fenêtre : les tuiles passent sur deux rangées.
         snapshot("dashboard-overview-narrow", section: .overview, dashboard: Dashboard(
             state: Scenario.state(runner: "ready", model: Scenario.qwen, tps: 31.5),

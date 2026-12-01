@@ -11,6 +11,8 @@ public struct ModelRow: Sendable, Equatable, Identifiable {
     public var status: Status
     /// Installé, avec du code non approuvé.
     public var needsCodeApproval: Bool
+    /// Modèle d'embeddings : libellé « Embeddings » dans la ligne.
+    public var isEmbeddings: Bool
 
     public enum Status: Sendable, Equatable {
         /// C'est le modèle actuellement chargé.
@@ -19,21 +21,37 @@ public struct ModelRow: Sendable, Equatable, Identifiable {
         case installed
     }
 
-    public init(id: String, sizeText: String, detailText: String, status: Status, needsCodeApproval: Bool) {
+    public init(
+        id: String,
+        sizeText: String,
+        detailText: String,
+        status: Status,
+        needsCodeApproval: Bool,
+        isEmbeddings: Bool = false
+    ) {
         self.id = id
         self.sizeText = sizeText
         self.detailText = detailText
         self.status = status
         self.needsCodeApproval = needsCodeApproval
+        self.isEmbeddings = isEmbeddings
     }
 }
 
 /// Présentation des modèles du dossier, filtrage et tri. Fonctions pures.
 public enum ModelList {
     /// Une ligne par modèle local. Ordre : le modèle chargé d'abord, puis par id sans tenir compte de la casse.
-    public static func rows(local: [LocalModel], loadedModel: String?, search: String) -> [ModelRow] {
+    /// Un modèle d'embeddings est chargé s'il est l'embedder (`loadedEmbeddings`), un modèle de chat s'il est
+    /// `loadedModel`.
+    public static func rows(
+        local: [LocalModel],
+        loadedModel: String?,
+        loadedEmbeddings: String? = nil,
+        search: String
+    ) -> [ModelRow] {
         let rows = local.map { model in
-            makeRow(model, loaded: model.id == loadedModel)
+            let loaded = model.kind == "embeddings" ? model.id == loadedEmbeddings : model.id == loadedModel
+            return makeRow(model, loaded: loaded)
         }
         return sorted(rows.filter { matches($0, search: search) })
     }
@@ -74,7 +92,8 @@ public enum ModelList {
             sizeText: sizeText(model.sizeBytes),
             detailText: parts.joined(separator: " · "),
             status: loaded ? .loaded : .installed,
-            needsCodeApproval: model.customCode && !model.trusted
+            needsCodeApproval: model.customCode && !model.trusted,
+            isEmbeddings: model.kind == "embeddings"
         )
     }
 

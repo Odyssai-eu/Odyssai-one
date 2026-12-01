@@ -195,6 +195,61 @@ public struct Dashboard: Sendable, Equatable {
         }
         return error
     }
+
+    // MARK: - Modèle d'embeddings
+
+    /// Le modèle d'embeddings, nil quand le serveur n'en rend pas.
+    public var embeddings: ServerState.Embeddings? {
+        state?.embeddings
+    }
+
+    /// Nom du modèle d'embeddings, « — » sans modèle.
+    public var embeddingsName: String {
+        guard let model = embeddings?.model, !model.isEmpty else {
+            return "—"
+        }
+        return model
+    }
+
+    /// Chargement, prêt, en cours, erreur ; « État inconnu » pour un autre état.
+    public var embeddingsStateText: String {
+        switch embeddings?.state ?? "" {
+        case "loading": Copy.loading
+        case "ready": Copy.ready
+        case "busy": Copy.busy
+        case "error": Copy.error
+        default: Copy.unknownState
+        }
+    }
+
+    /// Message d'erreur du modèle d'embeddings, s'il y en a un.
+    public var embeddingsErrorText: String? {
+        guard let error = embeddings?.error, !error.isEmpty else {
+            return nil
+        }
+        return error
+    }
+
+    /// Requêtes en cours sur le modèle d'embeddings (actives et en file), en nombre.
+    public var embeddingsRunningText: String {
+        String(embeddings?.active ?? 0)
+    }
+
+    /// Décharger est possible quand un modèle d'embeddings est chargé et ne charge pas.
+    public var canUnloadEmbeddings: Bool {
+        guard let embeddings else {
+            return false
+        }
+        return embeddings.model != nil && embeddings.state != "loading"
+    }
+
+    /// « bge-m3 · Prêt » pour le menu ; nil sans modèle d'embeddings.
+    public var embeddingsSummaryText: String? {
+        guard embeddings != nil else {
+            return nil
+        }
+        return "\(embeddingsName) · \(embeddingsStateText)"
+    }
 }
 
 /// Fusion des événements d'activité reçus par tranches.

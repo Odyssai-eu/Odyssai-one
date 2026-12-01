@@ -55,7 +55,8 @@ struct Scenario {
         error: String? = nil,
         endpoint: String? = "http://127.0.0.1:8686/v1",
         targets: [ServerState.Target] = [],
-        activity: ServerState.Activity = .rest
+        activity: ServerState.Activity = .rest,
+        embeddings: ServerState.Embeddings? = nil
     ) -> ServerState {
         ServerState(
             version: "1.0.0",
@@ -71,7 +72,8 @@ struct Scenario {
             cluster: "local",
             role: mode,
             targets: targets,
-            activity: activity
+            activity: activity,
+            embeddings: embeddings
         )
     }
 
@@ -80,6 +82,7 @@ struct Scenario {
     }
 
     static let qwen = "mlx-community/Qwen3-4B-4bit"
+    static let embedder = "anfedoro/bge-m3-mlx-fp16"
 
     static let all: [Scenario] = [
         Scenario(
@@ -98,6 +101,20 @@ struct Scenario {
             dashboard: Dashboard(
                 state: state(runner: "ready", model: qwen, tps: 31.5),
                 memory: memory(used: 18.2, total: 32)
+            )
+        ),
+        // Un modèle de chat et un modèle d'embeddings prêt, avec deux requêtes d'embeddings en cours.
+        Scenario(
+            name: "menu-embeddings",
+            engine: .running,
+            dashboard: Dashboard(
+                state: state(
+                    runner: "ready",
+                    model: qwen,
+                    tps: 31.5,
+                    embeddings: .init(model: embedder, state: "ready", active: 2)
+                ),
+                memory: memory(used: 20.4, total: 32)
             )
         ),
         Scenario(

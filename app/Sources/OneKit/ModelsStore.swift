@@ -20,6 +20,8 @@ public final class ModelsStore {
     public var search = ""
 
     public private(set) var loadedModel: String?
+    /// Id du modèle d'embeddings chargé ; nil pendant son chargement, en erreur, ou sans modèle.
+    public private(set) var loadedEmbeddings: String?
     public private(set) var local: [LocalModel] = []
     /// Dossier des modèles, tel que `GET /admin/config` le rend (`models_dir`).
     public private(set) var modelsDir: String?
@@ -42,7 +44,7 @@ public final class ModelsStore {
 
     /// Présentation des modèles selon la recherche et l'état.
     public var rows: [ModelRow] {
-        ModelList.rows(local: local, loadedModel: loadedModel, search: search)
+        ModelList.rows(local: local, loadedModel: loadedModel, loadedEmbeddings: loadedEmbeddings, search: search)
     }
 
     // MARK: - Fenêtre
@@ -67,6 +69,7 @@ public final class ModelsStore {
         do {
             let state = try await client.state()
             loadedModel = state.model
+            loadedEmbeddings = state.embeddings?.loadedModel
             local = try await get(LocalModelsPage.self, "/admin/models/local").models
             modelsDir = try await get(EngineConfig.self, "/admin/config").modelsDir
             isUnreachable = false

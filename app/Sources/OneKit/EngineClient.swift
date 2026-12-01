@@ -35,6 +35,11 @@ public struct EngineClient: Sendable {
         _ = try await post(Commands.path(for: command), body: [:])
     }
 
+    /// `POST /admin/unload` avec un genre : `"embeddings"` décharge le modèle d'embeddings, le chat reste chargé.
+    public func unload(kind: String) async throws {
+        _ = try await post("/admin/unload", body: ["kind": kind])
+    }
+
     /// `POST /admin/mode` ; le serveur refuse (409) si un modèle est chargé.
     public func setMode(_ mode: String) async throws {
         _ = try await post("/admin/mode", body: ["mode": mode])

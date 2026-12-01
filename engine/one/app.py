@@ -497,7 +497,15 @@ class Engine:
         if self.embedder is None and self.embeddings_error is None:
             return None
         state = self.embedder.state if self.embedder is not None else "error"
-        return {"model": self.embeddings_id, "state": state, "error": self.embeddings_error}
+        # Requetes en cours (actives + en file) : 0 sans processus.
+        activity = self.embedder.activity if self.embedder is not None else None
+        active = activity["active"] + activity["waiting"] if activity is not None else 0
+        return {
+            "model": self.embeddings_id,
+            "state": state,
+            "error": self.embeddings_error,
+            "active": active,
+        }
 
     @staticmethod
     def _drafter_state(runner: Runner | None) -> dict | None:

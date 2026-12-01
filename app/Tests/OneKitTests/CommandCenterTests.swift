@@ -218,6 +218,21 @@ struct CommandCenterTests {
         #expect(center.modeInFlight == false)
     }
 
+    @Test("déchargement des embeddings : POST /admin/unload avec le genre, indicateur retombé")
+    func unloadEmbeddingsSendsKind() async throws {
+        let server = try await CommandServer.started(port: try freePort())
+        defer { server.stop() }
+        let (center, _) = makeCenter(port: server.port)
+
+        await center.unloadEmbeddings()
+
+        let last = try await server.last()
+        #expect(last.path == "/admin/unload")
+        #expect(last.body == ["kind": "embeddings"])
+        #expect(center.embeddingsInFlight == false)
+        #expect(center.isBusy == false)
+    }
+
     @Test("inFlight vaut la commande pendant l'appel lent")
     func inFlightDuringSlowCall() async throws {
         let server = try await CommandServer.started(port: try freePort())

@@ -57,6 +57,8 @@ public struct DashboardWindowView: View {
     public var onLanguage: (Language) -> Void
 
     public var onCommand: (Command) -> Void
+    /// Décharge le modèle d'embeddings (carte « Embeddings » de la vue d'ensemble).
+    public var onUnloadEmbeddings: () -> Void
     public var onMode: (String) -> Void
     public var onRestart: () -> Void
     /// Confirmée dans l'alerte de passage en mode replica : appelle la séquence de bascule.
@@ -106,6 +108,7 @@ public struct DashboardWindowView: View {
         language: Language = .system,
         onLanguage: @escaping (Language) -> Void = { _ in },
         onCommand: @escaping (Command) -> Void = { _ in },
+        onUnloadEmbeddings: @escaping () -> Void = {},
         onMode: @escaping (String) -> Void = { _ in },
         onRestart: @escaping () -> Void = {},
         onEnterReplica: @escaping () -> Void = {},
@@ -146,6 +149,7 @@ public struct DashboardWindowView: View {
         self.language = language
         self.onLanguage = onLanguage
         self.onCommand = onCommand
+        self.onUnloadEmbeddings = onUnloadEmbeddings
         self.onMode = onMode
         self.onRestart = onRestart
         self.onEnterReplica = onEnterReplica
@@ -363,6 +367,9 @@ public struct DashboardWindowView: View {
             }
             if dashboard != nil {
                 LiveActivityCard(dashboard: metrics)
+            }
+            if metrics.embeddings != nil {
+                EmbeddingsCard(dashboard: metrics, busy: busy, onUnload: onUnloadEmbeddings)
             }
             journalCard
         }

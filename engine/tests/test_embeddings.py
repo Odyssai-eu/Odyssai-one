@@ -10,6 +10,7 @@ import json
 import struct
 import sys
 from pathlib import Path
+from unittest import mock
 from urllib.parse import urlsplit
 
 import pytest
@@ -446,3 +447,22 @@ def test_admin_unload_by_kind(make, serve):
     assert status == 200 and obj == {"status": "absent"}
     assert engine.runner is None
     assert call(base, "POST", "/admin/unload", {"kind": "chat"})[0] == 200
+
+
+# (k) requetes en cours de l'embedder dans l'etat -------------------------------------------------
+
+
+def test_state_counts_the_embeddings_requests_in_progress(make):
+    engine = embed_loaded(make)
+    assert engine.state()["embeddings"]["active"] == 0
+    busy = {"active": 2, "waiting": 1, "prefill": None, "decode_tokens": 0, "tps": None}
+    prop = mock.PropertyMock(return_value=busy)
+    with mock.patch.object(type(engine.embedder), "activity", new_callable=lambda: prop):
+        assert engine.state()["embeddings"]["active"] == 3
+
+
+def test_state_without_embedder_counts_zero(make):
+    embed_model(make.root / "emb", pooling=False)
+    engine = make(cfg={"embeddings_model": "emb"})
+    engine.startup()
+    assert engine.state()["embeddings"]["active"] == 0
