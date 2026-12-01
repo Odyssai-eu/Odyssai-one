@@ -3063,10 +3063,16 @@ def _run_legacy_main(model, tokenizer, repo: str, kv_q8_default: bool,
         while not stop_requested["flag"]:
             line = sys.stdin.readline()
             if not line:
-                sys.stderr.write("[runner] DEATH-REPORT: stdin EOF "
-                                 "(parent ssh/RunnerProc gone)\n")
-                sys.stderr.flush()
+                # EOF d'abord : si le parent est mort, stderr est un tube casse et
+                # l'ecriture leve BrokenPipeError ; la boucle principale doit quand
+                # meme recevoir EOF et sortir (Odyssai-one #37).
                 in_q.put(EOF)
+                try:
+                    sys.stderr.write("[runner] DEATH-REPORT: stdin EOF "
+                                     "(parent ssh/RunnerProc gone)\n")
+                    sys.stderr.flush()
+                except OSError:
+                    pass
                 return
             line = line.strip()
             if not line:
@@ -3729,10 +3735,16 @@ def _run_batched_main(model, tokenizer, repo: str, kv_q8_default: bool,
         while not stop_requested["flag"]:
             line = sys.stdin.readline()
             if not line:
-                sys.stderr.write("[runner] DEATH-REPORT: stdin EOF "
-                                 "(parent ssh/RunnerProc gone)\n")
-                sys.stderr.flush()
+                # EOF d'abord : si le parent est mort, stderr est un tube casse et
+                # l'ecriture leve BrokenPipeError ; la boucle principale doit quand
+                # meme recevoir EOF et sortir (Odyssai-one #37).
                 in_q.put(EOF)
+                try:
+                    sys.stderr.write("[runner] DEATH-REPORT: stdin EOF "
+                                     "(parent ssh/RunnerProc gone)\n")
+                    sys.stderr.flush()
+                except OSError:
+                    pass
                 return
             line = line.strip()
             if not line:
