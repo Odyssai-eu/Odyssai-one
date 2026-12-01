@@ -11,8 +11,10 @@ import base64
 import hmac
 import json
 import os
+import queue
 import secrets
 import struct
+import threading
 import time
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -950,9 +952,35 @@ ROUTES: dict[tuple[str, str], Callable[[RequestHandler], None]] = {
 
 
 class _Server(ThreadingHTTPServer):
+    """Serveur a un thread par connexion. La boucle d'ecoute ne fait qu'accepter : le thread de chaque
+    connexion est lance par `_launch`, dans son propre thread. Lancer un thread rend la main au thread
+    lance ; fait dans la boucle d'ecoute, cela laisse la file du systeme deborder sous une rafale (elle
+    est plafonnee par `kern.ipc.somaxconn`, 128 par defaut sur macOS) et des connexions sont coupees."""
+
     engine: Engine
-    # File d'attente de connexions (defaut de la bibliotheque : 5, trop court pour le lot).
+    # File d'attente de connexions demandee au systeme (defaut de la bibliotheque : 5).
     request_queue_size = 512
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        # Connexions acceptees, en attente de leur thread. `None` arrete `_launch`.
+        self._accepted: queue.SimpleQueue[tuple[Any, Any] | None] = queue.SimpleQueue()
+        self._launcher = threading.Thread(target=self._launch, name="one-launch", daemon=True)
+        self._launcher.start()
+
+    def process_request(self, request: Any, client_address: Any) -> None:
+        self._accepted.put((request, client_address))
+
+    def _launch(self) -> None:
+        while True:
+            item = self._accepted.get()
+            if item is None:
+                return
+            super().process_request(*item)
+
+    def server_close(self) -> None:
+        self._accepted.put(None)
+        super().server_close()
 
 
 class RequestHandler(BaseHTTPRequestHandler):

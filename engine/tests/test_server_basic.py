@@ -1,6 +1,7 @@
 import json
 import os
 import socket
+import socketserver
 import subprocess
 import sys
 import threading
@@ -9,6 +10,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 import pytest
 from one import VERSION
@@ -18,6 +20,7 @@ from one.server import make_server
 
 ENGINE_DIR = Path(__file__).resolve().parents[1]
 MODEL_ID = "qwen3-0.6b"
+TIMEOUT = 5
 
 
 def _fake_runner() -> SimpleNamespace:
@@ -201,3 +204,41 @@ def test_main_serves_health_until_terminated(tmp_path):
     finally:
         proc.terminate()
         proc.wait(timeout=5)
+
+
+def test_the_listening_loop_never_launches_a_connection_thread_itself(serve, monkeypatch):
+    """Lancer un thread rend la main : fait dans la boucle d'ecoute, la file du systeme deborde (#57)."""
+    callers = []
+    launch = socketserver.ThreadingMixIn.process_request
+
+    def recorded(self, request, client_address):
+        callers.append(threading.current_thread().name)
+        launch(self, request, client_address)
+
+    monkeypatch.setattr(socketserver.ThreadingMixIn, "process_request", recorded)
+    base = serve(Engine(Config()))
+    for _ in range(3):
+        with urllib.request.urlopen(base + "/health", timeout=TIMEOUT) as resp:
+            assert resp.status == 200
+    assert callers == ["one-launch"] * 3
+
+
+def test_sixty_connections_open_at_once_are_all_served(serve):
+    """Bien au-dela de la file par defaut de la bibliotheque (5) : aucune connexion refusee ni muette."""
+    port = urlsplit(serve(Engine(Config()))).port
+    socks = [socket.create_connection(("127.0.0.1", port), timeout=TIMEOUT) for _ in range(60)]
+    try:
+        for sock in socks:
+            sock.sendall(b"GET /health HTTP/1.0\r\n\r\n")
+        assert all(sock.recv(64).startswith(b"HTTP/1.0 200") for sock in socks)
+    finally:
+        for sock in socks:
+            sock.close()
+
+
+def test_closing_the_server_ends_its_launch_thread():
+    server = make_server(Engine(Config()), "127.0.0.1", 0)
+    assert server._launcher.is_alive()
+    server.server_close()
+    server._launcher.join(TIMEOUT)
+    assert not server._launcher.is_alive()
