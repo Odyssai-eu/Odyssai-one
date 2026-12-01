@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 import pytest
 from one.cluster_auth import signed_request
 from one.discovery import cluster_tag
-from one.replicas import FLEET_THREAD_PREFIX, Fleet, Registry
+from one.replicas import FLEET_THREAD_PREFIX, RETRY_BASE_S, RETRY_MAX_S, Fleet, Registry
 from one.supervisor import Runner
 
 HERE = Path(__file__).resolve().parent
@@ -190,7 +190,7 @@ def error_of(registry: Registry, name: str) -> str | None:
 def fleet_env():
     made: list[Fleet] = []
 
-    def make(*, sync_poll_s: float = 0.01, load_timeout_s: float = 5.0, timeout_s: float = 5.0):
+    def make(*, sync_poll_s: float = 0.01, load_timeout_s: float = 5.0, timeout_s: float = 5.0, clock=None):
         net = FakeNet()
         registry = Registry(
             peers=lambda: net.peers_list,
@@ -206,6 +206,7 @@ def fleet_env():
             sync_poll_s=sync_poll_s,
             load_timeout_s=load_timeout_s,
             timeout_s=timeout_s,
+            **({"clock": clock} if clock is not None else {}),
         )
         net.registry = registry
         made.append(fleet)
@@ -440,6 +441,55 @@ def test_an_error_replica_is_not_relaunched_but_a_reappearing_one_is(fleet_env):
     registry.poll_once()
     wait_until(lambda: phase_of(registry, "R1") == "ready", "R1 pret apres sa reapparition")
     assert count(net, "R1", "POST", "/cluster/sync") == 2
+
+
+def test_an_unreachable_replica_is_relaunched_once_it_answers_again(fleet_env):
+    now = [100.0]
+    net, registry, fleet = fleet_env(clock=lambda: now[0])
+    node = net.add("R1")
+    registry.poll_once()
+    node.down = True
+    fleet.propagate(MODEL, TOTAL)
+    wait_until(lambda: phase_of(registry, "R1") == "error", "R1 en erreur")
+    assert error_of(registry, "R1") == "unreachable"
+    node.down = False
+    # L'attente est armee au premier tour, pas ecoulee : rien ne repart.
+    registry.poll_once()
+    registry.poll_once()
+    assert phase_of(registry, "R1") == "error"
+    assert count(net, "R1", "POST", "/cluster/sync") == 1
+    now[0] += RETRY_BASE_S
+    registry.poll_once()
+    registry.poll_once()
+    wait_until(lambda: phase_of(registry, "R1") == "ready", "R1 pret sans intervention")
+    assert count(net, "R1", "POST", "/cluster/sync") == 2
+
+
+def test_the_wait_before_a_relaunch_doubles_after_each_failure_in_a_row(fleet_env):
+    now = [100.0]
+    net, registry, fleet = fleet_env(clock=lambda: now[0])
+    node = net.add("R1")
+    node.sync_post = (502, {"error": {"type": "sync_failed", "message": "master injoignable"}})
+    registry.poll_once()
+    fleet.propagate(MODEL, TOTAL)
+    wait_until(lambda: phase_of(registry, "R1") == "error", "R1 en erreur")
+    assert error_of(registry, "R1") == "sync_failed"
+    for attendu, attente in ((2, RETRY_BASE_S), (3, 2 * RETRY_BASE_S)):
+        registry.poll_once()  # arme l'attente
+        now[0] += attente - 0.1
+        registry.poll_once()
+        assert count(net, "R1", "POST", "/cluster/sync") == attendu - 1
+        now[0] += 0.1
+        registry.poll_once()  # attente ecoulee : retour a `idle`
+        registry.poll_once()  # `idle` : la sequence repart
+        wait_until(lambda n=attendu: count(net, "R1", "POST", "/cluster/sync") == n, "relance")
+        wait_until(lambda: phase_of(registry, "R1") == "error", "R1 de nouveau en erreur")
+    node.sync_post = (202, {"state": "running"})
+    registry.poll_once()
+    now[0] += RETRY_MAX_S
+    registry.poll_once()
+    registry.poll_once()
+    wait_until(lambda: phase_of(registry, "R1") == "ready", "R1 pret")
 
 
 def test_a_ready_replica_that_loses_its_model_is_idle_then_resynced(fleet_env):

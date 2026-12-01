@@ -37,6 +37,12 @@ PHASES = ("idle", "syncing", "loading", "ready", "error")
 LOADED_RUNNERS = ("ready", "busy")
 # Echecs reseau consecutifs de la synchronisation ou du chargement avant `error` (`unreachable`).
 SYNC_FAILURES_MAX = 3
+# Erreurs de transport d'une sequence (master -> replica, replica -> master) : passageres, la sequence est
+# relancee quand le replica repond de nouveau. Toute autre erreur est definitive.
+TRANSIENT_ERRORS = ("unreachable", "sync_failed")
+# Attente avant de relancer une sequence en erreur passagere : doublee a chaque echec de suite, plafonnee.
+RETRY_BASE_S = 5.0
+RETRY_MAX_S = 60.0
 FLEET_THREAD_PREFIX = "fleet-"
 
 # (pair, secret) -> etat du replica. Leve une exception en cas d'echec.
@@ -395,8 +401,12 @@ class Fleet:
         sync_poll_s: float = 1.0,
         load_timeout_s: float = 600.0,
         timeout_s: float = 5.0,
+        clock: Callable[[], float] = time.monotonic,
     ):
         self._registry = registry
+        self._clock = clock
+        # Relances des erreurs passageres : nom -> (echecs de suite, heure de la prochaine relance).
+        self._retries: dict[str, tuple[int, float | None]] = {}
         self._secret = secret
         self._master_port = master_port
         self._call = call or self._signed_call
@@ -421,6 +431,7 @@ class Fleet:
         replica `ok`."""
         with self._lock:
             self._wanted = (model_id, total_bytes, batch)
+            self._retries.clear()
             for view in self._registry.list():
                 if view["status"] == "ok":
                     self._start_locked(view, model_id, total_bytes, batch)
@@ -429,6 +440,7 @@ class Fleet:
         """Modele non servable : rien n'est voulu, chaque replica `ok` passe en erreur."""
         with self._lock:
             self._wanted = None
+            self._retries.clear()
             jobs = self._cancel_all_locked()
             for view in self._registry.list():
                 if view["status"] == "ok":
@@ -439,6 +451,7 @@ class Fleet:
         """Le master decharge : annule les sequences, phases a `idle`, decharge chaque replica `ok`."""
         with self._lock:
             self._wanted = None
+            self._retries.clear()
             jobs = self._cancel_all_locked()
             views = self._registry.list()
             for view in views:
@@ -470,6 +483,7 @@ class Fleet:
         """Annule toutes les sequences, attend leurs threads, et oublie le modele voulu."""
         with self._lock:
             self._wanted = None
+            self._retries.clear()
             jobs = self._cancel_all_locked()
             for job in jobs:
                 self._registry.set_phase(job.name, "idle")
@@ -478,7 +492,8 @@ class Fleet:
     def reconcile(self) -> None:
         """A chaque tour du registre : lance la sequence des replicas `ok` en `idle` (apparus, ou remis en
         `idle`) ; repasse en `idle` un replica `ready` qui ne montre plus le modele voulu dans le mode lot
-        voulu. Un `error` n'est jamais relance ici."""
+        voulu. Une erreur passagere (`TRANSIENT_ERRORS`) est relancee apres une attente croissante, une fois
+        que le replica a repondu a un sondage ; toute autre erreur est definitive."""
         with self._lock:
             if self._wanted is None:
                 return
@@ -495,8 +510,24 @@ class Fleet:
                     # un etat demande apres, sinon le replica serait recharge pour rien.
                     if self._registry.state_is_fresh(name):
                         self._registry.set_phase(name, "idle")
+                elif phase == "error" and view["error"] in TRANSIENT_ERRORS:
+                    self._retry_locked(name)
                 elif phase == "idle":
                     self._start_locked(view, model_id, total, batch)
+                if phase == "ready":
+                    self._retries.pop(name, None)
+
+    def _retry_locked(self, name: str) -> None:
+        """Replica `ok` en erreur passagere : arme l'attente au premier passage, puis le remet en `idle`
+        quand elle est ecoulee et qu'il a repondu a un sondage depuis l'echec. Sous `_lock`."""
+        now = self._clock()
+        failures, due = self._retries.get(name, (0, None))
+        if due is None:
+            delay = min(RETRY_MAX_S, RETRY_BASE_S * 2**failures)
+            self._retries[name] = (failures, now + delay)
+        elif now >= due and self._registry.state_is_fresh(name):
+            self._retries[name] = (failures + 1, None)
+            self._registry.set_phase(name, "idle")
 
     # --- sequences -----------------------------------------------------------------------------------
 
