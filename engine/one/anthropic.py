@@ -110,12 +110,18 @@ def _message(message) -> list[dict]:
         raise BadRequest("content : une chaine ou une liste de blocs attendue")
 
     texts: list[str] = []
+    parts: list[dict] = []  # texte et images d'un message user, dans l'ordre des blocs
+    images = False
     tool_calls: list[dict] = []
     tool_results: list[dict] = []
     for block in content:
         kind = block.get("type") if isinstance(block, dict) else None
         if kind == "text":
             texts.append(_text_block(block, "content"))
+            parts.append({"type": "text", "text": texts[-1]})
+        elif kind == "image" and role == "user":
+            parts.append(_image(block))
+            images = True
         elif kind == "tool_use" and role == "assistant":
             tool_calls.append(_tool_use(block))
         elif kind == "tool_result" and role == "user":
@@ -131,9 +137,22 @@ def _message(message) -> list[dict]:
             assistant["tool_calls"] = tool_calls
         return [assistant]
     out = list(tool_results)
-    if texts:
+    if images:
+        out.append({"role": "user", "content": parts})
+    elif texts:
         out.append({"role": "user", "content": "\n\n".join(texts)})
     return out
+
+
+def _image(block: dict) -> dict:
+    """Bloc image Anthropic en source base64 : partie `image_url` en URI `data:`. Autre source refusee."""
+    source = block.get("source")
+    if not isinstance(source, dict) or source.get("type") != "base64":
+        raise BadRequest("image : seule une source base64 est acceptee")
+    media, data = source.get("media_type"), source.get("data")
+    if not isinstance(media, str) or not media or not isinstance(data, str) or not data:
+        raise BadRequest("image : media_type et data en chaines attendus")
+    return {"type": "image_url", "image_url": {"url": f"data:{media};base64,{data}"}}
 
 
 def _tool_use(block: dict) -> dict:

@@ -269,7 +269,7 @@ def _default_batch_runner_factory(path: str) -> Runner:
     return Runner(*runner_command(sys.executable, path, batch=True))
 
 
-def _default_drafter_runner_factory(python: str, path: str, draft: str) -> Runner:
+def _default_drafter_runner_factory(python: str, path: str, draft: str | None) -> Runner:
     return Runner(*drafter_runner_command(python, path, draft))
 
 
@@ -322,7 +322,7 @@ class Engine:
         decision_pythons: dict[str, str] | None = None,
         decision_factory: Callable[[str, str, int, str], DecisionServer] | None = None,
         decision_probe: Callable[[str], dict] | None = None,
-        drafter_runner_factory: Callable[[str, str, str], Runner] | None = None,
+        drafter_runner_factory: Callable[[str, str, str | None], Runner] | None = None,
         embed_runner_factory: Callable[[str, str], Runner] | None = None,
         batch_runner_factory: Callable[[str], Runner] | None = None,
     ):
@@ -343,9 +343,11 @@ class Engine:
         self.model_id = model_id
         # Dossier absolu du modele charge : son nom porte le nom du modele, meme quand l'id est une empreinte.
         self.model_path = model_path
+        # Vrai quand le modele charge tourne sur le runner mlx-vlm et lit les images (`vision_config`).
+        self.vision = False
         self.error: str | None = None
         self.runner_factory = runner_factory or _default_runner_factory
-        # Modele avec drafter : runner mlx-vlm (python, dossier du modele, dossier du drafter).
+        # Modele avec drafter ou vision : runner mlx-vlm (python, dossier du modele, dossier drafter ou None).
         self._drafter_runner_factory = drafter_runner_factory or _default_drafter_runner_factory
         # Lot continu : runner mlx-lm en mode lot, pour un modele de conversation (drafter ignore).
         self._batch_runner_factory = batch_runner_factory or _default_batch_runner_factory
@@ -439,7 +441,7 @@ class Engine:
     def models(self) -> list[dict]:
         items: list[dict] = []
         if self.loaded():
-            entry = {"id": self.model_id, "object": "model", "owned_by": "odyssai-one"}
+            entry = {"id": self.model_id, "object": "model", "owned_by": "odyssai-one", "vision": self.vision}
             if self.kind == "decision":
                 entry["kind"] = "decision"
             items.append(entry)
@@ -465,6 +467,7 @@ class Engine:
             "runner": runner.state if runner is not None else "absent",
             "kind": self.kind,
             "model": self.model_id,
+            "vision": self.vision,
             "queue": (runner.queue_depth if runner is not None else 0) + self._decide_pending,
             "tps": runner.last_tps if runner is not None else None,
             "error": self.error,
@@ -1086,18 +1089,27 @@ class Engine:
             raise CompressedTensorsRefused(refusal)
         decision_target = self._decision_target(path)
         batch_mode = (self.config.batch if batch is None else batch) and decision_target is None
-        # Modele de generation avec drafter : (interpreteur mlx-vlm, dossier du drafter), resolu une fois ici.
-        # En lot, le modele passe par le runner mlx-lm : le drafter est ignore.
-        drafter: tuple[str, str] | None = None
+        # Modele de generation avec drafter ou vision : (interpreteur mlx-vlm, dossier du drafter ou None),
+        # resolu une fois ici. Un modele vision tourne sur mlx-vlm meme sans drafter. En lot, le modele passe
+        # par le runner mlx-lm : le drafter et la vision sont ignores.
+        drafter: tuple[str, str | None] | None = None
         draft_dir = models.drafter_dir(path) if decision_target is None and not batch_mode else None
-        if draft_dir is not None:
+        vision = decision_target is None and not batch_mode and models.is_vision(path)
+        if draft_dir is not None or vision:
             python_mlxvlm = self.decision_pythons.get("mlxvlm")
             if python_mlxvlm is None:
-                raise DrafterBackendMissing(
-                    "ce modèle a un drafter (drafter/config.json) : il exige mlx-vlm, et l'interpréteur "
-                    f"qui le porte n'est pas configuré (variable {PYTHON_MLXVLM_ENV})"
-                )
-            drafter = (python_mlxvlm, str(draft_dir))
+                if draft_dir is not None:
+                    message = (
+                        "ce modèle a un drafter (drafter/config.json) : il exige mlx-vlm, et l'interpréteur "
+                        f"qui le porte n'est pas configuré (variable {PYTHON_MLXVLM_ENV})"
+                    )
+                else:
+                    message = (
+                        "ce modèle lit les images : il exige mlx-vlm, et l'interpréteur "
+                        f"qui le porte n'est pas configuré (variable {PYTHON_MLXVLM_ENV})"
+                    )
+                raise DrafterBackendMissing(message)
+            drafter = (python_mlxvlm, str(draft_dir) if draft_dir is not None else None)
         if not self._loader_ignores_model_code(path, decision_target):
             if models.has_custom_code(path) and not self.code_trusted(path) and not allow_code:
                 raise UntrustedCode(models.code_files(path))
@@ -1131,7 +1143,7 @@ class Engine:
         ref: str,
         allow_code: bool,
         decision_target: tuple[str, int] | None,
-        drafter: tuple[str, str] | None = None,
+        drafter: tuple[str, str | None] | None = None,
         batch: bool = False,
     ) -> None:
         loaded = False
@@ -1149,6 +1161,7 @@ class Engine:
             with self._lock:
                 old, old_id = self.runner, self.model_id
                 self.runner, self.model_id, self.model_path, self.error = None, None, None, None
+                self.vision = False
             if old is not None:
                 old.stop()
                 self.activity.add("unload", {"model": old_id})
@@ -1163,10 +1176,13 @@ class Engine:
                 python, port = decision_target
                 runner = self._decision_factory(python, path, port, model_id)
             # Affecte avant `start` : pendant le chargement, /admin/state montre le runner `loading`.
+            # Vision : runner mlx-vlm (un drafter ou non) et modele qui lit les images.
+            vision = decision_target is None and not batch and drafter is not None and models.is_vision(path)
             with self._lock:
                 self.runner = runner
                 self.model_id = model_id
                 self.model_path = path
+                self.vision = vision
             try:
                 runner.start(self.load_timeout_s)
             except (RunnerError, DecisionError) as err:
@@ -1240,6 +1256,7 @@ class Engine:
                 self.runner = None
                 self.model_id = None
                 self.model_path = None
+                self.vision = False
                 self.config.model = None
                 self._save_config()
                 self.activity.add("unload", {"model": model_id})

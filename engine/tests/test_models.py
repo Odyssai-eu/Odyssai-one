@@ -371,3 +371,61 @@ def test_local_list_shows_compressed_tensors_model(local):
     status, obj = js(base, "GET", "/admin/models/local")
     assert status == 200
     assert [item["id"] for item in obj["models"]] == ["qwen3-fp8"]
+
+
+# --- vision et brouillon MTP (modeles qui lisent les images, modeles qui sont leur propre brouillon) -----
+
+
+def _poids(folder: Path, config: dict | str | None, weights=("model.safetensors",)) -> Path:
+    """Dossier de modele minimal : `config.json` (objet, texte brut, ou absent) et poids."""
+    folder.mkdir(parents=True, exist_ok=True)
+    if config is not None:
+        text = config if isinstance(config, str) else json.dumps(config)
+        (folder / "config.json").write_text(text, encoding="utf-8")
+    for name in weights:
+        (folder / name).write_bytes(b"x" * 10)
+    return folder
+
+
+def test_is_vision_true_only_for_a_vision_config_object(tmp_path):
+    assert models.is_vision(_poids(tmp_path / "vl", {"vision_config": {"depth": 2}})) is True
+    assert models.is_vision(_poids(tmp_path / "vide", {"vision_config": {}})) is True
+    assert models.is_vision(_poids(tmp_path / "faux", {"vision_config": "oui"})) is False
+    assert models.is_vision(_poids(tmp_path / "rien", {"model_type": "qwen3"})) is False
+    assert models.is_vision(tmp_path / "absent") is False
+
+
+def test_is_vision_never_raises_on_an_unreadable_config(tmp_path):
+    assert models.is_vision(_poids(tmp_path / "casse", "{pas du json")) is False
+    assert models.is_vision(_poids(tmp_path / "liste", "[1, 2]")) is False
+
+
+def test_scan_entry_carries_vision(tmp_path):
+    _poids(tmp_path / "vl", {"model_type": "qwen3_vl", "vision_config": {"depth": 2}})
+    _poids(tmp_path / "texte", {"model_type": "qwen3"})
+    items = {item["id"]: item for item in models.scan(tmp_path)}
+    assert items["vl"]["vision"] is True
+    assert items["texte"]["vision"] is False
+
+
+def test_drafter_dir_is_the_model_itself_with_mtp_weights_and_config(tmp_path):
+    folder = _poids(
+        tmp_path / "mtp", {"mtp_config": {"layers": 1}}, weights=("model.safetensors", "mtp.safetensors")
+    )
+    assert models.drafter_dir(folder) == folder
+
+
+def test_drafter_dir_needs_both_mtp_weights_and_mtp_config(tmp_path):
+    sans_poids = _poids(tmp_path / "sans_poids", {"mtp_config": {"layers": 1}})
+    sans_config = _poids(tmp_path / "sans_config", {"model_type": "qwen3"}, weights=("mtp.safetensors",))
+    mtp_texte = _poids(tmp_path / "mtp_texte", {"mtp_config": "oui"}, weights=("mtp.safetensors",))
+    assert models.drafter_dir(sans_poids) is None
+    assert models.drafter_dir(sans_config) is None
+    assert models.drafter_dir(mtp_texte) is None
+
+
+def test_drafter_subfolder_keeps_priority_over_mtp(tmp_path):
+    folder = _poids(tmp_path / "les_deux", {"mtp_config": {"layers": 1}}, weights=("mtp.safetensors",))
+    draft = _poids(folder / "drafter", {"model_type": "qwen3_mtp"}, weights=())
+    assert models.drafter_dir(folder) == draft
+    assert models.drafter_info(folder) == {"model_type": "qwen3_mtp"}

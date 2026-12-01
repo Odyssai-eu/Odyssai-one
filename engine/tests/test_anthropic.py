@@ -599,3 +599,68 @@ def test_whitespace_before_a_tool_call_is_not_a_text_block():
     assert [block["type"] for block in message["content"]] == ["tool_use"]
     response = chat.build_response("chatcmpl-1", "m", events, 0)
     assert response["choices"][0]["message"]["content"] is None
+
+
+# --- images : bloc `image` en source base64 ---------------------------------------------------------
+
+
+def test_base64_image_block_becomes_a_data_uri_part_in_order_with_text():
+    body_in = body(
+        messages=[
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": "Que vois-tu ?"},
+                    {
+                        "type": "image",
+                        "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"},
+                    },
+                ],
+            }
+        ]
+    )
+    (message,) = anthropic.to_chat_body(body_in)["messages"]
+    assert message == {
+        "role": "user",
+        "content": [
+            {"type": "text", "text": "Que vois-tu ?"},
+            {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
+        ],
+    }
+
+
+def test_user_message_without_image_keeps_the_joined_string():
+    body_in = body(
+        messages=[{"role": "user", "content": [{"type": "text", "text": "a"}, {"type": "text", "text": "b"}]}]
+    )
+    assert anthropic.to_chat_body(body_in)["messages"] == [{"role": "user", "content": "a\n\nb"}]
+
+
+def test_url_image_source_is_refused_with_an_anthropic_400_message():
+    body_in = body(
+        messages=[
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image", "source": {"type": "url", "url": "https://exemple.test/a.png"}}
+                ],
+            }
+        ]
+    )
+    with pytest.raises(BadRequest, match="base64"):
+        anthropic.to_chat_body(body_in)
+
+
+def test_image_in_an_assistant_message_is_refused():
+    body_in = body(
+        messages=[
+            {
+                "role": "assistant",
+                "content": [
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "A"}}
+                ],
+            }
+        ]
+    )
+    with pytest.raises(BadRequest):
+        anthropic.to_chat_body(body_in)

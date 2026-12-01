@@ -109,6 +109,33 @@ def build_runner_request(body: dict, model: str | None = None) -> dict:
     return req
 
 
+# Types de partie image d'un message `user` : l'URL est dans `image_url`, objet `{"url": ...}` ou chaine.
+IMAGE_PART_TYPES = ("image_url", "input_image")
+
+
+def image_uris(messages: list) -> list[str]:
+    """URI des parties image des messages `user`, dans l'ordre. Ne modifie pas les messages.
+
+    Leve `BadRequest` pour une image qui n'est pas une URI `data:` (pas de telechargement).
+    """
+    uris: list[str] = []
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") != "user":
+            continue
+        content = message.get("content")
+        if not isinstance(content, list):
+            continue
+        for part in content:
+            if not isinstance(part, dict) or part.get("type") not in IMAGE_PART_TYPES:
+                continue
+            ref = part.get("image_url")
+            url = ref.get("url") if isinstance(ref, dict) else ref
+            if not isinstance(url, str) or not url.startswith("data:"):
+                raise BadRequest("image : seule une URI data: est acceptee")
+            uris.append(url)
+    return uris
+
+
 def _split(splitter, text: str) -> tuple[str, str]:
     """(reasoning, content) d'un texte. Sans splitter : tout est reponse."""
     if splitter is None:

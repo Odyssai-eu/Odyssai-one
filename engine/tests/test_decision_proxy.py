@@ -304,5 +304,5 @@ def test_two_simultaneous_calls_both_succeed(ready):
 def test_models_lists_the_decision_model_with_its_kind(ready):
     _, base = ready()
     assert js(base, "GET", "/v1/models")[1]["data"] == [
-        {"id": "dec-x", "object": "model", "owned_by": "odyssai-one", "kind": "decision"}
+        {"id": "dec-x", "object": "model", "owned_by": "odyssai-one", "kind": "decision", "vision": False}
     ]

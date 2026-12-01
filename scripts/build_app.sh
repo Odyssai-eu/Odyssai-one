@@ -20,14 +20,17 @@ IDENTITY="${CODESIGN_IDENTITY:-$DEFAULT_IDENTITY}"
 # et mlx-embeddings (decision, drafters par mlx_vlm.server, audio, embeddings). Les trois premiers pins
 # sont identiques a MLXVLM_PINS de scripts/decision/install-decision.sh (OdyssAI-X) : a changer
 # ensemble, jamais seul. mlx-lm et mlx-audio sont les versions que uv resout avec eux (mesure 2026-11-29).
+# mlx-vlm est epingle a un commit (2026-12-01) : la 0.7.8 publiee n'a pas la famille `inkling2` qu'exige
+# Inkling 2 mini ; f1618d6d est le commit qui le servait sur ultra-96c par mlx_vlm.server, avec mlx 0.32.4,
+# transformers 5.24.0 et mlx-audio 0.6.7.
 # mlx-embeddings est epingle a un commit : la 0.1.0 publiee fait un pooling moyen quel que soit le modele,
 # faux pour bge-m3 (CLS). Le commit 9b28270b (2026-05-13, PR #63) lit le pooling dans `1_Pooling/config.json`.
 MLXVLM_PINS=(
-  "mlx==0.32.3"
-  "mlx-vlm==0.7.8"
-  "transformers==5.19.0"
+  "mlx==0.32.4"
+  "mlx-vlm @ https://github.com/Blaizzy/mlx-vlm/archive/f1618d6d52be4ef25d3fe65270f7528a59c55df3.tar.gz"
+  "transformers==5.24.0"
   "mlx-lm==0.32.2"
-  "mlx-audio==0.5.9"
+  "mlx-audio==0.6.7"
   "mlx-embeddings @ git+https://github.com/Blaizzy/mlx-embeddings@9b28270be81211f2b8daed0041aec65ea5dc4b28"
 )
 # Distributions tirees par les pins que le service n'importe jamais : seules celles-ci sont retirees

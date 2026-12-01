@@ -76,7 +76,10 @@ def test_models_with_loaded_model(start_server):
     base = start_server(engine)
     assert _json(base + "/v1/models") == (
         200,
-        {"object": "list", "data": [{"id": MODEL_ID, "object": "model", "owned_by": "odyssai-one"}]},
+        {
+            "object": "list",
+            "data": [{"id": MODEL_ID, "object": "model", "owned_by": "odyssai-one", "vision": False}],
+        },
     )
 
 
@@ -89,6 +92,7 @@ def test_admin_state_without_runner(start_server):
         "runner": "absent",
         "kind": None,
         "model": None,
+        "vision": False,
         "queue": 0,
         "tps": None,
         "error": None,
@@ -118,6 +122,7 @@ def test_admin_state_with_runner_and_error(start_server):
         "runner": "ready",
         "kind": "chat",
         "model": MODEL_ID,
+        "vision": False,
         "queue": 2,
         "tps": 41.5,
         "error": "x",

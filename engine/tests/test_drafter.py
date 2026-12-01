@@ -276,3 +276,99 @@ def test_digest_without_drafter_keeps_the_old_formula(tmp_path):
     rows += [(name, file_sha(folder / name)) for name in CONFIG_NAMES if (folder / name).is_file()]
     text = "".join(f"{rel}\t{digest}\n" for rel, digest in sorted(rows))
     assert models.code_digest(folder) == hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+# --- modeles vision : runner mlx-vlm sans brouillon ----------------------------------------------
+
+VISION_TEXT = json.dumps({"model_type": "qwen3_vl", "vision_config": {"depth": 2}})
+MTP_TEXT = json.dumps({"model_type": "qwen3", "mtp_config": {"layers": 1}})
+
+
+def test_drafter_runner_command_without_draft_leaves_the_env_var_out(tmp_path):
+    model_dir = model(tmp_path / "vl", config=VISION_TEXT)
+    command, env = drafter_runner_command("/some/python", model_dir)
+    assert command == ["/some/python", str(VLM_RUNNER)]
+    assert env["RUNNER_MODEL"] == str(model_dir.resolve())
+    assert "RUNNER_DRAFT_MODEL" not in env
+
+
+def test_vision_model_without_drafter_loads_on_the_vlm_runner_with_no_draft(local):
+    base, engine, root, calls = local
+    folder = model(root / "vl", config=VISION_TEXT)
+    status, _ = js(base, "POST", "/admin/load", {"model": "vl"})
+    assert status == 202
+    assert engine.wait_loaded(TIMEOUT)
+    assert calls["runner"] == []
+    assert calls["drafter"] == [("/some/python", str(folder.resolve()), None)]
+    assert engine.vision is True
+    assert engine.models()[0]["vision"] is True
+    s = state(base)
+    assert s["vision"] is True and s["model"] == "vl"
+
+
+def test_vision_flag_is_cleared_by_unload(local):
+    base, engine, root, calls = local
+    model(root / "vl", config=VISION_TEXT)
+    js(base, "POST", "/admin/load", {"model": "vl"})
+    assert engine.wait_loaded(TIMEOUT)
+    status, _ = js(base, "POST", "/admin/unload")
+    assert status == 200
+    assert engine.vision is False
+    assert state(base)["vision"] is False
+
+
+def test_text_model_is_not_vision_and_its_models_entry_says_so(local):
+    base, engine, root, calls = local
+    model(root / "plain")
+    js(base, "POST", "/admin/load", {"model": "plain"})
+    assert engine.wait_loaded(TIMEOUT)
+    assert engine.vision is False
+    assert engine.models()[0]["vision"] is False
+
+
+def test_vision_model_without_mlxvlm_python_is_422_for_the_vision_reason(build, tmp_path):
+    base, engine, root, calls = build(tmp_path, {"mlx": sys.executable})
+    model(root / "vl", config=VISION_TEXT)
+    status, obj = js(base, "POST", "/admin/load", {"model": "vl"})
+    assert status == 422
+    assert obj["error"]["type"] == "drafter_backend_not_installed"
+    assert "lit les images" in obj["error"]["message"]
+    assert calls == {"runner": [], "drafter": []}
+    assert engine.vision is False
+
+
+def test_vision_model_in_batch_goes_to_the_mlxlm_runner_and_is_not_vision(tmp_path):
+    batched: list[str] = []
+
+    def batch_factory(path: str) -> Runner:
+        batched.append(path)
+        return runner_for(path)
+
+    engine = Engine(
+        Config(models_dir=tmp_path / "models"),
+        runner_factory=lambda path: runner_for(path),
+        drafter_runner_factory=lambda python, path, draft: pytest.fail("pas de runner mlx-vlm en lot"),
+        batch_runner_factory=batch_factory,
+        load_timeout_s=TIMEOUT,
+        ram_bytes=lambda: BIG_RAM,
+        decision_pythons={"mlx": sys.executable, "mlxvlm": "/some/python"},
+        decision_probe=lambda path: {"ok": False, "error": "pas un modele de decision"},
+    )
+    try:
+        model(tmp_path / "models" / "vl", config=VISION_TEXT)
+        engine.load("vl", batch=True)
+        assert engine.wait_loaded(TIMEOUT)
+        assert len(batched) == 1
+        assert engine.vision is False
+    finally:
+        engine.shutdown()
+
+
+def test_mtp_model_is_its_own_drafter_on_the_vlm_runner(local):
+    base, engine, root, calls = local
+    folder = model(root / "mtp", config=MTP_TEXT)
+    (folder / "mtp.safetensors").write_bytes(b"m" * 20)
+    js(base, "POST", "/admin/load", {"model": "mtp"})
+    assert engine.wait_loaded(TIMEOUT)
+    assert calls["drafter"] == [("/some/python", str(folder.resolve()), str(folder.resolve()))]
+    assert engine.vision is False

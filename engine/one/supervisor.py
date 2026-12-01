@@ -50,18 +50,22 @@ def runner_command(
 
 
 def drafter_runner_command(
-    python: str, model_path: str | Path, draft_path: str | Path
+    python: str, model_path: str | Path, draft_path: str | Path | None = None
 ) -> tuple[list[str], dict[str, str]]:
-    """Commande et environnement du runner mlx-vlm, avec le drafter `draft_path` (dossier du drafter).
+    """Commande et environnement du runner mlx-vlm (`VLM_RUNNER`), avec ou sans drafter.
+
+    `draft_path` : dossier du drafter speculatif, ou None pour un modele sans brouillon (modele vision
+    seul). Sans brouillon, `RUNNER_DRAFT_MODEL` n'est pas posee.
 
     Pas de `MLX_METAL_FAST_SYNCH` ici : avec elle la generation speculative se fige dans `mx.async_eval`
     (mesure sur Mac mini M4, mlx 0.32.3 : 4 blocages sur 8, 0 sur 8 sans ; voir ml-explore/mlx#3830, #3142).
     """
     env = {
         "RUNNER_MODEL": str(Path(model_path).expanduser().resolve()),
-        "RUNNER_DRAFT_MODEL": str(Path(draft_path).expanduser().resolve()),
         "HF_HUB_OFFLINE": "1",
     }
+    if draft_path is not None:
+        env["RUNNER_DRAFT_MODEL"] = str(Path(draft_path).expanduser().resolve())
     return [str(python), str(VLM_RUNNER)], env
 
 

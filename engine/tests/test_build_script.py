@@ -126,11 +126,11 @@ def test_last_line_of_the_script_is_the_ok_echo():
 
 
 MLXVLM_PINS_NAMES = [
-    "mlx==0.32.3",
-    "mlx-vlm==0.7.8",
-    "transformers==5.19.0",
+    "mlx==0.32.4",
+    "mlx-vlm @ https://github.com/Blaizzy/mlx-vlm/archive/f1618d6d52be4ef25d3fe65270f7528a59c55df3.tar.gz",
+    "transformers==5.24.0",
     "mlx-lm==0.32.2",
-    "mlx-audio==0.5.9",
+    "mlx-audio==0.6.7",
     "mlx-embeddings @ git+https://github.com/Blaizzy/mlx-embeddings@9b28270be81211f2b8daed0041aec65ea5dc4b28",
 ]
 

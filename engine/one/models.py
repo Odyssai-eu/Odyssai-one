@@ -34,6 +34,9 @@ CODE_CONFIG_FILES = (
 # present = un drafter.
 # Son code et ses configurations entrent dans l'empreinte et le test de code, comme ceux de la racine.
 DRAFTER_DIR = "drafter"
+# Tete MTP embarquee dans le modele lui-meme : avec `mtp_config` dans son config.json, le modele est son
+# propre drafter (voir `drafter_dir`).
+MTP_WEIGHTS = "mtp.safetensors"
 # Marqueurs d'un modele d'embeddings (sentence-transformers) : `modules.json` a la racine, ou le
 # `1_Pooling/config.json` seul (conversions sans `modules.json`). Un des deux suffit a reconnaitre.
 MODULES_FILE = "modules.json"
@@ -97,14 +100,32 @@ def _read_config(folder: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def is_vision(path: Path | str) -> bool:
+    """Vrai si le `config.json` du dossier porte une cle `vision_config` dont la valeur est un objet.
+    Ne leve jamais : un fichier absent ou illisible donne False."""
+    return isinstance(_read_config(Path(path)).get("vision_config"), dict)
+
+
 def drafter_dir(path: Path) -> Path | None:
-    """`<path>/drafter` si ce dossier contient un `config.json` (un drafter), sinon None."""
-    folder = Path(path) / DRAFTER_DIR
-    return folder if (folder / "config.json").is_file() else None
+    """Dossier du drafter du modele `path`, ou None.
+
+    `<path>/drafter` si ce dossier contient un `config.json` (un drafter). Sinon, si le dossier porte
+    `mtp.safetensors` ET un `mtp_config` (objet) dans son `config.json`, le modele est son propre
+    brouillon : `path` lui-meme. Sinon None.
+    """
+    root = Path(path)
+    folder = root / DRAFTER_DIR
+    if (folder / "config.json").is_file():
+        return folder
+    if (root / MTP_WEIGHTS).is_file() and isinstance(_read_config(root).get("mtp_config"), dict):
+        return root
+    return None
 
 
 def drafter_info(path: Path) -> dict | None:
-    """None sans drafter, sinon `{"model_type": ...}` lu dans `drafter/config.json` (None si illisible)."""
+    """None sans drafter, sinon `{"model_type": ...}` lu dans le `config.json` du drafter (None si illisible).
+
+    Pour un modele qui est son propre brouillon, c'est le `config.json` du modele lui-meme."""
     folder = drafter_dir(path)
     if folder is None:
         return None
@@ -258,6 +279,7 @@ def _entry(folder: Path, model_id: str, trusted: Callable[[Path], bool] | None) 
         "custom_code": custom,
         "trusted": (not custom) or (trusted is not None and bool(trusted(folder))),
         "drafter": drafter_info(folder),
+        "vision": is_vision(folder),
         "kind": "embeddings" if is_embeddings(folder) else None,
     }
 

@@ -41,8 +41,8 @@ class FakeBackend:
             raise self.load_error
         return self.drafter
 
-    def render(self, messages, tools, template_kwargs):
-        self.renders.append((messages, tools, template_kwargs))
+    def render(self, messages, tools, template_kwargs, num_images=0):
+        self.renders.append((messages, tools, template_kwargs, num_images))
         return "PROMPT"
 
     def tool_markers(self, tools):
@@ -60,9 +60,15 @@ class FakeBackend:
             for nom, arg in re.findall(r"<tool_call>(\w+)\((.*?)\)</tool_call>", text)
         ]
 
-    def generate(self, prompt, max_tokens, temperature, top_p):
+    def generate(self, prompt, max_tokens, temperature, top_p, images=None):
         self.calls.append(
-            {"prompt": prompt, "max_tokens": max_tokens, "temperature": temperature, "top_p": top_p}
+            {
+                "prompt": prompt,
+                "max_tokens": max_tokens,
+                "temperature": temperature,
+                "top_p": top_p,
+                "images": images,
+            }
         )
         if self.fail_next:
             self.fail_next = False
@@ -226,7 +232,13 @@ def test_gen_emet_les_tokens_puis_done(run):
     assert done["tps"] == 12.5
     assert done["finish_reason"] == "stop"
     assert "tool_calls" not in done and "markup_withheld" not in done
-    assert backend.calls[0] == {"prompt": "PROMPT", "max_tokens": 10, "temperature": 0.3, "top_p": 0.9}
+    assert backend.calls[0] == {
+        "prompt": "PROMPT",
+        "max_tokens": 10,
+        "temperature": 0.3,
+        "top_p": 0.9,
+        "images": [],
+    }
 
 
 def test_gen_annonce_la_taille_du_prompt_avant_le_premier_jeton(run):
@@ -417,7 +429,7 @@ def test_messages_aplatis_et_options_de_modele(run):
     s = run(backend)
     content = [
         {"type": "text", "text": "Bonjour "},
-        {"type": "image_url", "image_url": {"url": "x"}},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
         {"type": "text", "text": "toi"},
     ]
     s.lines.push(
@@ -432,10 +444,12 @@ def test_messages_aplatis_et_options_de_modele(run):
     )
     s.lines.push({"cmd": "stop"})
     s.join()
-    messages, tools, template_kwargs = backend.renders[0]
+    messages, tools, template_kwargs, num_images = backend.renders[0]
     assert messages == [{"role": "user", "content": "Bonjour toi"}]
     assert tools is None
     assert template_kwargs == {"enable_thinking": False}
+    assert num_images == 1
+    assert backend.calls[0]["images"] == ["data:image/png;base64,AAAA"]
 
 
 def test_ligne_invalide_et_commande_inconnue_ignorees(run):
@@ -451,6 +465,75 @@ def test_ligne_invalide_et_commande_inconnue_ignorees(run):
     notes = s.err.getvalue()
     assert "pas du JSON" in notes and "inconnu" in notes
     assert all(line.startswith("{") for line in s.out.lines)
+
+
+def test_images_user_passees_dans_l_ordre_et_messages_assistant_ignores(run):
+    backend = FakeBackend()
+    s = run(backend)
+    s.lines.push(
+        gen(
+            "r1",
+            messages=[
+                {
+                    "role": "user",
+                    "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,A"}}],
+                },
+                {
+                    "role": "assistant",
+                    "content": [{"type": "image_url", "image_url": "data:image/png;base64,Z"}],
+                },
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "text", "text": "Quelle couleur ?"},
+                        {"type": "input_image", "image_url": "data:image/jpeg;base64,B"},
+                    ],
+                },
+            ],
+        )
+    )
+    s.lines.push({"cmd": "stop"})
+    s.join()
+    messages, _, _, num_images = backend.renders[0]
+    assert num_images == 2
+    assert messages == [
+        {"role": "user", "content": ""},
+        {"role": "assistant", "content": ""},
+        {"role": "user", "content": "Quelle couleur ?"},
+    ]
+    assert backend.calls[0]["images"] == ["data:image/png;base64,A", "data:image/jpeg;base64,B"]
+    assert kinds(s.out.events())[-2] == "done"
+
+
+def test_image_http_donne_un_evenement_error(run):
+    backend = FakeBackend()
+    s = run(backend)
+    s.lines.push(
+        gen(
+            "r1",
+            messages=[
+                {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "http://x/a.png"}}]}
+            ],
+        )
+    )
+    s.lines.push({"cmd": "stop"})
+    assert s.join() == 0
+    evs = s.out.events()
+    err = next(e for e in evs if e["event"] == "error")
+    assert err["id"] == "r1" and "data:" in err["error"]
+    assert backend.renders == [] and backend.calls == []
+
+
+def test_sans_image_les_appels_restent_ceux_d_avant(run):
+    backend = FakeBackend(script=["a"])
+    s = run(backend)
+    s.lines.push(gen("r1", max_tokens=5))
+    s.lines.push({"cmd": "stop"})
+    s.join()
+    messages, tools, template_kwargs, num_images = backend.renders[0]
+    assert messages == [{"role": "user", "content": "salut"}]
+    assert (tools, template_kwargs, num_images) == (None, {}, 0)
+    assert backend.calls[0]["images"] == []
 
 
 def test_import_sans_mlx_ni_transformers():

@@ -1,7 +1,8 @@
 """Runner mlx-vlm : meme protocole JSONL que le runner mlx-lm (engine/vendor/runner.py).
 
 Lance par un second Python embarque, qui a mlx-vlm. Le superviseur n'a rien a changer pour le piloter.
-Un seul rang, texte seul. Un drafter speculatif est optionnel.
+Un seul rang. Un drafter speculatif est optionnel. Les images des messages `user` (URI `data:` seulement)
+sont passees a mlx-vlm, dans l'ordre ; les images des autres messages sont ignorees.
 
 Environnement :
     RUNNER_MODEL        dossier local du modele (requis)
@@ -164,10 +165,10 @@ def _executer(backend, req: dict, rid, stdout, annulation: threading.Event) -> N
     if annulation.is_set():
         _emit(stdout, _done(rid, 0, 0, 0.0, 0.0, "cancelled"))
         return
-    messages = _aplatir(req.get("messages"))
+    messages, images = _aplatir(req.get("messages"))
     tools = req.get("tools") or None
     template_kwargs = {k: req[k] for k in ("enable_thinking", "reasoning_effort") if req.get(k) is not None}
-    prompt = backend.render(messages, tools, template_kwargs)
+    prompt = backend.render(messages, tools, template_kwargs, num_images=len(images))
     budget = NO_CAP if req.get("max_tokens") is None else int(req["max_tokens"])
     marqueurs = backend.tool_markers(tools) if tools else None
     coupe = _Coupe(_arrets(req.get("stop")), marqueurs[0] if marqueurs else None)
@@ -181,7 +182,7 @@ def _executer(backend, req: dict, rid, stdout, annulation: threading.Event) -> N
     stats: dict = {}
     ntoks = 0
     raison = None
-    morceaux = backend.generate(prompt, budget, req.get("temperature"), req.get("top_p"))
+    morceaux = backend.generate(prompt, budget, req.get("temperature"), req.get("top_p"), images=images)
     try:
         for morceau in morceaux:
             if annulation.is_set():
@@ -309,23 +310,47 @@ def _arrets(stop) -> list[str]:
     return [s for s in stop if isinstance(s, str) and s]
 
 
-def _aplatir(messages) -> list[dict]:
-    """Messages en texte seul : un contenu en liste de parties ne garde que ses parties texte."""
+# Types de partie image reconnus : l'URL est dans `image_url` (objet `{"url": ...}` ou chaine).
+TYPES_IMAGE = ("image_url", "input_image")
+
+
+def _aplatir(messages) -> tuple[list[dict], list[str]]:
+    """Messages pour le moteur : (messages en texte, URI des images).
+
+    Un contenu en liste de parties garde ses parties texte, concatenees. Les images sont les parties
+    `image_url` et `input_image` des messages `user`, dans l'ordre ; une URI qui n'est pas `data:` leve
+    ValueError. Les images des autres roles sont ignorees.
+    """
     if not isinstance(messages, list):
         raise ValueError("messages : une liste attendue")
     out = []
+    images: list[str] = []
     for msg in messages:
         if not isinstance(msg, dict):
             raise ValueError("message : un objet attendu")
         if isinstance(msg.get("content"), list):
+            parties = [p for p in msg["content"] if isinstance(p, dict)]
             texte = "".join(
                 p["text"]
-                for p in msg["content"]
-                if isinstance(p, dict) and p.get("type", "text") == "text" and isinstance(p.get("text"), str)
+                for p in parties
+                if p.get("type", "text") == "text" and isinstance(p.get("text"), str)
             )
+            if msg.get("role") == "user":
+                for p in parties:
+                    if p.get("type") in TYPES_IMAGE:
+                        images.append(_uri_image(p))
             msg = {**msg, "content": texte}
         out.append(msg)
-    return out
+    return out, images
+
+
+def _uri_image(part: dict) -> str:
+    """URI `data:` d'une partie image. Toute autre forme leve ValueError : pas de telechargement."""
+    ref = part.get("image_url")
+    url = ref.get("url") if isinstance(ref, dict) else ref
+    if not isinstance(url, str) or not url.startswith("data:"):
+        raise ValueError("image : seule une URI data: est acceptee")
+    return url
 
 
 def _appel(appel: dict) -> dict:
@@ -391,10 +416,12 @@ class MlxVlmBackend:
         validate_drafter_compatibility(self.modele, self.brouillon, self.genre_brouillon)
         return self.genre_brouillon
 
-    def render(self, messages: list[dict], tools, template_kwargs: dict) -> str:
+    def render(self, messages: list[dict], tools, template_kwargs: dict, num_images: int = 0) -> str:
         from mlx_vlm.prompt_utils import apply_chat_template
 
         config = getattr(self.modele, "config", None)
+        if num_images > 0:
+            template_kwargs = {**template_kwargs, "num_images": num_images}
         return apply_chat_template(self.processeur, config, messages, tools=tools, **template_kwargs)
 
     def count_tokens(self, prompt: str) -> int | None:
@@ -408,11 +435,16 @@ class MlxVlmBackend:
         except Exception:
             return None
 
-    def generate(self, prompt: str, max_tokens: int, temperature, top_p):
-        """Rend les morceaux de la generation : {"text": ...}, et les compteurs sur le dernier."""
+    def generate(self, prompt: str, max_tokens: int, temperature, top_p, images=None):
+        """Rend les morceaux de la generation : {"text": ...}, et les compteurs sur le dernier.
+
+        `images` : URI `data:` des images du tour, passees a mlx-vlm dans l'ordre (rien si la liste est vide).
+        """
         from mlx_vlm.generate import stream_generate
 
         kwargs = {"max_tokens": max_tokens}
+        if images:
+            kwargs["image"] = list(images)
         if temperature is not None:
             kwargs["temperature"] = float(temperature)
         if top_p is not None:

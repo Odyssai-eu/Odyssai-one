@@ -8,7 +8,7 @@ import urllib.error
 import urllib.request
 
 import pytest
-from one import reasoning
+from one import chat, reasoning
 from one.app import Engine
 from one.chat import BadRequest, RunnerFailure, build_response, build_runner_request, thinking_params
 from one.config import Config
@@ -411,3 +411,72 @@ def test_thinking_params_see_the_alias_effort_and_thinking():
         True,
         "low",
     )
+
+
+# --- images : modele vision et URI data: -----------------------------------------------------------
+
+IMAGE = "data:image/png;base64,iVBORw0KGgo="
+
+
+def image_messages(url: str = IMAGE) -> list:
+    content = [{"type": "text", "text": "Quelle couleur ?"}, {"type": "image_url", "image_url": {"url": url}}]
+    return [{"role": "user", "content": content}]
+
+
+def vision_base(runner, serve, vision: bool) -> str:
+    """Serveur sur le faux runner, avec ou sans modele vision (drapeau pose sur l'Engine)."""
+    engine = Engine(Config(), runner=runner, model_id=MODEL_ID)
+    engine.vision = vision
+    return serve(engine)
+
+
+def test_image_uris_reads_user_parts_in_order_and_leaves_messages_alone():
+    messages = [
+        {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,A"}}]},
+        {"role": "assistant", "content": [{"type": "image_url", "image_url": "http://ignore.test/z.png"}]},
+        {"role": "user", "content": [{"type": "input_image", "image_url": "data:image/jpeg;base64,B"}]},
+        {"role": "user", "content": "texte seul"},
+    ]
+    before = json.loads(json.dumps(messages))
+    assert chat.image_uris(messages) == ["data:image/png;base64,A", "data:image/jpeg;base64,B"]
+    assert messages == before
+
+
+@pytest.mark.parametrize(
+    "part",
+    [
+        {"type": "image_url", "image_url": {"url": "https://exemple.test/a.png"}},
+        {"type": "image_url", "image_url": "file:///tmp/a.png"},
+        {"type": "image_url", "image_url": {}},
+    ],
+)
+def test_image_uris_refuses_anything_but_a_data_uri(part):
+    with pytest.raises(BadRequest, match="data:"):
+        chat.image_uris([{"role": "user", "content": [part]}])
+
+
+def test_image_on_text_only_model_is_400_and_nothing_reaches_the_runner(runner, serve):
+    base = vision_base(runner, serve, False)
+    status, payload = post(base, body(messages=image_messages(), session_id=directive(n_tokens=1)))
+    assert status == 400
+    assert payload["error"]["type"] == "invalid_request_error"
+    assert payload["error"]["message"] == "ce modèle ne lit pas les images"
+    assert not any(e.get("event") == "done" for e in runner.events)
+
+
+def test_http_image_url_is_400_even_on_a_vision_model(runner, serve):
+    base = vision_base(runner, serve, True)
+    status, payload = post(
+        base, body(messages=image_messages("http://exemple.test/a.png"), session_id=directive(n_tokens=1))
+    )
+    assert status == 400
+    assert "data:" in payload["error"]["message"]
+
+
+def test_data_image_on_a_vision_model_reaches_the_runner_with_its_parts(runner, serve):
+    base = vision_base(runner, serve, True)
+    status, _ = post(
+        base, body(messages=image_messages(), session_id=directive(n_tokens=2, echo_request=True))
+    )
+    assert status == 200
+    assert last_done(runner)["echo"]["messages"] == image_messages()

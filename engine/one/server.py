@@ -466,6 +466,16 @@ def _chat_completions(handler: RequestHandler) -> None:
     _inference(handler, "/v1/chat/completions", _chat_local, _chat_unavailable)
 
 
+def _runner_request(engine: Engine, body: dict, model: str | None) -> dict:
+    """Commande `gen` du corps. Leve `chat.BadRequest` si le corps porte une image que le modele charge ne lit
+    pas, ou une image qui n'est pas une URI `data:`. Controle sur le moteur qui sert la requete : un master
+    qui relaie ne valide pas le corps, le replica qui le reçoit valide avec son propre modele."""
+    req = chat.build_runner_request(body, model)
+    if chat.image_uris(req["messages"]) and not engine.vision:
+        raise chat.BadRequest("ce modèle ne lit pas les images")
+    return req
+
+
 def _chat_local(handler: RequestHandler) -> None:
     engine = handler.server.engine
     if handler.body is None:
@@ -473,7 +483,7 @@ def _chat_local(handler: RequestHandler) -> None:
         return
     model = engine.think_model()
     try:
-        req = chat.build_runner_request(handler.body, model)
+        req = _runner_request(engine, handler.body, model)
     except chat.BadRequest as err:
         send_error_json(handler, 400, "invalid_request_error", str(err))
         return
@@ -568,7 +578,7 @@ def _messages_local(handler: RequestHandler) -> None:
     model = engine.think_model()
     try:
         body = anthropic.to_chat_body(handler.body)
-        req = chat.build_runner_request(body, model)
+        req = _runner_request(engine, body, model)
     except chat.BadRequest as err:
         send_json(handler, 400, anthropic.error_body("invalid_request_error", str(err)))
         return
