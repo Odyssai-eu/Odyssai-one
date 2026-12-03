@@ -483,10 +483,10 @@ class Engine:
             "activity": self._activity_state(runner),
         }
 
-    # Champs de `state()` montres a un tableau de bord distant : ni grappe, ni cibles, ni adresse.
+    # Champs de `state()` montres a un tableau de bord distant : ni etiquette de grappe, ni adresse.
     STATUS_FIELDS = (
-        "version", "mode", "server", "runner", "kind", "model", "vision", "queue", "tps", "error",
-        "drafter", "embeddings", "batch", "activity",
+        "version", "mode", "role", "server", "runner", "kind", "model", "vision", "queue", "tps", "error",
+        "drafter", "embeddings", "batch", "activity", "targets",
     )  # fmt: skip
 
     def status(self) -> dict:

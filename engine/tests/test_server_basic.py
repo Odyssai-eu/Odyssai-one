@@ -75,7 +75,8 @@ def test_status_without_model(start_server):
     assert body["runner"] == "absent" and body["model"] is None and body["queue"] == 0
     assert body["uptime_s"] >= 0
     assert body["memory"] is None or body["memory"]["used_bytes"] <= body["memory"]["total_bytes"]
-    assert not {"cluster", "targets", "endpoint", "role"} & set(body)
+    assert body["targets"] == [] and body["role"] in ("master", "replica")
+    assert not {"cluster", "endpoint"} & set(body)
 
 
 def test_status_with_loaded_model(start_server):
