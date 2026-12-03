@@ -187,15 +187,20 @@ def probe(model_dir: str) -> dict:
 
 
 def format_answer(q: dict, probs: dict) -> dict:
-    """Identical to upstream serve.py Decider._format."""
+    """Upstream serve.py Decider._format, plus the `legend` of a score."""
     t = q.get("type")
     top = max(probs, key=probs.get)
     if t in ("noul", "boolean"):
         return {"type": t, "noul": probs["yes"], "probability": probs["yes"], "value": probs["yes"] >= 0.5,
                 "confidence": max(probs.values())}
     if t == "score":
+        # `legend` (level -> its criterion) is part of the systemone contract: LiteLLM's /decisions
+        # schema requires it and answered 500 without it (TMB run checker, 2026-12-02).
+        crit = q.get("criteria")
+        levels = crit if isinstance(crit, list) and len(crit) == len(probs) else list(probs)
         return {"type": "score", "probabilities": probs, "score": int(top),
-                "expected": sum(float(k) * v for k, v in probs.items()), "confidence": probs[top]}
+                "expected": sum(float(k) * v for k, v in probs.items()), "confidence": probs[top],
+                "legend": dict(zip(probs, levels))}
     return {"type": "choice", "choice": top, "probabilities": probs, "confidence": probs[top]}
 
 

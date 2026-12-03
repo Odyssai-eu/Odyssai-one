@@ -527,3 +527,18 @@ def test_other_decision_backends_with_python_files_still_need_confirmation(made,
     status, body = js(base, "POST", "/admin/load", {"model": folder})
     assert status == 428
     assert body["error"]["type"] == "untrusted_model_code"
+
+
+def test_score_answer_carries_its_legend():
+    """Le contrat systemone d'un score porte `legend` (niveau -> critere) : LiteLLM le refuse sans."""
+    sys.path.insert(0, str(Path(DECISION_SERVE).parent))
+    try:
+        import decision_serve
+    finally:
+        sys.path.pop(0)
+    q = {"type": "score", "instructions": "x", "criteria": ["mauvaise", "moyenne", "bonne"]}
+    a = decision_serve.format_answer(q, {"0": 0.1, "1": 0.2, "2": 0.7})
+    assert a["legend"] == {"0": "mauvaise", "1": "moyenne", "2": "bonne"}
+    assert a["score"] == 2 and a["probabilities"] == {"0": 0.1, "1": 0.2, "2": 0.7}
+    choice = decision_serve.format_answer({"type": "choice"}, {"oui": 0.9, "non": 0.1})
+    assert "legend" not in choice and choice["choice"] == "oui"
