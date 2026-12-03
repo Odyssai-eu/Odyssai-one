@@ -21,7 +21,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from one import VERSION, decision, discovery, models, sync_master
+from one import VERSION, decision, discovery, models, sync_master, sysinfo
 from one.activity import Activity
 from one.cluster_auth import (
     JoinFailed,
@@ -354,6 +354,7 @@ class Engine:
         self.load_timeout_s = load_timeout_s
         self._ram_bytes = ram_bytes or models.ram_bytes
         self.activity = Activity()
+        self.started_at = time.monotonic()
         self.accepting = True
         self._lock = threading.RLock()
         self._loading = False
@@ -480,6 +481,22 @@ class Engine:
             "embeddings": self._embeddings_state(),
             "batch": self._batch_state(runner),
             "activity": self._activity_state(runner),
+        }
+
+    # Champs de `state()` montres a un tableau de bord distant : ni grappe, ni cibles, ni adresse.
+    STATUS_FIELDS = (
+        "version", "mode", "server", "runner", "kind", "model", "vision", "queue", "tps", "error",
+        "drafter", "embeddings", "batch", "activity",
+    )  # fmt: skip
+
+    def status(self) -> dict:
+        """`GET /v1/status` : l'etat utile a distance, plus le build, la memoire et l'age du serveur."""
+        state = self.state()
+        return {
+            **{name: state[name] for name in self.STATUS_FIELDS},
+            "build": sysinfo.build(),
+            "memory": sysinfo.memory(),
+            "uptime_s": round(time.monotonic() - self.started_at),
         }
 
     @staticmethod

@@ -355,7 +355,9 @@ else
   # engine/one/__init__.py lit VERSION a parents[2] de son fichier : dans le depot c'est la racine, dans le
   # bundle c'est Contents/Resources. Sans ce fichier le serveur ne demarre pas.
   cp "$ROOT/VERSION" "$RES/VERSION"
-  say "moteur copie dans $RES/engine, VERSION dans $RES"
+  # Numero de build lu par engine/one/sysinfo.py (GET /health et /v1/status) : quel build tourne sur un noeud.
+  printf '%s\n' "$BUILD" > "$RES/BUILD"
+  say "moteur copie dans $RES/engine, VERSION et BUILD dans $RES"
 fi
 
 step 8 "Elagage des Python embarques"

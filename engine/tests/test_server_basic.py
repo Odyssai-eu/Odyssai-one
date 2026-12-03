@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import pytest
-from one import VERSION
+from one import VERSION, sysinfo
 from one.app import Engine
 from one.config import Config
 from one.server import make_server
@@ -63,7 +63,37 @@ def start_server():
 
 def test_health(start_server):
     base = start_server(Engine(Config()))
-    assert _json(base + "/health") == (200, {"status": "ok", "version": VERSION})
+    assert _json(base + "/health") == (200, {"status": "ok", "version": VERSION, "build": None})
+
+
+def test_status_without_model(start_server):
+    """`/v1/status` : l'etat utile a un tableau de bord distant, sans grappe ni adresse."""
+    base = start_server(Engine(Config()))
+    status, body = _json(base + "/v1/status")
+    assert status == 200
+    assert body["version"] == VERSION and body["build"] is None
+    assert body["runner"] == "absent" and body["model"] is None and body["queue"] == 0
+    assert body["uptime_s"] >= 0
+    assert body["memory"] is None or body["memory"]["used_bytes"] <= body["memory"]["total_bytes"]
+    assert not {"cluster", "targets", "endpoint", "role"} & set(body)
+
+
+def test_status_with_loaded_model(start_server):
+    engine = Engine(Config(), runner=_fake_runner(), model_id=MODEL_ID)
+    status, body = _json(start_server(engine) + "/v1/status")
+    assert status == 200 and body["model"] == MODEL_ID and body["runner"] in ("ready", "busy")
+
+
+def test_vm_stat_parsing():
+    text = (
+        "Mach Virtual Memory Statistics: (page size of 16384 bytes)\n"
+        "Pages free:                               100.\n"
+        "Pages active:                             10.\n"
+        "Pages wired down:                         20.\n"
+        "Pages occupied by compressor:             30.\n"
+    )
+    assert sysinfo.parse_vm_stat(text) == 60 * 16384
+    assert sysinfo.parse_vm_stat("rien") is None
 
 
 def test_models_without_runner_is_empty(start_server):
@@ -205,7 +235,7 @@ def test_main_serves_health_until_terminated(tmp_path):
                 result = _json(f"http://127.0.0.1:{port}/health")
             except OSError:
                 time.sleep(0.05)
-        assert result == (200, {"status": "ok", "version": VERSION})
+        assert result == (200, {"status": "ok", "version": VERSION, "build": None})
     finally:
         proc.terminate()
         proc.wait(timeout=5)

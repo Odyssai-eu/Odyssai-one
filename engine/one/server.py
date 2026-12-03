@@ -22,7 +22,18 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from one import VERSION, anthropic, chat, discovery, dispatch, models, reasoning, sync_master, sync_replica
+from one import (
+    VERSION,
+    anthropic,
+    chat,
+    discovery,
+    dispatch,
+    models,
+    reasoning,
+    sync_master,
+    sync_replica,
+    sysinfo,
+)
 from one.app import (
     BadCode,
     BadSession,
@@ -94,7 +105,12 @@ def _send_unauthorized(handler: RequestHandler, path: str) -> None:
 
 
 def _health(handler: RequestHandler) -> None:
-    send_json(handler, 200, {"status": "ok", "version": VERSION})
+    send_json(handler, 200, {"status": "ok", "version": VERSION, "build": sysinfo.build()})
+
+
+def _status(handler: RequestHandler) -> None:
+    """Etat du noeud pour un tableau de bord distant : derriere la cle d'API comme tout `/v1/*`."""
+    send_json(handler, 200, handler.server.engine.status())
 
 
 def _models(handler: RequestHandler) -> None:
@@ -921,6 +937,7 @@ DECISION_PATHS = ("/v1/systemone", "/v1/evaluate")
 ROUTES: dict[tuple[str, str], Callable[[RequestHandler], None]] = {
     ("GET", "/health"): _health,
     ("GET", "/v1/models"): _models,
+    ("GET", "/v1/status"): _status,
     ("GET", "/admin/state"): _admin_state,
     ("GET", "/admin/activity"): _admin_activity,
     ("GET", "/admin/peers"): _admin_peers,
