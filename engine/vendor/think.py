@@ -286,7 +286,12 @@ _MODELS_AUTO_OPEN_THINK = ("minimax", "qwen3.5", "qwen3.6", "step-3.7", "step3p7
                            "groot-65b", "groot-238b", "groot-280b",
                            # ERNIE-5.5: prefilled <ernie:think>, flag honoured
                            # (see _THINK_MARKERS).
-                           "ernie")
+                           "ernie",
+                           # Qwen4-35B-A3B (qwen4_moe) : le gabarit termine le prompt par
+                           # `<think>` ; raisonnement + `</think>` partaient dans `content`
+                           # (mesure 2026-12-04 sur ultra-96c, build 40). enable_thinking
+                           # false est honore (`<think></think>` pose par le gabarit).
+                           "qwen4-35b")
 
 
 # Subset of _MODELS_AUTO_OPEN_THINK that IGNORES the `enable_thinking`
@@ -397,6 +402,8 @@ _MODELS_REASONING_EFFORT_MAP = {
     "mistral-large-4": {"minimal": "low", "none": "low", "xhigh": "high", "max": "high"},
     # K2-Horizon's template raises on anything but high/medium/low.
     "k2-horizon": {"minimal": "low", "none": "low", "xhigh": "high", "max": "high"},
+    # Qwen4-35B-A3B : le gabarit leve hors de xhigh / high / low / off.
+    "qwen4-35b": {"minimal": "low", "medium": "high", "max": "xhigh", "none": "off"},
     # ERNIE-5.5: encoding_ernie.py raises ValueError outside low/medium/high.
     "ernie": {"minimal": "low", "none": "low", "xhigh": "high", "max": "high"},
 }
@@ -422,6 +429,23 @@ def _map_reasoning_effort(model_id: Optional[str], effort):
     for key, table in _MODELS_REASONING_EFFORT_MAP.items():
         if key in needle:
             return table.get(effort.lower(), effort)
+    return effort
+
+
+# Modeles dont le gabarit LEVE quand `enable_thinking` et l'effort se contredisent (false avec un
+# effort, true avec `off`) : la requete entiere tombait en 500 (Qwen4-35B-A3B, mesure 2026-12-04).
+# `enable_thinking` explicite l'emporte : l'effort contradictoire n'est pas envoye.
+_MODELS_THINKING_FLAG_OVERRIDES_EFFORT = ("qwen4-35b",)
+
+
+def _effort_for_thinking(model_id: Optional[str], enable_thinking, effort):
+    """Effort (deja traduit) a envoyer au gabarit, ou None s'il contredit `enable_thinking`."""
+    if enable_thinking is None or effort is None:
+        return effort
+    if not any(k in (model_id or "").lower() for k in _MODELS_THINKING_FLAG_OVERRIDES_EFFORT):
+        return effort
+    if (effort == "off") == bool(enable_thinking):
+        return None
     return effort
 
 

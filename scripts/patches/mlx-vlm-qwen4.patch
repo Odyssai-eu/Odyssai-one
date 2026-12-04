@@ -1,0 +1,253 @@
+diff --git a/mlx_vlm/generate/ar.py b/mlx_vlm/generate/ar.py
+index 304f51a7..3ab3fed3 100644
+--- a/mlx_vlm/generate/ar.py
++++ b/mlx_vlm/generate/ar.py
+@@ -352,6 +352,7 @@ def generate_step(
+ 
+     # Speculative decoding setup
+     last_outputs = None
++    draft_prefilled = False
+     speculative_prefill = SpeculativePrefill(draft_kind, draft_model)
+     speculative_prefill_capture_kwargs = {}
+     if draft_model is not None:
+@@ -485,6 +486,17 @@ def generate_step(
+             prefill_step_size is not None and inputs_embeds.shape[1] > 1
+         ) or bool(checkpoint_lengths)
+         if prefill_step_size is not None and should_chunk:
++            prefill_draft_chunk = getattr(draft_model, "prefill_chunk", None)
++            if prefill_draft_chunk is not None and (
++                draft_kind != "mtp"
++                or pixel_values is not None
++                or input_ids.shape != inputs_embeds.shape[:2]
++                or input_ids.shape[0] != 1
++                or (mask is not None and not mx.all(mask).item())
++            ):
++                prefill_draft_chunk = None
++            if prefill_draft_chunk is not None:
++                draft_model.reset(model)
+             # Chunked prefill with embeddings
+             total_tokens = inputs_embeds.shape[1]
+             processed_tokens = 0
+@@ -506,6 +518,8 @@ def generate_step(
+                     if padding_mask is not None:
+                         chunk_kwargs["mask"] = padding_mask[:, :n_to_process]
+                         padding_mask = padding_mask[:, n_to_process:]
++                    if prefill_draft_chunk is not None:
++                        chunk_kwargs["return_hidden"] = True
+                     chunk_output = model.language_model(
+                         inputs=input_ids[:, :n_to_process],
+                         inputs_embeds=inputs_embeds[:, :n_to_process],
+@@ -514,9 +528,16 @@ def generate_step(
+                         **chunk_kwargs,
+                     )
+                     speculative_prefill.append(chunk_output)
++                    draft_state = []
++                    if prefill_draft_chunk is not None:
++                        draft_state = prefill_draft_chunk(
++                            input_ids[:, 1 : n_to_process + 1],
++                            chunk_output.hidden_states[-1],
++                        )
++                        draft_prefilled = True
+                     del chunk_output
+                     quantize_cache_fn(prompt_cache)
+-                    mx.eval([c.state for c in prompt_cache])
++                    mx.eval([c.state for c in prompt_cache], draft_state)
+                     processed_tokens += n_to_process
+                     if checkpoint_lengths and processed_tokens == checkpoint_lengths[0]:
+                         prompt_cache_checkpoint(processed_tokens, prompt_cache)
+@@ -551,6 +572,7 @@ def generate_step(
+             draft_block_size=draft_block_size,
+             sampler_is_greedy=sampler_is_greedy,
+             thinking_budget_criteria=thinking_budget_criteria,
++            draft_prefilled=draft_prefilled,
+         )
+         return
+ 
+diff --git a/mlx_vlm/models/qwen4_exp/ple_storage.py b/mlx_vlm/models/qwen4_exp/ple_storage.py
+index 0e945046..06aed33f 100644
+--- a/mlx_vlm/models/qwen4_exp/ple_storage.py
++++ b/mlx_vlm/models/qwen4_exp/ple_storage.py
+@@ -255,6 +255,10 @@ class QuantizedMMapNGramEmbedding:
+ 
+     def _init_safetensors_ranges(self, manifest, source_root):
+         self._shards = []
++        # One read-only map per safetensors file, shared by every tensor in it: Python's
++        # mmap keeps a duplicated descriptor per map, and one map per tensor (3 per
++        # shard) exceeds macOS's default limit of 256 open files on 128-shard tables.
++        files = {}
+         expected_start = 0
+         for entry in manifest["shards"]:
+             start = int(entry["row_start"])
+@@ -278,12 +282,10 @@ class QuantizedMMapNGramEmbedding:
+                 byte_count = int(np.prod(shape)) * dtype.itemsize
+                 if offset < 0 or path.stat().st_size < offset + byte_count:
+                     raise ValueError(f"{name} byte range exceeds {path}")
+-                arrays[name] = np.memmap(
+-                    path,
+-                    dtype=dtype,
+-                    mode="r",
+-                    offset=offset,
+-                    shape=shape,
++                if path not in files:
++                    files[path] = np.memmap(path, dtype=np.uint8, mode="r")
++                arrays[name] = (
++                    files[path][offset : offset + byte_count].view(dtype).reshape(shape)
+                 )
+             if arrays["weight"].shape[1] * 4 != self._packed_bytes:
+                 raise ValueError("packed weight width does not match row_width")
+diff --git a/mlx_vlm/speculative/drafters/mtp_base.py b/mlx_vlm/speculative/drafters/mtp_base.py
+index d015ec61..5dfdc1d6 100644
+--- a/mlx_vlm/speculative/drafters/mtp_base.py
++++ b/mlx_vlm/speculative/drafters/mtp_base.py
+@@ -127,6 +127,8 @@ class AutoregressiveMTPDraftModel(nn.Module):
+         sampler,
+         token_dtype: mx.Dtype = mx.int32,
+         greedy: bool = False,
++        *,
++        continue_prefill: bool = False,
+     ) -> None:
+         if input_ids.shape[1] == 0:
+             return
+@@ -136,7 +138,8 @@ class AutoregressiveMTPDraftModel(nn.Module):
+             bonus = bonus_token[:, None].astype(token_dtype)
+ 
+         shifted = mx.concatenate([input_ids[:, 1:].astype(token_dtype), bonus], axis=1)
+-        self._next_position = 0
++        if not continue_prefill:
++            self._next_position = 0
+         logits_hidden, pre_hc_hidden = self._forward_tokens(
+             shifted,
+             hidden[:, : shifted.shape[1], ...],
+diff --git a/mlx_vlm/speculative/drafters/mtp_split.py b/mlx_vlm/speculative/drafters/mtp_split.py
+index 3909cb03..55a760c3 100644
+--- a/mlx_vlm/speculative/drafters/mtp_split.py
++++ b/mlx_vlm/speculative/drafters/mtp_split.py
+@@ -339,6 +339,8 @@ MTP_SPLITTERS: Dict[str, str] = {
+     "qwen3_next": "mlx_vlm.speculative.drafters.qwen3_5_mtp.split:Qwen3NextMTPSplitter",
+     "qwen4_exp": "mlx_vlm.speculative.drafters.qwen4_exp_mtp.split:Qwen4ExpMTPSplitter",
+     "qwen4_exp_text": "mlx_vlm.speculative.drafters.qwen4_exp_mtp.split:Qwen4ExpMTPSplitter",
++    "qwen4_moe": "mlx_vlm.speculative.drafters.qwen4_exp_mtp.split:Qwen4ExpMTPSplitter",
++    "qwen4_moe_text": "mlx_vlm.speculative.drafters.qwen4_exp_mtp.split:Qwen4ExpMTPSplitter",
+     "deepseek_v4": "mlx_vlm.speculative.drafters.deepseek_v4_mtp.split:DeepseekV4MTPSplitter",
+     "deepseek_v41": "mlx_vlm.speculative.drafters.deepseek_v41_dspark.split:DeepseekV41DsparkSplitter",
+     "deepseek_v41_text": "mlx_vlm.speculative.drafters.deepseek_v41_dspark.split:DeepseekV41DsparkSplitter",
+diff --git a/mlx_vlm/speculative/drafters/qwen4_exp_mtp/config.py b/mlx_vlm/speculative/drafters/qwen4_exp_mtp/config.py
+index bb37000d..cf740795 100644
+--- a/mlx_vlm/speculative/drafters/qwen4_exp_mtp/config.py
++++ b/mlx_vlm/speculative/drafters/qwen4_exp_mtp/config.py
+@@ -4,6 +4,7 @@ from typing import Optional
+ 
+ from ....models.base import BaseModelConfig
+ from ....models.qwen4_exp.config import TextConfig
++from ....models.qwen4_moe.config import TextConfig as MoETextConfig
+ 
+ 
+ @dataclass
+@@ -15,7 +16,13 @@ class Qwen4ExpMTPConfig(BaseModelConfig):
+ 
+     def __post_init__(self):
+         if isinstance(self.text_config, dict):
+-            self.text_config = TextConfig.from_dict(self.text_config)
++            model_type = self.text_config.get("model_type")
++            config_class = (
++                MoETextConfig
++                if model_type in {"qwen4_moe", "qwen4_moe_text"}
++                else TextConfig
++            )
++            self.text_config = config_class.from_dict(self.text_config)
+         if self.text_config is not None:
+             self.tie_word_embeddings = bool(self.text_config.tie_word_embeddings)
+ 
+diff --git a/mlx_vlm/speculative/drafters/qwen4_exp_mtp/qwen4_exp_mtp.py b/mlx_vlm/speculative/drafters/qwen4_exp_mtp/qwen4_exp_mtp.py
+index ceff15ff..8ac51ba8 100644
+--- a/mlx_vlm/speculative/drafters/qwen4_exp_mtp/qwen4_exp_mtp.py
++++ b/mlx_vlm/speculative/drafters/qwen4_exp_mtp/qwen4_exp_mtp.py
+@@ -80,9 +80,14 @@ class Qwen4ExpMTPDraftModel(AutoregressiveMTPDraftModel):
+         target = getattr(target_model, "language_model", target_model)
+         args = getattr(target, "args", None)
+         model_type = getattr(args, "model_type", "")
+-        if not str(model_type).startswith("qwen4_exp"):
++        if model_type not in {
++            "qwen4_exp",
++            "qwen4_exp_text",
++            "qwen4_moe",
++            "qwen4_moe_text",
++        }:
+             raise ValueError(
+-                "Qwen4-Exp MTP requires a Qwen4-Exp target model, got "
++                "Qwen4 MTP requires a Qwen4 MoE target model, got "
+                 f"model_type={model_type!r}."
+             )
+         if getattr(args, "hc_count", None) != self.args.hc_count:
+@@ -91,6 +96,10 @@ class Qwen4ExpMTPDraftModel(AutoregressiveMTPDraftModel):
+     def make_cache(self) -> List[QSAKVCache]:
+         return [QSAKVCache() for _ in self.layers]
+ 
++    def prefill_chunk(self, shifted_tokens: mx.array, hidden: mx.array):
++        self._forward_tokens(shifted_tokens, hidden, shifted_tokens.dtype)
++        return self.draft_eval_state()
++
+     def _target_hidden(self, hidden: mx.array) -> mx.array:
+         expected = self.args.hc_count * self.args.hidden_size
+         if hidden.ndim == 4:
+diff --git a/mlx_vlm/speculative/mtp.py b/mlx_vlm/speculative/mtp.py
+index fe928c7b..7b528d15 100644
+--- a/mlx_vlm/speculative/mtp.py
++++ b/mlx_vlm/speculative/mtp.py
+@@ -942,6 +942,7 @@ def _mtp_rounds(
+     shared_kv_states: dict,
+     *,
+     prompt_tokens: Optional[mx.array] = None,
++    draft_prefilled: bool = False,
+     first_bonus: int,
+     max_tokens: int,
+     sampler: Callable[[mx.array], mx.array],
+@@ -955,7 +956,8 @@ def _mtp_rounds(
+ 
+     block_total = _dflash_block_total(draft_model, draft_block_size)
+     configured_block_total = int(getattr(draft_model.config, "block_size", block_total))
+-    draft_model.reset(model)
++    if not draft_prefilled:
++        draft_model.reset(model)
+     sampler_rng = _SpeculativeSamplerRNG(
+         draft_model,
+         enabled=not greedy_sampling
+@@ -984,6 +986,9 @@ def _mtp_rounds(
+ 
+     prefill_draft = getattr(draft_model, "prefill_from_target_hidden", None)
+     if callable(prefill_draft) and prompt_tokens is not None:
++        prefill_kwargs = _mtp_draft_kwargs(draft_model, greedy_sampling, sampler)
++        if draft_prefilled:
++            prefill_kwargs["continue_prefill"] = True
+         with mx.stream(generation_stream):
+             sampler_rng.draft_call(
+                 prefill_draft,
+@@ -992,7 +997,7 @@ def _mtp_rounds(
+                 first_bonus,
+                 sampler,
+                 token_dtype,
+-                **_mtp_draft_kwargs(draft_model, greedy_sampling, sampler),
++                **prefill_kwargs,
+             )
+ 
+     if hidden.shape[1] > 1:
+diff --git a/mlx_vlm/speculative/utils.py b/mlx_vlm/speculative/utils.py
+index 091212e9..ce88fd2f 100644
+--- a/mlx_vlm/speculative/utils.py
++++ b/mlx_vlm/speculative/utils.py
+@@ -351,6 +351,7 @@ def run_speculative_rounds(
+     draft_block_size: Optional[int] = None,
+     sampler_is_greedy: bool = False,
+     thinking_budget_criteria: Optional[Any] = None,
++    draft_prefilled: bool = False,
+ ) -> Generator[Tuple[Any, mx.array], None, None]:
+     B = input_ids.shape[0]
+     _validate_speculative_sampling(draft_model, sampler_is_greedy)
+@@ -370,6 +371,7 @@ def run_speculative_rounds(
+                 hidden,
+                 shared_kv_states,
+                 prompt_tokens=input_ids,
++                draft_prefilled=draft_prefilled,
+                 thinking_budget_criteria=thinking_budget_criteria,
+                 first_bonus=bonus,
+                 max_tokens=max_tokens,

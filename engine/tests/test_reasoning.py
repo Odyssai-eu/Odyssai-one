@@ -165,3 +165,39 @@ def test_another_model_without_the_flag_keeps_the_default_of_its_template():
     body = {"messages": [{"role": "user", "content": "x"}]}
     assert "enable_thinking" not in chat.build_runner_request(body, "odyssai/Qwen3.8-27B-Q9h32")
     assert chat.thinking_params(body, "odyssai/Qwen3.8-27B-Q9h32")[0] is None
+
+
+QWEN4 = "odyssai/Qwen4-35B-A3B-Q8h16"
+
+
+def test_qwen4_reasoning_leaves_content_when_its_template_opened_the_block():
+    s = reasoning.Splitter(QWEN4)
+    r1, c1 = s.feed("17 x 20 = 340, plus 51.</think>391")
+    r2, c2 = s.flush()
+    assert (r1 + r2, c1 + c2) == ("17 x 20 = 340, plus 51.", "391")
+
+
+def test_qwen4_thinking_off_answers_in_content():
+    s = reasoning.Splitter(QWEN4, enable_thinking=False)
+    r1, c1 = s.feed("391")
+    r2, c2 = s.flush()
+    assert (r1 + r2, c1 + c2) == ("", "391")
+
+
+def test_qwen4_effort_stays_inside_the_template_vocabulary():
+    assert [reasoning.map_effort(QWEN4, e) for e in ("minimal", "low", "medium", "high", "xhigh", "max")] == [
+        "low",
+        "low",
+        "high",
+        "high",
+        "xhigh",
+        "xhigh",
+    ]
+
+
+def test_qwen4_explicit_thinking_flag_drops_a_contradicting_effort():
+    assert reasoning.map_effort(QWEN4, "high", False) is None
+    assert reasoning.map_effort(QWEN4, "none", True) is None
+    assert reasoning.map_effort(QWEN4, "none", False) == "off"
+    assert reasoning.map_effort(QWEN4, "medium", True) == "high"
+    assert reasoning.map_effort(QWEN, "high", False) == "high"

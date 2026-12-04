@@ -103,7 +103,7 @@ def build_runner_request(body: dict, model: str | None = None) -> dict:
     enable_thinking = reasoning.resolve_thinking(model, _enable_thinking(body))
     if enable_thinking is not None:
         req["enable_thinking"] = enable_thinking
-    effort = reasoning.map_effort(model, _reasoning_effort(body))
+    effort = reasoning.map_effort(model, _reasoning_effort(body), enable_thinking)
     if effort is not None and effort != "":
         req["reasoning_effort"] = effort
     return req

@@ -20,17 +20,21 @@ IDENTITY="${CODESIGN_IDENTITY:-$DEFAULT_IDENTITY}"
 # et mlx-embeddings (decision, drafters par mlx_vlm.server, audio, embeddings). Les trois premiers pins
 # sont identiques a MLXVLM_PINS de scripts/decision/install-decision.sh (OdyssAI-X) : a changer
 # ensemble, jamais seul. mlx-lm et mlx-audio sont les versions que uv resout avec eux (mesure 2026-11-29).
-# mlx-vlm est epingle a un commit (2026-12-01) : la 0.7.8 publiee n'a pas la famille `inkling2` qu'exige
-# Inkling 2 mini ; f1618d6d est le commit qui le servait sur ultra-96c par mlx_vlm.server, avec mlx 0.32.4,
-# transformers 5.24.0 et mlx-audio 0.6.7.
+# mlx-vlm est epingle a un commit : aucune version publiee n'a a la fois `inkling2` (Inkling 2 mini) et
+# `qwen4_moe` (Qwen4-35B-A3B). f7fcdbe3 (Neywa-Labs/mlx-vlm, ex-Blaizzy, main du 2026-12-04) porte les
+# deux ; mlx 0.32.5, transformers 5.26.0 et mlx-audio 0.6.9 sont les versions du venv valide avec lui
+# (mlxconvert f973966, overlays/mlx_vlm-qwen4/requirements.lock).
+# scripts/patches/mlx-vlm-qwen4.patch est pose sur ce commit apres l'install : PR amont #2899 et #2900
+# (encore en draft) et le store PLE a un map par fichier, sans lequel Qwen4-35B-A3B-Q6h16-ng8 ne se
+# charge pas (EMFILE). Il part quand l'amont a fusionne les trois : changer le commit et retirer le patch.
 # mlx-embeddings est epingle a un commit : la 0.1.0 publiee fait un pooling moyen quel que soit le modele,
 # faux pour bge-m3 (CLS). Le commit 9b28270b (2026-05-13, PR #63) lit le pooling dans `1_Pooling/config.json`.
 MLXVLM_PINS=(
-  "mlx==0.32.4"
-  "mlx-vlm @ https://github.com/Blaizzy/mlx-vlm/archive/f1618d6d52be4ef25d3fe65270f7528a59c55df3.tar.gz"
-  "transformers==5.24.0"
+  "mlx==0.32.5"
+  "mlx-vlm @ https://github.com/Neywa-Labs/mlx-vlm/archive/f7fcdbe30c6258aee2c4cc0455f61ecfa0bd3c0d.tar.gz"
+  "transformers==5.26.0"
   "mlx-lm==0.32.2"
-  "mlx-audio==0.6.7"
+  "mlx-audio==0.6.9"
   "mlx-embeddings @ git+https://github.com/Blaizzy/mlx-embeddings@9b28270be81211f2b8daed0041aec65ea5dc4b28"
 )
 # Distributions tirees par les pins que le service n'importe jamais : seules celles-ci sont retirees
@@ -334,11 +338,16 @@ elif [ "$DRY_RUN" -eq 1 ]; then
   say "[dry-run] cp -RL de la meme racine uv vers $PY_VLM, puis retrait du marqueur EXTERNALLY-MANAGED"
   say "[dry-run] uv pip install --python $PY_VLM/bin/python3.12 --link-mode=copy ${MLXVLM_PINS[*]}"
   say "[dry-run] uv pip uninstall --python $PY_VLM/bin/python3.12 ${MLXVLM_UNUSED[*]}"
+  say "[dry-run] patch -p1 -d $PY_VLM/lib/python3.12/site-packages < scripts/patches/mlx-vlm-qwen4.patch"
   say "[dry-run] modules vendorises mlx_lm copies aussi dans ce Python (mlx-lm y est toujours installe par les pins)"
 else
   copy_private_python "$PY_VLM"
   run uv pip install --python "$PY_VLM/bin/python3.12" --link-mode=copy "${MLXVLM_PINS[@]}"
   run uv pip uninstall --python "$PY_VLM/bin/python3.12" "${MLXVLM_UNUSED[@]}"
+  # Sans --backup-if-mismatch un contexte decale passerait en silence ; -F0 l'interdit : le patch
+  # s'applique exactement ou le build s'arrete.
+  run patch -p1 -s -F0 --no-backup-if-mismatch -d "$PY_VLM/lib/python3.12/site-packages" \
+    -i "$ROOT/scripts/patches/mlx-vlm-qwen4.patch"
   # mlx-lm est toujours installe dans le second Python (pins ci-dessus) : ses modeles vendorises y sont copies.
   install_models "$PY_VLM"
 fi
@@ -379,7 +388,7 @@ check_import "$PY_MAIN/bin/python3.12" "import mlx.core, mlx_lm, transformers, n
 if [ "$SKIP_MLXVLM" -eq 0 ]; then
   # Le runner mlx-vlm (engine/vlm/runner_vlm.py) est charge tel qu'embarque, avec les modules mlx-vlm qu'il
   # n'importe qu'au chargement d'un modele (drafters, generation, gabarit, outils).
-  check_import "$PY_VLM/bin/python3.12" "import mlx.core, mlx_vlm, mlx_vlm.server.cli, mlx_lm, mlx_audio, mlx_embeddings, transformers; import mlx_vlm.generate, mlx_vlm.prompt_utils, mlx_vlm.speculative.drafters, mlx_vlm.tools.registry; import mlx_embeddings.models.pooling, mlx_embeddings.models.xlm_roberta; import runpy; runpy.run_path('$RES/engine/vlm/runner_vlm.py', run_name='controle'); runpy.run_path('$RES/engine/vlm/runner_embed.py', run_name='controle')"
+  check_import "$PY_VLM/bin/python3.12" "import mlx.core, mlx_vlm, mlx_vlm.server.cli, mlx_lm, mlx_audio, mlx_embeddings, transformers; import mlx_vlm.generate, mlx_vlm.prompt_utils, mlx_vlm.speculative.drafters, mlx_vlm.tools.registry; import mlx_vlm.models.inkling2, mlx_vlm.models.qwen4_moe; import mlx_embeddings.models.pooling, mlx_embeddings.models.xlm_roberta; import runpy; runpy.run_path('$RES/engine/vlm/runner_vlm.py', run_name='controle'); runpy.run_path('$RES/engine/vlm/runner_embed.py', run_name='controle')"
 fi
 
 step 11 "Signature (hardened runtime, Mach-O un par un)"

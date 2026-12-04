@@ -126,11 +126,11 @@ def test_last_line_of_the_script_is_the_ok_echo():
 
 
 MLXVLM_PINS_NAMES = [
-    "mlx==0.32.4",
-    "mlx-vlm @ https://github.com/Blaizzy/mlx-vlm/archive/f1618d6d52be4ef25d3fe65270f7528a59c55df3.tar.gz",
-    "transformers==5.24.0",
+    "mlx==0.32.5",
+    "mlx-vlm @ https://github.com/Neywa-Labs/mlx-vlm/archive/f7fcdbe30c6258aee2c4cc0455f61ecfa0bd3c0d.tar.gz",
+    "transformers==5.26.0",
     "mlx-lm==0.32.2",
-    "mlx-audio==0.6.7",
+    "mlx-audio==0.6.9",
     "mlx-embeddings @ git+https://github.com/Blaizzy/mlx-embeddings@9b28270be81211f2b8daed0041aec65ea5dc4b28",
 ]
 
@@ -178,6 +178,20 @@ def test_second_python_import_check_covers_serving_modules():
     # (absent de mlx-embeddings 0.1.0) est importe.
     for needle in ("engine/vlm/runner_vlm.py", "engine/vlm/runner_embed.py", "mlx_embeddings.models.pooling"):
         assert needle in lines[0], f"{needle} absent de la verification d'import de PY_VLM"
+    # Les deux familles qui fixent le commit de mlx-vlm : sans elles Inkling 2 mini ou Qwen4 ne charge pas.
+    for family in ("mlx_vlm.models.inkling2", "mlx_vlm.models.qwen4_moe"):
+        assert family in lines[0], f"{family} absent de la verification d'import de PY_VLM"
+
+
+def test_qwen4_patch_is_applied_strictly_to_the_second_python_only():
+    text = SCRIPT.read_text(encoding="utf-8")
+    patch = SCRIPT.parent / "patches" / "mlx-vlm-qwen4.patch"
+    assert patch.is_file()
+    targets = re.findall(r"^diff --git a/(\S+) ", patch.read_text(encoding="utf-8"), re.MULTILINE)
+    assert targets and all(t.startswith("mlx_vlm/") for t in targets)
+    lines = [line for line in text.splitlines() if re.match(r"\s*run patch ", line)]
+    assert len(lines) == 1
+    assert "-F0" in lines[0] and '"$PY_VLM/lib/python3.12/site-packages"' in lines[0]
 
 
 def test_dry_run_uninstalls_after_the_second_python_install():

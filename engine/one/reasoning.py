@@ -46,11 +46,14 @@ def resolve_thinking(model: str | None, enable_thinking: bool | None) -> bool | 
     return think._resolve_enable_thinking(model, enable_thinking)
 
 
-def map_effort(model: str | None, effort: str | None):
-    """Traduit l'effort demande dans le vocabulaire du modele. Valeur vide : None."""
+def map_effort(model: str | None, effort: str | None, enable_thinking: bool | None = None):
+    """Traduit l'effort demande dans le vocabulaire du modele. Valeur vide : None.
+
+    `enable_thinking` : la reflexion effective ; un effort qui la contredit n'est pas envoye aux modeles
+    dont le gabarit refuse la contradiction."""
     if effort is None or effort == "":
         return None
-    return think._map_reasoning_effort(model, effort)
+    return think._effort_for_thinking(model, enable_thinking, think._map_reasoning_effort(model, effort))
 
 
 def thinking_from_aliases(body: dict) -> bool | None:
