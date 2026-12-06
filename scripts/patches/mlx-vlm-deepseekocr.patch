@@ -1,0 +1,63 @@
+diff --git a/mlx_vlm/models/deepseekocr/processing_deepseekocr.py b/mlx_vlm/models/deepseekocr/processing_deepseekocr.py
+index a25cf05..508c931 100644
+--- a/mlx_vlm/models/deepseekocr/processing_deepseekocr.py
++++ b/mlx_vlm/models/deepseekocr/processing_deepseekocr.py
+@@ -2,14 +2,16 @@
+ From https://github.com/deepseek-ai/DeepSeek-VL2
+ """
+ 
++import json
+ import math
+ from dataclasses import dataclass
++from pathlib import Path
+ from typing import Dict, List, Literal, Optional, Tuple
+ 
+ import mlx.core as mx
+ import numpy as np
+ from PIL import Image, ImageOps
+-from transformers import LlamaTokenizerFast
++from transformers import LlamaTokenizerFast, PreTrainedTokenizerFast
+ from transformers.processing_utils import ProcessorMixin
+ 
+ _LEGACY_CHAT_TEMPLATE = (
+@@ -245,6 +247,40 @@ class DeepseekOCRProcessor(ProcessorMixin):
+             chat_template = self.default_chat_template
+         super().__init__(tokenizer, chat_template=chat_template, **kwargs)
+ 
++    @classmethod
++    def from_pretrained(cls, pretrained_model_name_or_path, **kwargs):
++        # ProcessorMixin.from_pretrained builds the tokenizer through AutoTokenizer, which follows the
++        # checkpoint's `auto_map` into its PyTorch modeling files (torch, torchvision, addict...).
++        # Nothing here needs them: read the tokenizer and processor_config.json directly.
++        for key in (
++            "trust_remote_code",
++            "revision",
++            "force_download",
++            "quantize_activations",
++            "strict",
++            "expert_cache_gb",
++            "max_kv_size",
++        ):
++            kwargs.pop(key, None)
++        path = Path(pretrained_model_name_or_path)
++        if not path.exists():
++            from huggingface_hub import snapshot_download
++
++            path = Path(snapshot_download(pretrained_model_name_or_path))
++
++        processor_config = {}
++        processor_config_path = path / "processor_config.json"
++        if processor_config_path.exists():
++            with open(processor_config_path, encoding="utf-8") as f:
++                processor_config = json.load(f)
++        processor_config.pop("processor_class", None)
++        template_path = path / "chat_template.jinja"
++        if "chat_template" not in processor_config and template_path.exists():
++            processor_config["chat_template"] = template_path.read_text(encoding="utf-8")
++        processor_config.update(kwargs)
++        tokenizer = PreTrainedTokenizerFast.from_pretrained(path)
++        return cls(tokenizer=tokenizer, **processor_config)
++
+     @property
+     def default_chat_template(self):
+         return "{{ messages | map(attribute='content') | join(' ') }}"

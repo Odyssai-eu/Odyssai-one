@@ -183,15 +183,25 @@ def test_second_python_import_check_covers_serving_modules():
         assert family in lines[0], f"{family} absent de la verification d'import de PY_VLM"
 
 
-def test_qwen4_patch_is_applied_strictly_to_the_second_python_only():
+def test_mlxvlm_patches_are_applied_strictly_to_the_second_python_only():
     text = SCRIPT.read_text(encoding="utf-8")
-    patch = SCRIPT.parent / "patches" / "mlx-vlm-qwen4.patch"
-    assert patch.is_file()
-    targets = re.findall(r"^diff --git a/(\S+) ", patch.read_text(encoding="utf-8"), re.MULTILINE)
-    assert targets and all(t.startswith("mlx_vlm/") for t in targets)
+    patches = sorted((SCRIPT.parent / "patches").glob("mlx-vlm-*.patch"))
+    names = {p.name for p in patches}
+    assert {"mlx-vlm-qwen4.patch", "mlx-vlm-deepseekocr.patch"} <= names
+    for patch in patches:
+        targets = re.findall(r"^diff --git a/(\S+) ", patch.read_text(encoding="utf-8"), re.MULTILINE)
+        assert targets and all(t.startswith("mlx_vlm/") for t in targets), patch.name
     lines = [line for line in text.splitlines() if re.match(r"\s*run patch ", line)]
     assert len(lines) == 1
     assert "-F0" in lines[0] and '"$PY_VLM/lib/python3.12/site-packages"' in lines[0]
+    assert 'for vlm_patch in "$ROOT"/scripts/patches/mlx-vlm-*.patch' in text
+
+
+def test_dry_run_announces_every_mlxvlm_patch():
+    result = subprocess.run(["bash", str(SCRIPT), "--dry-run"], cwd=ROOT, capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout + result.stderr
+    for name in ("mlx-vlm-deepseekocr.patch", "mlx-vlm-qwen4.patch"):
+        assert f"scripts/patches/{name}" in result.stdout
 
 
 def test_dry_run_uninstalls_after_the_second_python_install():

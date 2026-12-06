@@ -27,6 +27,10 @@ IDENTITY="${CODESIGN_IDENTITY:-$DEFAULT_IDENTITY}"
 # scripts/patches/mlx-vlm-qwen4.patch est pose sur ce commit apres l'install : PR amont #2899 et #2900
 # (encore en draft) et le store PLE a un map par fichier, sans lequel Qwen4-35B-A3B-Q6h16-ng8 ne se
 # charge pas (EMFILE). Il part quand l'amont a fusionne les trois : changer le commit et retirer le patch.
+# scripts/patches/mlx-vlm-deepseekocr.patch donne a DeepseekOCRProcessor son propre from_pretrained : sans
+# lui, AutoTokenizer suit l'auto_map du checkpoint vers son code PyTorch (torch, addict...) et DeepSeek-OCR
+# ne se charge pas. Unlimited-OCR, qui en herite, avait deja le sien.
+# Tous les scripts/patches/mlx-vlm-*.patch sont poses, dans l'ordre alphabetique.
 # mlx-embeddings est epingle a un commit : la 0.1.0 publiee fait un pooling moyen quel que soit le modele,
 # faux pour bge-m3 (CLS). Le commit 9b28270b (2026-05-13, PR #63) lit le pooling dans `1_Pooling/config.json`.
 MLXVLM_PINS=(
@@ -338,7 +342,9 @@ elif [ "$DRY_RUN" -eq 1 ]; then
   say "[dry-run] cp -RL de la meme racine uv vers $PY_VLM, puis retrait du marqueur EXTERNALLY-MANAGED"
   say "[dry-run] uv pip install --python $PY_VLM/bin/python3.12 --link-mode=copy ${MLXVLM_PINS[*]}"
   say "[dry-run] uv pip uninstall --python $PY_VLM/bin/python3.12 ${MLXVLM_UNUSED[*]}"
-  say "[dry-run] patch -p1 -d $PY_VLM/lib/python3.12/site-packages < scripts/patches/mlx-vlm-qwen4.patch"
+  for vlm_patch in "$ROOT"/scripts/patches/mlx-vlm-*.patch; do
+    say "[dry-run] patch -p1 -d $PY_VLM/lib/python3.12/site-packages < scripts/patches/$(basename "$vlm_patch")"
+  done
   say "[dry-run] modules vendorises mlx_lm copies aussi dans ce Python (mlx-lm y est toujours installe par les pins)"
 else
   copy_private_python "$PY_VLM"
@@ -346,8 +352,9 @@ else
   run uv pip uninstall --python "$PY_VLM/bin/python3.12" "${MLXVLM_UNUSED[@]}"
   # Sans --backup-if-mismatch un contexte decale passerait en silence ; -F0 l'interdit : le patch
   # s'applique exactement ou le build s'arrete.
-  run patch -p1 -s -F0 --no-backup-if-mismatch -d "$PY_VLM/lib/python3.12/site-packages" \
-    -i "$ROOT/scripts/patches/mlx-vlm-qwen4.patch"
+  for vlm_patch in "$ROOT"/scripts/patches/mlx-vlm-*.patch; do
+    run patch -p1 -s -F0 --no-backup-if-mismatch -d "$PY_VLM/lib/python3.12/site-packages" -i "$vlm_patch"
+  done
   # mlx-lm est toujours installe dans le second Python (pins ci-dessus) : ses modeles vendorises y sont copies.
   install_models "$PY_VLM"
 fi
