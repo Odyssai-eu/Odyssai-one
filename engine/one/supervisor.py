@@ -10,7 +10,7 @@ import subprocess
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 DEFAULT_RUNNER = Path(__file__).resolve().parents[1] / "vendor" / "runner.py"
@@ -127,6 +127,8 @@ class Runner:
         self._decode_depuis: float | None = None
         # Evenement `ready` du processus courant, ou None. Protege par `_lock`.
         self._ready_event: dict | None = None
+        # Appele avec chaque evenement `done` du runner (compteur de jetons du noeud), ou None.
+        self.on_done: Callable[[dict], None] | None = None
 
     @property
     def batch(self) -> bool:
@@ -410,8 +412,12 @@ class Runner:
 
     def _dispatch(self, event: dict) -> None:
         """Route un evenement du runner vers la queue de sa requete. Appele sous `_lock`."""
-        if event.get("event") == "done" and event.get("tps") is not None:
-            self._last_tps = event["tps"]
+        if event.get("event") == "done":
+            if event.get("tps") is not None:
+                self._last_tps = event["tps"]
+            # Avant le tri par requete : une generation annulee a tout de meme consomme ses jetons.
+            if self.on_done is not None:
+                self.on_done(event)
         rid = event.get("id")
         q = self._queues.get(rid) if isinstance(rid, str) else None
         if q is None:

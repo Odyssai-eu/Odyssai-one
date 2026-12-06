@@ -43,6 +43,8 @@ from one.download import DownloadBusy, Downloads, _default_free
 from one.replicas import Fleet, Registry
 from one.supervisor import Runner, RunnerError, drafter_runner_command, embed_runner_command, runner_command
 from one.sync_replica import Puller
+from one.tokens import FILE_NAME as TOKENS_NAME
+from one.tokens import TokenMeter
 
 # Cles de la configuration jamais exposees par `public_config`.
 SECRET_KEYS = ("api_key", "cluster_secret")
@@ -354,6 +356,10 @@ class Engine:
         self.load_timeout_s = load_timeout_s
         self._ram_bytes = ram_bytes or models.ram_bytes
         self.activity = Activity()
+        # Jetons servis par ce noeud : depuis le chargement, et total garde a cote de la configuration.
+        self.tokens = TokenMeter(config_path.parent / TOKENS_NAME if config_path is not None else None)
+        if isinstance(runner, Runner):
+            runner.on_done = self.tokens.count_done
         self.started_at = time.monotonic()
         self.accepting = True
         self._lock = threading.RLock()
@@ -496,6 +502,9 @@ class Engine:
             **{name: state[name] for name in self.STATUS_FIELDS},
             "build": sysinfo.build(),
             "memory": sysinfo.memory(),
+            "tokens": self.tokens.state(),
+            # Nom de la machine : un tableau de bord qui la voit sous deux adresses la compte une fois.
+            "host": self.node_name,
             "uptime_s": round(time.monotonic() - self.started_at),
         }
 
@@ -1049,6 +1058,7 @@ class Engine:
                 old.stop()
                 self.activity.add("unload", {"model": old_id, "kind": "embeddings"})
             embedder = self._embed_runner_factory(python, path)
+            embedder.on_done = self.tokens.count_done
             # Affecte avant `start` : pendant le chargement, l'etat montre le processus `loading`.
             with self._lock:
                 self.embedder, self.embeddings_id, self.embeddings_path = embedder, model_id, path
@@ -1192,6 +1202,8 @@ class Engine:
             else:
                 python, port = decision_target
                 runner = self._decision_factory(python, path, port, model_id)
+            if isinstance(runner, Runner):
+                runner.on_done = self.tokens.count_done
             # Affecte avant `start` : pendant le chargement, /admin/state montre le runner `loading`.
             # Vision : runner mlx-vlm (un drafter ou non) et modele qui lit les images.
             vision = decision_target is None and not batch and drafter is not None and models.is_vision(path)
@@ -1208,6 +1220,7 @@ class Engine:
                 self.activity.add("error", {"message": str(err)})
                 return
             self.activity.add("loaded", {"model": model_id})
+            self.tokens.reset_load()
             # Seul un chargement reussi change la configuration : la reference telle que recue.
             with self._lock:
                 self.config.model = ref
@@ -1394,6 +1407,11 @@ class Engine:
             with self._lock:
                 self._decide_pending -= 1
         self.activity.add("done", {"id": request_id, "path": path, "status": status})
+        if 200 <= status < 300:
+            try:
+                self.tokens.count_usage(json.loads(body).get("usage"))
+            except (ValueError, AttributeError):
+                pass  # reponse sans JSON objet : rien a compter
         return status, ctype, body
 
     def _relay(self, events: Iterator[dict], request_id: str) -> Iterator[dict]:
