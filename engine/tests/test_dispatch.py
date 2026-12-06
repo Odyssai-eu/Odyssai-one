@@ -537,18 +537,22 @@ def test_three_long_requests_at_once_do_not_all_land_on_one_target(cluster):
     }
 
 
+ZERO = {"in": 0, "out": 0}
+
+
 def test_master_status_relays_the_tokens_of_each_replica(cluster):
     """Un tableau de bord lit les jetons des replicas sur le master : il n'a pas leur cle."""
     bring_up(cluster)
     status, _ = call_json(cluster.base("Alpha"), "/v1/chat/completions", chat_body())
     assert status == 200
     cluster.master.replicas.poll_once()
-    targets = {t["name"]: t for t in cluster.master.status()["targets"]}
+    relayed = {r["name"]: r["tokens"] for r in cluster.master.status()["replicas"]}
     counted = cluster.replicas["Alpha"][0].tokens.state()
     assert counted["odo"]["in"] > 0 and counted["odo"]["out"] > 0
-    assert targets["Alpha"]["tokens"] == counted
-    assert targets["Beta"]["tokens"]["odo"] == {"in": 0, "out": 0}
-    assert "tokens" not in targets[LOCAL]  # ceux du master sont dans le bloc `tokens` du statut
+    assert relayed == {"Alpha": counted, "Beta": {"since_load": ZERO, "odo": ZERO}}
+    # Un replica que le master ne peut pas servir pour l'instant garde sa ligne : son total ne disparait pas.
+    cluster.master.replicas.set_phase("Beta", "error", error="busy")
+    assert [r["name"] for r in cluster.master.status()["replicas"]] == ["Alpha", "Beta"]
 
 
 def test_a_relayed_reply_is_the_same_as_a_direct_call(cluster):

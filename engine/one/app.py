@@ -498,13 +498,13 @@ class Engine:
     def status(self) -> dict:
         """`GET /v1/status` : l'etat utile a distance, plus le build, la memoire et l'age du serveur."""
         state = self.state()
-        # Jetons de chaque replica, tels que le master les a lus au dernier sondage : un tableau de bord
-        # n'a pas a joindre les replicas lui-meme. None tant que le replica n'a pas repondu.
-        seen = {view["name"]: view.get("tokens") for view in self.replicas.list()}
-        targets = [t if t["name"] not in seen else {**t, "tokens": seen[t["name"]]} for t in state["targets"]]
         return {
             **{name: state[name] for name in self.STATUS_FIELDS},
-            "targets": targets,
+            # Jetons de chaque replica connu, qu'il serve ou non en ce moment, tels que le master les a lus
+            # au dernier sondage : un tableau de bord n'a pas a joindre les replicas lui-meme.
+            "replicas": [
+                {"name": view["name"], "tokens": view.get("tokens")} for view in self.replicas.list()
+            ],
             "build": sysinfo.build(),
             "memory": sysinfo.memory(),
             "tokens": self.tokens.state(),
