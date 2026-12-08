@@ -44,7 +44,7 @@ from pathlib import Path
 # Plafond quand le client ne demande pas de max_tokens. Meme repli que le runner mlx-lm sans fenetre
 # connue (_generation_budget) : la generation s'arrete a l'EOS, pas a un plafond fixe.
 NO_CAP = 2**31 - 1
-CHAMPS_STATS = ("prompt_tokens", "generation_tokens", "generation_tps", "finish_reason")
+CHAMPS_STATS = ("prompt_tokens", "generation_tokens", "generation_tps", "finish_reason", "cached_tokens")
 
 
 def serve(backend, stdin, stdout, stderr) -> int:
@@ -260,6 +260,7 @@ def _executer(backend, req: dict, rid, stdout, annulation: threading.Event) -> N
     ntoks = stats["generation_tokens"] if "generation_tokens" in stats else ntoks
     tps = stats.get("generation_tps") or (ntoks / duree if duree > 0 else 0.0)
     fin = _done(rid, ntoks, int(stats.get("prompt_tokens") or 0), duree, tps, raison)
+    fin["cached_tokens"] = int(stats.get("cached_tokens") or 0)
     if appels:
         fin["tool_calls"] = appels
         fin["markup_withheld"] = True
@@ -534,6 +535,10 @@ class MlxVlmBackend:
         self.processeur = None
         self.brouillon = None
         self.genre_brouillon = None
+        # Cache de prompt garde d'une requete a la suivante : un agent renvoie a chaque etape tout son
+        # contexte, dont seule la fin est nouvelle. Sans lui, le prefixe entier est recalcule a chaque fois
+        # (62 000 jetons et 100 s par etape sur csh-harness/7).
+        self.cache_prompt = None
 
     def load(self) -> str | None:
         """Charge le modele, puis le drafter si demande. Rend le genre du drafter, ou None."""
@@ -592,6 +597,12 @@ class MlxVlmBackend:
         if self.brouillon is not None:
             kwargs["draft_model"] = self.brouillon
             kwargs["draft_kind"] = self.genre_brouillon
+        from mlx_vlm.generate import PromptCacheState
+
+        if self.cache_prompt is None:
+            self.cache_prompt = PromptCacheState()
+        etat, self.cache_prompt = self.cache_prompt, None
+        kwargs["prompt_cache_state"] = etat
         for resultat in stream_generate(self.modele, self.processeur, prompt, **kwargs):
             yield {
                 "text": resultat.text,
@@ -599,7 +610,12 @@ class MlxVlmBackend:
                 "generation_tokens": resultat.generation_tokens,
                 "generation_tps": resultat.generation_tps,
                 "finish_reason": resultat.finish_reason,
+                "cached_tokens": getattr(resultat, "cached_tokens", None),
             }
+        # L'etat n'est rendu qu'apres une generation menee a son terme : mlx-vlm modifie le cache en place
+        # et n'enregistre les jetons qu'a la fin. Interrompue (annulation, arret, erreur), elle laisse un
+        # cache qui ne correspond plus a ses jetons : il est abandonne, la requete suivante repart a froid.
+        self.cache_prompt = etat
 
     def _module_outils(self):
         """Module de parseur d'outils du modele, ou None si le modele n'en a pas."""
