@@ -349,3 +349,25 @@ def test_chunks_progress_is_silent_right_after_text():
         {"content": "a"},
         {},
     ]
+
+
+def test_chunks_tool_call_streamed_piece_by_piece():
+    """Les `tool_delta` du runner partent tels quels ; l'appel deja diffuse n'est pas renvoye a la fin."""
+    opening = {"index": 0, "id": "call_1", "type": "function", "function": {"name": "f", "arguments": '{"a'}}
+    rest = {"index": 0, "function": {"arguments": '": 1}'}}
+    whole = {"id": "call_1", "type": "function", "function": {"name": "f", "arguments": '{"a": 1}'}}
+    late = {"id": "call_2", "type": "function", "function": {"name": "g", "arguments": "{}"}}
+    events = [
+        {"event": "tool_delta", "id": "r", "ntoks": 3, "call": opening},
+        {"event": "tool_delta", "id": "r", "ntoks": 6, "call": rest},
+        {"event": "done", "id": "r", "tool_calls": [whole, late], "tool_calls_streamed": 1},
+    ]
+    out = run(events)
+    assert [c["choices"][0]["delta"] for c in out] == [
+        {"role": "assistant", "content": ""},
+        {"tool_calls": [opening]},
+        {"tool_calls": [rest]},
+        {"tool_calls": [{"index": 1, **late}]},
+        {},
+    ]
+    assert out[-1]["choices"][0]["finish_reason"] == "tool_calls"

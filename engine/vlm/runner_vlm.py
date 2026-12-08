@@ -19,7 +19,12 @@ Sortie (stdout, une ligne JSON par evenement, rien d'autre) :
     {"event": "progress", "id": "...", "phase": "prefill", "processed": 0, "total": N}
     {"event": "token", "id": "...", "text": "...", "ntoks": N}
     {"event": "progress", "id": "...", "phase": "decode", "ntoks": N, "prompt_tokens": N}   (texte retenu)
+    {"event": "tool_delta", "id": "...", "ntoks": N, "call": {"index": I, "id": "call_...",
+     "type": "function", "function": {"name": "...", "arguments": "debut"}}}      (ouverture d'un appel)
+    {"event": "tool_delta", "id": "...", "ntoks": N, "call": {"index": I, "function": {"arguments": "suite"}}}
     {"event": "done", "id": "...", "ntoks": N, ..., "finish_reason": "stop" | "length" | "cancelled"}
+    `done` porte `tool_calls` (appels complets) et `tool_calls_streamed` : le nombre de ses premiers appels
+    deja envoyes en entier par `tool_delta`, que le serveur ne renvoie donc pas.
     {"event": "error", "id": "...", "error": "..."}
     {"event": "bye"}
 
@@ -29,6 +34,7 @@ Les imports mlx-vlm sont faits dans MlxVlmBackend : ce module s'importe avec la 
 import json
 import os
 import queue
+import re
 import sys
 import threading
 import time
@@ -172,7 +178,13 @@ def _executer(backend, req: dict, rid, stdout, annulation: threading.Event) -> N
     prompt = backend.render(messages, tools, template_kwargs, num_images=len(images))
     budget = NO_CAP if req.get("max_tokens") is None else int(req["max_tokens"])
     marqueurs = backend.tool_markers(tools) if tools else None
-    coupe = _Coupe(_arrets(req.get("stop")), marqueurs[0] if marqueurs else None)
+    coupe = _Coupe(
+        _arrets(req.get("stop")),
+        marqueurs[0] if marqueurs else None,
+        getattr(backend, "is_tool_call", None),
+    )
+    ouvrir = getattr(backend, "tool_stream", None)
+    flux = _FluxOutils(ouvrir(tools)) if marqueurs and ouvrir is not None else None
 
     # mlx-vlm n'annonce pas l'avancement du preremplissage : on donne la taille du prompt, rien de traite.
     compter = getattr(backend, "count_tokens", None)
@@ -193,10 +205,14 @@ def _executer(backend, req: dict, rid, stdout, annulation: threading.Event) -> N
             for cle in CHAMPS_STATS:
                 if morceau.get(cle) is not None:
                     stats[cle] = morceau[cle]
-            texte = coupe.feed(morceau.get("text") or "")
+            brut = morceau.get("text") or ""
+            texte = coupe.feed(brut)
+            deltas = flux.feed(brut) if flux is not None else []
             if texte:
                 _emit(stdout, {"event": "token", "id": rid, "text": texte, "ntoks": ntoks})
-            elif coupe.retenu:
+            for delta in deltas:
+                _emit(stdout, {"event": "tool_delta", "id": rid, "ntoks": ntoks, "call": delta})
+            if not texte and not deltas and coupe.retenu:
                 # Appel d'outil en cours d'ecriture : rien n'est visible avant la fin. Chaque jeton retenu
                 # dit que la generation avance, sinon le client coupe sur son delai d'inactivite.
                 _emit(
@@ -227,8 +243,15 @@ def _executer(backend, req: dict, rid, stdout, annulation: threading.Event) -> N
     appels = []
     if marqueurs and raison != "cancelled":
         appels = [_appel(c) for c in backend.parse_tools(coupe.full, tools)]
+    diffuses = 0
+    if flux is not None:
+        diffuses, entier = flux.raccorder(appels)
+        if not entier and raison not in ("length", "cancelled"):
+            # Des arguments deja envoyes ne correspondent a aucun appel valide : ils ne se reprennent pas.
+            _emit(stdout, {"event": "error", "id": rid, "error": "appel d'outil invalide apres sa diffusion"})
+            return
     # Sans appel, le texte retenu (marqueur compris) part en tokens ; annule, le balisage reste cache.
-    if not appels and not (raison == "cancelled" and coupe.retenu):
+    if not appels and not (flux and flux.envoyes) and not (raison == "cancelled" and coupe.retenu):
         reste = coupe.reste()
         if reste:
             _emit(stdout, {"event": "token", "id": rid, "text": reste, "ntoks": ntoks})
@@ -240,6 +263,8 @@ def _executer(backend, req: dict, rid, stdout, annulation: threading.Event) -> N
     if appels:
         fin["tool_calls"] = appels
         fin["markup_withheld"] = True
+        if diffuses:
+            fin["tool_calls_streamed"] = diffuses
     _emit(stdout, fin)
 
 
@@ -262,14 +287,22 @@ class _Coupe:
     Retient la fin du texte tant qu'elle pourrait devenir une chaine d'arret ou le debut du marqueur
     d'appel d'outil. Au marqueur, tout ce qui suit est retenu : le texte reste dans `full` pour
     l'analyse finale des appels. Une chaine d'arret tronque `full` et termine la generation.
+
+    `est_appel(texte apres le marqueur)` dit si la zone marquee est un appel : True (retenue jusqu'a la
+    fin), False (relachee, la recherche reprend apres elle) ou None (pas encore decidable, retenue). Sans
+    lui, toute zone marquee est un appel. Il sert aux modeles dont le marqueur ouvre aussi les messages de
+    reflexion et de texte (Inkling) : sans lui, toute la reflexion serait retenue puis perdue.
     """
 
-    def __init__(self, arrets: list[str], marqueur: str | None):
+    def __init__(self, arrets: list[str], marqueur: str | None, est_appel=None):
         self.arrets = arrets
         self.marqueur = marqueur
+        self.est_appel = est_appel
         self.full = ""
         self.sent = 0  # longueur du texte deja emis
         self.mark = None  # position du marqueur, une fois vu
+        self.scan = 0  # la recherche du marqueur part d'ici : apres les zones relachees
+        self.confirme = False
         self.stopped = False
 
     @property
@@ -279,10 +312,20 @@ class _Coupe:
     def feed(self, texte: str) -> str:
         """Ajoute un morceau de texte ; rend ce qui peut etre emis maintenant."""
         self.full += texte
-        if self.mark is None and self.marqueur:
-            trouve = self.full.find(self.marqueur, self.sent)
-            if trouve >= 0:
+        while self.marqueur and not self.confirme:
+            if self.mark is None:
+                trouve = self.full.find(self.marqueur, max(self.sent, self.scan))
+                if trouve < 0:
+                    break
                 self.mark = trouve
+            suite = self.mark + len(self.marqueur)
+            verdict = True if self.est_appel is None else self.est_appel(self.full[suite:])
+            if verdict is None:
+                break
+            if verdict:
+                self.confirme = True
+            else:
+                self.mark, self.scan = None, suite
         arret = min((i for i in (self.full.find(s, self.sent) for s in self.arrets) if i >= 0), default=None)
         if arret is not None:
             self.full = self.full[:arret]
@@ -365,6 +408,89 @@ def _uri_image(part: dict) -> str:
     if not isinstance(url, str) or not url.startswith("data:"):
         raise ValueError("image : seule une URI data: est acceptee")
     return url
+
+
+# En-tete d'un message dont le genre est annonce (`...<|content_GENRE|>`), appel d'outil ou non.
+EN_TETE_MESSAGE = re.compile(r"[^<]*<\|content_\w+\|>")
+# Sans en-tete reconnu au bout de cette longueur, la zone marquee n'est pas un appel.
+EN_TETE_MAX = 256
+
+
+def zone_d_appel(charge_utile, texte: str) -> bool | None:
+    """La zone qui suit le marqueur est-elle un appel d'outil ? None tant que son en-tete est incomplet.
+
+    `charge_utile(texte)` est le `tool_call_payload` du parseur : le corps de l'appel, ou None.
+    """
+    if charge_utile(texte) is not None:
+        return True
+    if EN_TETE_MESSAGE.match(texte) or len(texte) > EN_TETE_MAX:
+        return False
+    return None
+
+
+class _FluxOutils:
+    """Appels d'outil emis au fil de la generation, par-dessus l'analyseur incremental du parseur.
+
+    `feed` rend les deltas a emettre (forme OpenAI : ouverture avec `id` et `name`, puis fragments
+    d'arguments). `raccorder` aligne, a la fin, les appels complets sur ce qui est deja parti.
+    """
+
+    def __init__(self, etat):
+        self.etat = etat
+        self.envoyes: dict[int, dict] = {}  # index -> {"id", "name", "arguments"} deja emis
+        self.casse = False
+
+    def feed(self, texte: str) -> list[dict]:
+        if self.etat is None or self.casse:
+            return []
+        try:
+            deltas = self.etat.feed(texte)
+        except ValueError:
+            # L'analyseur refuse la suite d'un appel deja diffuse : `raccorder` rendra None.
+            self.casse = True
+            return []
+        out = []
+        for delta in deltas:
+            index, fonction = delta["index"], delta.get("function") or {}
+            fragment = fonction.get("arguments") or ""
+            connu = self.envoyes.get(index)
+            if connu is None:
+                connu = {"id": "call_" + uuid.uuid4().hex[:12], "name": fonction.get("name"), "arguments": ""}
+                self.envoyes[index] = connu
+                appel = {
+                    "index": index,
+                    "id": connu["id"],
+                    "type": "function",
+                    "function": {"name": connu["name"], "arguments": fragment},
+                }
+            else:
+                appel = {"index": index, "function": {"arguments": fragment}}
+            connu["arguments"] += fragment
+            out.append(appel)
+        return out
+
+    def raccorder(self, appels: list[dict]) -> tuple[int, bool]:
+        """Donne aux appels complets l'id et les arguments deja emis. Rend (nombre d'appels entierement
+        diffuses, tout est raccorde). Faux : un appel diffuse n'a pas d'appel complet identique, parce
+        que la generation a ete coupee en plein appel ou que l'appel s'est revele invalide."""
+        faits = 0
+        for index in sorted(self.envoyes):
+            emis = self.envoyes[index]
+            if index >= len(appels):
+                return faits, False
+            fonction = appels[index]["function"]
+            try:
+                pareil = fonction["name"] == emis["name"] and json.loads(emis["arguments"]) == json.loads(
+                    fonction["arguments"]
+                )
+            except ValueError:
+                pareil = False
+            if not pareil:
+                return faits, False
+            appels[index]["id"] = emis["id"]
+            fonction["arguments"] = emis["arguments"]
+            faits += 1
+        return faits, not self.casse
 
 
 def _appel(appel: dict) -> dict:
@@ -492,6 +618,22 @@ class MlxVlmBackend:
         if module is None:
             return None
         return module.tool_call_start, module.tool_call_end
+
+    def is_tool_call(self, texte: str) -> bool | None:
+        """La zone ouverte par le marqueur est-elle un appel ? Voir `zone_d_appel`."""
+        charge_utile = getattr(self._module_outils(), "tool_call_payload", None)
+        return True if charge_utile is None else zone_d_appel(charge_utile, texte)
+
+    def tool_stream(self, tools):
+        """Analyseur incremental des appels du modele (mlx-vlm), ou None s'il n'y en a pas."""
+        module = self._module_outils()
+        if module is None:
+            return None
+        try:
+            from mlx_vlm.tools.streaming import ToolCallDeltaState
+        except ImportError:
+            return None
+        return ToolCallDeltaState(module, tools)
 
     def parse_tools(self, text: str, tools) -> list[dict]:
         from mlx_vlm.tools import process_tool_calls

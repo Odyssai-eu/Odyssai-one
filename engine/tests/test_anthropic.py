@@ -678,3 +678,35 @@ def test_stream_progress_becomes_ping_and_build_message_ignores_it():
     assert_one_block_at_a_time(pairs)
     message = anthropic.build_message("msg_x", "m", events, reasoning.Splitter("m"))
     assert [block["type"] for block in message["content"]] == ["tool_use"]
+
+
+def test_stream_tool_call_piece_by_piece():
+    """Un appel diffuse par le runner ouvre son bloc au premier delta et n'est pas renvoye a la fin."""
+    opening = {
+        "index": 0,
+        "id": "call_1",
+        "type": "function",
+        "function": {"name": "meteo", "arguments": '{"v'},
+    }
+    rest = {"index": 0, "function": {"arguments": 'ille": "Lyon"}'}}
+    whole = {
+        "id": "call_1",
+        "type": "function",
+        "function": {"name": "meteo", "arguments": '{"ville": "Lyon"}'},
+    }
+    events = [
+        tok("ok"),
+        {"event": "tool_delta", "id": "r", "call": opening},
+        {"event": "tool_delta", "id": "r", "call": rest},
+        done(tool_calls=[whole], tool_calls_streamed=1),
+    ]
+    pairs = stream_of(events)
+    assert_one_block_at_a_time(pairs)
+    starts = [data["content_block"] for name, data in pairs if name == "content_block_start"]
+    assert [block["type"] for block in starts] == ["text", "tool_use"]
+    assert starts[1] == {"type": "tool_use", "id": "call_1", "name": "meteo", "input": {}}
+    partial = [d["delta"]["partial_json"] for n, d in pairs if n == "content_block_delta" and d["index"] == 1]
+    assert "".join(partial) == '{"ville": "Lyon"}'
+    assert names(pairs)[-2:] == ["message_delta", "message_stop"]
+    message = anthropic.build_message("msg_x", "m", events, reasoning.Splitter("m"))
+    assert [block["type"] for block in message["content"]] == ["text", "tool_use"]

@@ -448,7 +448,7 @@ class Runner:
             progres["done"] = int(event.get("processed") or 0)
             progres["total"] = int(event.get("total") or 0)
             return
-        if nom in ("token", "progress", "done") and isinstance(event.get("ntoks"), int):
+        if nom in ("token", "progress", "tool_delta", "done") and isinstance(event.get("ntoks"), int):
             progres["phase"] = "decode"
             n = event["ntoks"]
             if not isinstance(n, bool) and n > progres["ntoks"]:

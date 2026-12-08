@@ -202,7 +202,8 @@ def stream_chunks(
     `{"error": ...}` et s'arrete.
 
     `splitter` : chaque token donne au plus un fragment `reasoning_content`, puis un fragment `content`.
-    Un `progress` du runner donne un fragment `PROGRESS_DELTA`, au plus un par `PROGRESS_CHUNK_S` sans texte.
+    Un `tool_delta` du runner donne un fragment `tool_calls`. Un `progress` donne un fragment
+    `PROGRESS_DELTA`, au plus un par `PROGRESS_CHUNK_S` sans texte.
     """
     yield _envelope(
         "chat.completion.chunk", request_id, model, created, [_choice({"role": "assistant", "content": ""})]
@@ -215,6 +216,16 @@ def stream_chunks(
             if reasoning_text or content_text:
                 last = clock()
             yield from _delta_chunks(request_id, model, created, reasoning_text, content_text)
+        elif kind == "tool_delta":
+            # Appel d'outil au fil de sa generation : le runner donne deja la forme OpenAI du delta.
+            last = clock()
+            yield _envelope(
+                "chat.completion.chunk",
+                request_id,
+                model,
+                created,
+                [_choice({"tool_calls": [event["call"]]})],
+            )
         elif kind == "progress":
             if clock() - last >= PROGRESS_CHUNK_S:
                 last = clock()
@@ -254,8 +265,10 @@ def _tail_chunks(
     request_id: str, model: str, done: dict, created: int, include_usage: bool
 ) -> Iterator[dict]:
     tool_calls = done.get("tool_calls")
-    if tool_calls:
-        indexed = [{"index": i, **call} for i, call in enumerate(tool_calls)]
+    # Les premiers appels sont deja partis en entier par `tool_delta` : seuls les autres restent a envoyer.
+    streamed = int(done.get("tool_calls_streamed") or 0)
+    indexed = [{"index": i, **call} for i, call in enumerate(tool_calls or [])][streamed:]
+    if indexed:
         yield _envelope(
             "chat.completion.chunk", request_id, model, created, [_choice({"tool_calls": indexed})]
         )

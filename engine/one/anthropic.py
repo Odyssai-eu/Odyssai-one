@@ -236,7 +236,8 @@ def _input(arguments) -> dict:
 
 def _pieces(events: Iterable[dict], splitter) -> Iterator[tuple[str, object]]:
     """Rend ("reasoning" | "text", texte) dans l'ordre, puis ("done", evenement) ou ("error", message).
-    Un `progress` du runner (texte retenu, prefill) donne ("progress", None).
+    Un `progress` du runner (texte retenu, prefill) donne ("progress", None) ; un `tool_delta`, ("tool",
+    delta d'appel au format OpenAI).
 
     Une erreur du runner et une fin sans terminal finissent en ("error", message) ; rien ne leve ici.
     """
@@ -246,6 +247,8 @@ def _pieces(events: Iterable[dict], splitter) -> Iterator[tuple[str, object]]:
             yield from _split_pieces(splitter.feed(event.get("text") or ""))
         elif kind == "progress":
             yield "progress", None
+        elif kind == "tool_delta":
+            yield "tool", event["call"]
         elif kind == "error":
             yield "error", str(event.get("error", "erreur du runner"))
             return
@@ -277,7 +280,7 @@ def build_message(message_id: str, model: str | None, events: Iterable[dict], sp
             reasoning_parts.append(value)
         elif kind == "text":
             text_parts.append(value)
-        elif kind == "progress":
+        elif kind in ("progress", "tool"):
             continue
         elif kind == "error":
             raise RunnerFailure(str(value))
@@ -320,7 +323,7 @@ class _Blocks:
 
     def __init__(self) -> None:
         self.next_index = 0
-        self.kind: str | None = None  # "thinking" | "text" | None (aucun bloc ouvert)
+        self.kind: str | None = None  # "thinking" | "text" | "tool:<index>" | None (aucun bloc ouvert)
         self.open_index = -1
 
     def switch(self, kind: str) -> Iterator[tuple[str, dict]]:
@@ -336,6 +339,29 @@ class _Blocks:
         else:
             block = {"type": "text", "text": ""}
         yield "content_block_start", {"type": "content_block_start", "index": index, "content_block": block}
+
+    def tool(self, call: dict) -> Iterator[tuple[str, dict]]:
+        """Delta d'un appel d'outil en cours : ouvre son bloc `tool_use` a son premier delta, puis
+        envoie le fragment d'arguments."""
+        kind = f"tool:{call['index']}"
+        function = call.get("function") or {}
+        if self.kind != kind:
+            yield from self.close()
+            index = self.next_index
+            self.next_index += 1
+            self.kind, self.open_index = kind, index
+            block = {"type": "tool_use", "id": call.get("id"), "name": function.get("name"), "input": {}}
+            yield (
+                "content_block_start",
+                {"type": "content_block_start", "index": index, "content_block": block},
+            )
+        fragment = function.get("arguments") or ""
+        if fragment:
+            delta = {"type": "input_json_delta", "partial_json": fragment}
+            yield (
+                "content_block_delta",
+                {"type": "content_block_delta", "index": self.open_index, "delta": delta},
+            )
 
     def close(self) -> Iterator[tuple[str, dict]]:
         if self.kind is None:
@@ -389,6 +415,9 @@ def stream_events(
                 yield "ping", {"type": "ping"}
             continue
         last = clock()
+        if kind == "tool":
+            yield from blocks.tool(value)
+            continue
         if kind == "reasoning":
             yield from blocks.switch("thinking")
             yield (
@@ -416,7 +445,7 @@ def stream_events(
         else:
             done = value
             yield from blocks.close()
-            for call in done.get("tool_calls") or []:
+            for call in (done.get("tool_calls") or [])[int(done.get("tool_calls_streamed") or 0) :]:
                 function = call.get("function") or {}
                 block = {"type": "tool_use", "id": call.get("id"), "name": function.get("name"), "input": {}}
                 delta = {"type": "input_json_delta", "partial_json": function.get("arguments") or "{}"}

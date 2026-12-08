@@ -560,3 +560,103 @@ def test_import_sans_mlx_ni_transformers():
     )
     assert res.returncode == 0, res.stderr
     assert res.stdout.strip() == "[]"
+
+
+# --- appel d'outil au fil de la generation --------------------------------------------------
+
+
+class FakeStream:
+    """Analyseur incremental de test : `<tool_call>nom(valeur)</tool_call>` donne {"arg": "valeur"}."""
+
+    def __init__(self, refuse=False):
+        self.texte = ""
+        self.sent = None  # arguments deja rendus, None avant l'ouverture de l'appel
+        self.refuse = refuse
+
+    def feed(self, texte):
+        self.texte += texte
+        vu = re.search(r"<tool_call>(\w+)\(([^)]*)(\))?", self.texte)
+        if not vu:
+            return []
+        if self.refuse and vu.group(3):
+            raise ValueError("appel invalide")
+        arguments = '{"arg": "' + vu.group(2) + ('"}' if vu.group(3) else "")
+        if self.sent is None:
+            self.sent = arguments
+            call = {"index": 0, "id": "u", "type": "function"}
+            return [{**call, "function": {"name": vu.group(1), "arguments": arguments}}]
+        fragment, self.sent = arguments[len(self.sent) :], arguments
+        return [{"index": 0, "function": {"arguments": fragment}}] if fragment else []
+
+
+class StreamingBackend(FakeBackend):
+    """Faux moteur dont le marqueur ouvre aussi des messages qui ne sont pas des appels (Inkling)."""
+
+    def __init__(self, *args, refuse=False, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.refuse = refuse
+
+    def tool_markers(self, tools):
+        return ("<m>", "</m>")
+
+    def is_tool_call(self, texte):
+        if texte.startswith("<tool_call>"):
+            return True
+        return None if "<tool_call>".startswith(texte) else False
+
+    def tool_stream(self, tools):
+        return FakeStream(self.refuse)
+
+
+def run_gen(run, backend):
+    s = run(backend)
+    s.lines.push(gen("r1", tools=TOOLS))
+    s.lines.push({"cmd": "stop"})
+    s.join()
+    return [e for e in s.out.events() if e.get("id") == "r1"]
+
+
+def test_la_reflexion_sort_en_flux_et_l_appel_part_par_morceaux(run):
+    script = ["<m>pense", "</m>", "<m><tool_", "call>get(", "ab", "cd", ")</tool_call></m>"]
+    evs = run_gen(run, StreamingBackend(script=script))
+    # Le message qui n'est pas un appel n'est ni retenu ni perdu.
+    assert "".join(tokens_of(evs, "r1")) == "<m>pense</m>"
+    deltas = [e["call"] for e in evs if e["event"] == "tool_delta"]
+    assert deltas[0]["function"]["name"] == "get" and deltas[0]["id"].startswith("call_")
+    assert all(set(d) == {"index", "function"} for d in deltas[1:])
+    done = evs[-1]
+    assert done["event"] == "done" and done["tool_calls_streamed"] == 1
+    call = done["tool_calls"][0]
+    # Ce qui est parti par morceaux est exactement l'appel final, sous le meme id.
+    assert call["id"] == deltas[0]["id"]
+    assert "".join(d["function"]["arguments"] for d in deltas) == call["function"]["arguments"]
+    assert json.loads(call["function"]["arguments"]) == {"arg": "abcd"}
+
+
+def test_appel_coupe_par_max_tokens_finit_sans_appel_ni_erreur(run):
+    s = run(StreamingBackend(script=["<m><tool_call>get(", "ab", "cd", ")</tool_call></m>"]))
+    s.lines.push(gen("r1", tools=TOOLS, max_tokens=2))
+    s.lines.push({"cmd": "stop"})
+    s.join()
+    evs = [e for e in s.out.events() if e.get("id") == "r1"]
+    assert any(e["event"] == "tool_delta" for e in evs)
+    assert evs[-1]["event"] == "done" and evs[-1]["finish_reason"] == "length"
+    assert "tool_calls" not in evs[-1]
+
+
+def test_appel_invalide_apres_diffusion_est_une_erreur(run):
+    evs = run_gen(
+        run, StreamingBackend(script=["<m><tool_call>get(", "ab", ")</tool_call></m>"], refuse=True)
+    )
+    assert evs[-1]["event"] == "error" and "diffusion" in evs[-1]["error"]
+
+
+def test_zone_d_appel_attend_l_en_tete_du_message():
+    def charge_utile(texte):
+        vu = re.match(r"[^<]*<\|content_invoke_tool_json\|>", texte)
+        return texte[vu.end() :] if vu else None
+
+    assert runner_vlm.zone_d_appel(charge_utile, "get<|content_inv") is None
+    assert runner_vlm.zone_d_appel(charge_utile, 'get<|content_invoke_tool_json|>{"na') is True
+    assert runner_vlm.zone_d_appel(charge_utile, "<|content_thinking|>je pense") is False
+    assert runner_vlm.zone_d_appel(charge_utile, "x" * 300) is False
