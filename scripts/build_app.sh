@@ -30,6 +30,10 @@ IDENTITY="${CODESIGN_IDENTITY:-$DEFAULT_IDENTITY}"
 # scripts/patches/mlx-vlm-deepseekocr.patch donne a DeepseekOCRProcessor son propre from_pretrained : sans
 # lui, AutoTokenizer suit l'auto_map du checkpoint vers son code PyTorch (torch, addict...) et DeepSeek-OCR
 # ne se charge pas. Unlimited-OCR, qui en herite, avait deja le sien.
+# scripts/patches/mlx-vlm-lfm3-dspark.patch ouvre LFM3 aux drafters DSpark/DFlash : le modele expose ses
+# etats caches aux couches demandees, sa convolution courte passe par `update_window` (le rejet d'un
+# brouillon est annule par la transaction de cache commune) et il declare `rollback_speculative_cache`.
+# Sans drafter, la sortie est identique a l'amont (mesure 2026-12-08, 4 prompts, glouton).
 # Tous les scripts/patches/mlx-vlm-*.patch sont poses, dans l'ordre alphabetique.
 # mlx-embeddings est epingle a un commit : la 0.1.0 publiee fait un pooling moyen quel que soit le modele,
 # faux pour bge-m3 (CLS). Le commit 9b28270b (2026-05-13, PR #63) lit le pooling dans `1_Pooling/config.json`.

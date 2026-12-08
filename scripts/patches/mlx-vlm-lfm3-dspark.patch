@@ -1,0 +1,107 @@
+diff --git a/mlx_vlm/models/lfm3/language.py b/mlx_vlm/models/lfm3/language.py
+index f249fb8..331f1f1 100644
+--- a/mlx_vlm/models/lfm3/language.py
++++ b/mlx_vlm/models/lfm3/language.py
+@@ -14,7 +14,31 @@ from ..base import (
+     scaled_dot_product_attention,
+ )
+ from ..cache import ArraysCache, KVCache, RotatingKVCache
+-from ..lfm2.language import ShortConv
++from ..lfm2.language import ShortConv as _Lfm2ShortConv
++
++
++class ShortConv(_Lfm2ShortConv):
++    """LFM2 short convolution whose cached window goes through `update_window`.
++
++    The cache then records the window of every token of a speculative block, so a
++    drafter's rejected tokens are rolled back by the shared cache transaction.
++    """
++
++    def _convolve_projected(self, BCx, mask, cache, gdn_sink=None):
++        if cache is None:
++            return super()._convolve_projected(BCx, mask, None, gdn_sink)
++        B, C, x = mx.split(BCx, 3, axis=-1)
++        Bx = B * x
++        if mask is not None:
++            Bx = mx.where(mask[..., None], Bx, 0)
++        n_keep = self.L_cache - 1
++        state = cache[0]
++        if state is None:
++            state = mx.zeros((Bx.shape[0], n_keep, Bx.shape[-1]), dtype=Bx.dtype)
++        conv_input = mx.concatenate([state, Bx], axis=1)
++        cache.update_window(0, conv_input, n_keep, lengths=cache.lengths)
++        cache.advance(Bx.shape[1])
++        return C * self.conv(conv_input)
+ 
+ 
+ class RotaryEmbedding(nn.Module):
+@@ -160,11 +184,18 @@ class Lfm3Model(nn.Module):
+         self.embedding_norm = nn.RMSNorm(config.hidden_size, eps=config.norm_eps)
+ 
+     def __call__(
+-        self, inputs=None, cache=None, input_embeddings=None, position_ids=None
++        self,
++        inputs=None,
++        cache=None,
++        input_embeddings=None,
++        position_ids=None,
++        capture_layer_ids=None,
++        hidden_sink=None,
+     ):
+         h = self.embed_tokens(inputs) if input_embeddings is None else input_embeddings
+         cache = [None] * len(self.layers) if cache is None else cache
+-        for layer, c in zip(self.layers, cache):
++        capture = set(capture_layer_ids or [])
++        for index, (layer, c) in enumerate(zip(self.layers, cache)):
+             if layer.is_attention_layer:
+                 window = (
+                     self.config.sliding_window
+@@ -175,6 +206,8 @@ class Lfm3Model(nn.Module):
+             else:
+                 mask = create_ssm_mask(h, c)
+             h = layer(h, mask, c, position_ids)
++            if index in capture:
++                hidden_sink.append(h)
+         return self.embedding_norm(h)
+ 
+ 
+@@ -199,13 +232,37 @@ class LanguageModel(nn.Module):
+             inputs = kwargs.get("input_ids")
+         if inputs_embeds is None:
+             inputs_embeds = input_embeddings
+-        h = self.model(inputs, cache, inputs_embeds, kwargs.get("position_ids"))
++        if kwargs.pop("speculative_verify", False):
++            from ...speculative.common import verify_forward
++
++            output, output_state = verify_forward(self, inputs, cache, **kwargs)
++            output.gdn_states = output_state
++            return output
++
++        # Speculative drafters (DSpark, DFlash) read hidden states at fixed layers.
++        capture_layer_ids = kwargs.get("capture_layer_ids")
++        hidden = [] if capture_layer_ids is not None else None
++        h = self.model(
++            inputs,
++            cache,
++            inputs_embeds,
++            kwargs.get("position_ids"),
++            capture_layer_ids,
++            hidden,
++        )
+         logits = (
+             self.model.embed_tokens.as_linear(h)
+             if self.config.tie_word_embeddings
+             else self.lm_head(h)
+         )
+-        return LanguageModelOutput(logits=logits, hidden_states=h)
++        return LanguageModelOutput(
++            logits=logits, hidden_states=h if hidden is None else hidden
++        )
++
++    def rollback_speculative_cache(self, caches, state, accepted, block_size):
++        from ...speculative.cache_state import rollback_speculative_cache
++
++        return rollback_speculative_cache(caches, state, accepted, block_size)
+ 
+     @property
+     def layers(self):
