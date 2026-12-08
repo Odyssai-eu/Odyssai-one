@@ -22,6 +22,9 @@ SSE_DONE = b"data: [DONE]\n\n"
 # place (comme pendant le prefill). Le flux relaie alors au plus un signe de vie par cet intervalle, sinon
 # le client n'entend rien pendant toute l'ecriture de l'appel et coupe sur son delai d'inactivite.
 PROGRESS_CHUNK_S = 2.0
+# Forme du signe de vie : une reflexion vide. Un delta `{}` est jete par LiteLLM (`is_chunk_non_empty`,
+# v1.110.2), qui ne laisse passer un fragment sans texte que s'il porte `reasoning_content`.
+PROGRESS_DELTA = {"reasoning_content": ""}
 
 
 class BadRequest(Exception):
@@ -199,7 +202,7 @@ def stream_chunks(
     `{"error": ...}` et s'arrete.
 
     `splitter` : chaque token donne au plus un fragment `reasoning_content`, puis un fragment `content`.
-    Un `progress` du runner donne un fragment au delta vide, au plus un par `PROGRESS_CHUNK_S` sans texte.
+    Un `progress` du runner donne un fragment `PROGRESS_DELTA`, au plus un par `PROGRESS_CHUNK_S` sans texte.
     """
     yield _envelope(
         "chat.completion.chunk", request_id, model, created, [_choice({"role": "assistant", "content": ""})]
@@ -215,7 +218,9 @@ def stream_chunks(
         elif kind == "progress":
             if clock() - last >= PROGRESS_CHUNK_S:
                 last = clock()
-                yield _envelope("chat.completion.chunk", request_id, model, created, [_choice({})])
+                yield _envelope(
+                    "chat.completion.chunk", request_id, model, created, [_choice(PROGRESS_DELTA)]
+                )
         elif kind == "error":
             yield _error_chunk(str(event.get("error", "erreur du runner")))
             return

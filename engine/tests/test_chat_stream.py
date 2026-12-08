@@ -318,14 +318,14 @@ def ticking(*times):
 
 
 def test_chunks_progress_keeps_the_stream_alive():
-    """Appel d'outil retenu par le runner : un delta vide par intervalle, jamais un silence."""
+    """Appel d'outil retenu par le runner : une reflexion vide par intervalle, pas un delta `{}`."""
     calls = [{"id": "c1", "type": "function", "function": {"name": "f", "arguments": "{}"}}]
     events = [progress(1), progress(2), progress(3), {"event": "done", "id": "r", "tool_calls": calls}]
     # depart 0 ; progress a 1 s (trop tot), 2 s (fragment), 3 s (trop tot apres le fragment de 2 s)
     out = list(stream_chunks("chatcmpl-x", "m", events, 42, False, None, ticking(0, 1, 2, 2, 3)))
     assert [c["choices"][0]["delta"] for c in out] == [
         {"role": "assistant", "content": ""},
-        {},
+        {"reasoning_content": ""},
         {"tool_calls": [{"index": 0, **calls[0]}]},
         {},
     ]
