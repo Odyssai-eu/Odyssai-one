@@ -161,6 +161,33 @@ def test_ernie_with_thinking_asked_keeps_its_reasoning_apart():
     assert reasoning_text + tail[0] == "17*23" and content + tail[1] == "391"
 
 
+LFM3_OMNI = "LiquidAI/LFM3-Omni-2B-MLX-bf16"
+
+
+def test_lfm3_omni_without_the_flag_answers_in_content():
+    """Le gabarit de LFM3-Omni desactive la reflexion par defaut : la reponse reste dans content."""
+    body = {"messages": [{"role": "user", "content": "x"}]}
+    assert chat.build_runner_request(body, LFM3_OMNI)["enable_thinking"] is False
+    splitter = reasoning.Splitter(LFM3_OMNI, *chat.thinking_params(body, LFM3_OMNI))
+    assert splitter.feed("Paris.") == ("", "Paris.")
+
+
+def test_lfm3_omni_with_thinking_asked_keeps_its_reasoning_apart():
+    body = {"messages": [{"role": "user", "content": "x"}], "enable_thinking": True}
+    splitter = reasoning.Splitter(LFM3_OMNI, *chat.thinking_params(body, LFM3_OMNI))
+    r1, c1 = splitter.feed("capitale ?</think>Paris.")
+    r2, c2 = splitter.flush()
+    assert (r1 + r2, c1 + c2) == ("capitale ?", "Paris.")
+
+
+def test_lfm3_text_keeps_its_template_default_of_thinking_on():
+    body = {"messages": [{"role": "user", "content": "x"}]}
+    model = "LiquidAI/LFM3-1.7B-MLX-bf16"
+    assert "enable_thinking" not in chat.build_runner_request(body, model)
+    r1, c1 = reasoning.Splitter(model).feed("capitale ?</think>Paris.")
+    assert (r1, c1) == ("capitale ?", "Paris.")
+
+
 def test_another_model_without_the_flag_keeps_the_default_of_its_template():
     body = {"messages": [{"role": "user", "content": "x"}]}
     assert "enable_thinking" not in chat.build_runner_request(body, "odyssai/Qwen3.8-27B-Q9h32")

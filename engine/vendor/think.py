@@ -467,7 +467,9 @@ def _model_ignores_enable_thinking_flag(model_id: Optional[str]) -> bool:
 # reflexion qu'il a pre-ouverte : le decoupage ne peut pas savoir ou finit la reflexion. Pour eux,
 # « non precise » vaut « desactive », pour le rendu comme pour le decoupage (ERNIE-5.5 : mesure
 # 2026-12-02 sur ultra-256, la reponse entiere partait dans reasoning_content, content vide).
-_MODELS_UNSET_THINKING_IS_OFF = ("ernie",)
+# LFM3-Omni : son gabarit pose `enable_thinking | default(false)`, a l'inverse de LFM3 texte et VL
+# (default(true)) ; sans ce cas, la reponse partait dans reasoning_content (mesure 2026-12-08 sur .83).
+_MODELS_UNSET_THINKING_IS_OFF = ("ernie", "lfm3-omni")
 
 
 def _resolve_enable_thinking(model_id: Optional[str], enable_thinking):
