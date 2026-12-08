@@ -358,6 +358,19 @@ def test_outils_jamais_emis_meme_marqueur_coupe(run):
     assert json.loads(calls[0]["function"]["arguments"]) == {"arg": "x"}
 
 
+def test_appel_d_outil_retenu_donne_un_progress_par_jeton(run):
+    """Un appel long ne laisse pas le flux muet : chaque jeton retenu dit que la generation avance."""
+    s = run(FakeBackend(script=["Voici ", "<tool_call>", "get(", "x)", "</tool_call>"]))
+    s.lines.push(gen("r1", tools=TOOLS))
+    s.lines.push({"cmd": "stop"})
+    s.join()
+    evs = [e for e in s.out.events() if e.get("id") == "r1"]
+    decode = [e for e in evs if e["event"] == "progress" and e["phase"] == "decode"]
+    assert [e["ntoks"] for e in decode] == [2, 3, 4, 5]
+    assert tokens_of(evs, "r1") == ["Voici "]
+    assert evs[-1]["event"] == "done" and len(evs[-1]["tool_calls"]) == 1
+
+
 def test_outils_sans_appel_tout_le_texte_part(run):
     s = run(FakeBackend(script=["Bonjour", " monde"]))
     s.lines.push(gen("r1", tools=TOOLS))

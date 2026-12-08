@@ -7,10 +7,11 @@ Le corps converti passe ensuite par `chat.build_runner_request`, comme une reque
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from collections.abc import Iterable, Iterator
 
-from one.chat import BadRequest, RunnerFailure
+from one.chat import PROGRESS_CHUNK_S, BadRequest, RunnerFailure
 
 __all__ = [
     "BadRequest",
@@ -235,6 +236,7 @@ def _input(arguments) -> dict:
 
 def _pieces(events: Iterable[dict], splitter) -> Iterator[tuple[str, object]]:
     """Rend ("reasoning" | "text", texte) dans l'ordre, puis ("done", evenement) ou ("error", message).
+    Un `progress` du runner (texte retenu, prefill) donne ("progress", None).
 
     Une erreur du runner et une fin sans terminal finissent en ("error", message) ; rien ne leve ici.
     """
@@ -242,6 +244,8 @@ def _pieces(events: Iterable[dict], splitter) -> Iterator[tuple[str, object]]:
         kind = event.get("event")
         if kind == "token":
             yield from _split_pieces(splitter.feed(event.get("text") or ""))
+        elif kind == "progress":
+            yield "progress", None
         elif kind == "error":
             yield "error", str(event.get("error", "erreur du runner"))
             return
@@ -273,6 +277,8 @@ def build_message(message_id: str, model: str | None, events: Iterable[dict], sp
             reasoning_parts.append(value)
         elif kind == "text":
             text_parts.append(value)
+        elif kind == "progress":
+            continue
         elif kind == "error":
             raise RunnerFailure(str(value))
         else:
@@ -349,9 +355,11 @@ class _Blocks:
 
 
 def stream_events(
-    message_id: str, model: str | None, events: Iterable[dict], splitter
+    message_id: str, model: str | None, events: Iterable[dict], splitter, clock=time.monotonic
 ) -> Iterator[tuple[str, dict]]:
     """Couples (nom d'evenement, donnees) d'une reponse Anthropic en streaming, dans l'ordre du protocole.
+
+    Un `progress` du runner donne un `ping`, au plus un par `chat.PROGRESS_CHUNK_S` sans texte.
 
     Sur erreur du runner (ou fin sans terminal) : le bloc ouvert est ferme, puis un evenement `error`,
     et le flux s'arrete sans `message_delta` ni `message_stop`.
@@ -373,7 +381,14 @@ def stream_events(
         },
     )
     blocks = _Blocks()
+    last = clock()
     for kind, value in _pieces(events, splitter):
+        if kind == "progress":
+            if clock() - last >= PROGRESS_CHUNK_S:
+                last = clock()
+                yield "ping", {"type": "ping"}
+            continue
+        last = clock()
         if kind == "reasoning":
             yield from blocks.switch("thinking")
             yield (

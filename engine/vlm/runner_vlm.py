@@ -18,6 +18,7 @@ Sortie (stdout, une ligne JSON par evenement, rien d'autre) :
     {"event": "ready", ...}
     {"event": "progress", "id": "...", "phase": "prefill", "processed": 0, "total": N}
     {"event": "token", "id": "...", "text": "...", "ntoks": N}
+    {"event": "progress", "id": "...", "phase": "decode", "ntoks": N, "prompt_tokens": N}   (texte retenu)
     {"event": "done", "id": "...", "ntoks": N, ..., "finish_reason": "stop" | "length" | "cancelled"}
     {"event": "error", "id": "...", "error": "..."}
     {"event": "bye"}
@@ -195,6 +196,19 @@ def _executer(backend, req: dict, rid, stdout, annulation: threading.Event) -> N
             texte = coupe.feed(morceau.get("text") or "")
             if texte:
                 _emit(stdout, {"event": "token", "id": rid, "text": texte, "ntoks": ntoks})
+            elif coupe.retenu:
+                # Appel d'outil en cours d'ecriture : rien n'est visible avant la fin. Chaque jeton retenu
+                # dit que la generation avance, sinon le client coupe sur son delai d'inactivite.
+                _emit(
+                    stdout,
+                    {
+                        "event": "progress",
+                        "id": rid,
+                        "phase": "decode",
+                        "ntoks": ntoks,
+                        "prompt_tokens": stats.get("prompt_tokens"),
+                    },
+                )
             if coupe.stopped:
                 raison = "stop"
                 break

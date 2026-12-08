@@ -664,3 +664,17 @@ def test_image_in_an_assistant_message_is_refused():
     )
     with pytest.raises(BadRequest):
         anthropic.to_chat_body(body_in)
+
+
+def test_stream_progress_becomes_ping_and_build_message_ignores_it():
+    """Appel d'outil retenu par le runner : un `ping` par intervalle, hors de tout bloc."""
+    held = {"event": "progress", "id": "r", "phase": "decode", "ntoks": 1}
+    events = [held, held, done(tool_calls=[CALL], ntoks=5)]
+    times = [0, 1, 2, 2, 9]
+    pairs = list(anthropic.stream_events("msg_x", "m", events, reasoning.Splitter("m"), lambda: times.pop(0)))
+    assert names(pairs)[:2] == ["message_start", "ping"]
+    assert names(pairs).count("ping") == 1
+    assert pairs[1][1] == {"type": "ping"}
+    assert_one_block_at_a_time(pairs)
+    message = anthropic.build_message("msg_x", "m", events, reasoning.Splitter("m"))
+    assert [block["type"] for block in message["content"]] == ["tool_use"]

@@ -8,6 +8,7 @@ Fonctions pures : aucun code HTTP, aucun acces au runner. `server.py` fait le li
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from collections.abc import Iterable, Iterator
 
@@ -17,6 +18,10 @@ from one import reasoning
 # `stream` et `stream_options` ne sont jamais transmis : le streaming vit dans le serveur.
 PASSTHROUGH_KEYS = ("tools", "tool_choice", "temperature", "top_p", "stop", "session_id")
 SSE_DONE = b"data: [DONE]\n\n"
+# Le runner retient le texte d'un appel d'outil jusqu'a la fin de la generation et emet `progress` a la
+# place (comme pendant le prefill). Le flux relaie alors au plus un signe de vie par cet intervalle, sinon
+# le client n'entend rien pendant toute l'ecriture de l'appel et coupe sur son delai d'inactivite.
+PROGRESS_CHUNK_S = 2.0
 
 
 class BadRequest(Exception):
@@ -187,21 +192,30 @@ def stream_chunks(
     created: int,
     include_usage: bool,
     splitter=None,
+    clock=time.monotonic,
 ) -> Iterator[dict]:
     """Rend les fragments `chat.completion.chunk` a envoyer, dans l'ordre : role, tokens, tool calls,
     fragment final, usage eventuel. Sur erreur du runner (ou fin sans terminal), rend un seul objet
     `{"error": ...}` et s'arrete.
 
     `splitter` : chaque token donne au plus un fragment `reasoning_content`, puis un fragment `content`.
+    Un `progress` du runner donne un fragment au delta vide, au plus un par `PROGRESS_CHUNK_S` sans texte.
     """
     yield _envelope(
         "chat.completion.chunk", request_id, model, created, [_choice({"role": "assistant", "content": ""})]
     )
+    last = clock()
     for event in events:
         kind = event.get("event")
         if kind == "token":
             reasoning_text, content_text = _split(splitter, event.get("text") or "")
+            if reasoning_text or content_text:
+                last = clock()
             yield from _delta_chunks(request_id, model, created, reasoning_text, content_text)
+        elif kind == "progress":
+            if clock() - last >= PROGRESS_CHUNK_S:
+                last = clock()
+                yield _envelope("chat.completion.chunk", request_id, model, created, [_choice({})])
         elif kind == "error":
             yield _error_chunk(str(event.get("error", "erreur du runner")))
             return

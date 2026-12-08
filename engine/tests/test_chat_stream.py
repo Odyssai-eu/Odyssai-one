@@ -305,3 +305,47 @@ def test_tool_call_after_reasoning_only(think_base):
         {"tool_calls": [{"index": 0, **calls[0]}]},
     ]
     assert items[-2]["choices"][0]["finish_reason"] == "tool_calls"
+
+
+def progress(ntoks):
+    return {"event": "progress", "id": "r", "phase": "decode", "ntoks": ntoks, "prompt_tokens": 9}
+
+
+def ticking(*times):
+    """Horloge qui rend `times` dans l'ordre, puis reste sur le dernier."""
+    left = list(times)
+    return lambda: left.pop(0) if len(left) > 1 else left[0]
+
+
+def test_chunks_progress_keeps_the_stream_alive():
+    """Appel d'outil retenu par le runner : un delta vide par intervalle, jamais un silence."""
+    calls = [{"id": "c1", "type": "function", "function": {"name": "f", "arguments": "{}"}}]
+    events = [progress(1), progress(2), progress(3), {"event": "done", "id": "r", "tool_calls": calls}]
+    # depart 0 ; progress a 1 s (trop tot), 2 s (fragment), 3 s (trop tot apres le fragment de 2 s)
+    out = list(stream_chunks("chatcmpl-x", "m", events, 42, False, None, ticking(0, 1, 2, 2, 3)))
+    assert [c["choices"][0]["delta"] for c in out] == [
+        {"role": "assistant", "content": ""},
+        {},
+        {"tool_calls": [{"index": 0, **calls[0]}]},
+        {},
+    ]
+    assert [c["choices"][0]["finish_reason"] for c in out] == [None, None, None, "tool_calls"]
+
+
+def test_chunks_progress_is_silent_right_after_text():
+    out = list(
+        stream_chunks(
+            "chatcmpl-x",
+            "m",
+            [tok("a"), progress(2), {"event": "done", "id": "r", "finish_reason": "stop"}],
+            42,
+            False,
+            None,
+            ticking(0, 5, 6),
+        )
+    )
+    assert [c["choices"][0]["delta"] for c in out] == [
+        {"role": "assistant", "content": ""},
+        {"content": "a"},
+        {},
+    ]
