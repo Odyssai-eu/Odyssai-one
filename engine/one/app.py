@@ -1122,6 +1122,11 @@ class Engine:
             raise CompressedTensorsRefused(refusal)
         decision_target = self._decision_target(path)
         batch_mode = (self.config.batch if batch is None else batch) and decision_target is None
+        # Le lot passe par le runner mlx-lm. Un modele que mlx-lm ne sait pas construire (Qwen4, ...) charge
+        # sans lot, sur son runner habituel, au lieu de faire mourir le runner au demarrage.
+        batch_ignored = batch_mode and not models.mlx_lm_knows(path)
+        if batch_ignored:
+            batch_mode = False
         # Modele de generation avec drafter ou vision : (interpreteur mlx-vlm, dossier du drafter ou None),
         # resolu une fois ici. Un modele vision tourne sur mlx-vlm meme sans drafter. En lot, le modele passe
         # par le runner mlx-lm : le drafter et la vision sont ignores.
@@ -1160,7 +1165,10 @@ class Engine:
             if self._loading:
                 raise Busy("un chargement est deja en cours")
             self._loading = True
-            self.activity.add("load", {"model": model_id})
+            detail = {"model": model_id}
+            if batch_ignored:
+                detail["batch"] = "ignoré : mlx-lm ne connaît pas ce type de modèle"
+            self.activity.add("load", detail)
             self._thread = threading.Thread(
                 target=self._load_worker,
                 args=(str(path), model_id, ref, allow_code, decision_target, drafter, batch_mode),

@@ -100,6 +100,61 @@ def _read_config(folder: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def _mlx_lm_package() -> Path | None:
+    """Dossier du paquet mlx-lm de cet interpreteur (celui du runner texte), sans l'importer ; None sinon."""
+    import importlib.util
+
+    try:
+        spec = importlib.util.find_spec("mlx_lm")
+    except (ImportError, ValueError):
+        return None
+    if spec is None or not spec.submodule_search_locations:
+        return None
+    return Path(next(iter(spec.submodule_search_locations)))
+
+
+def _mlx_lm_table(package: Path, name: str) -> dict:
+    """Table de renommage `name` de mlx-lm (`MODEL_REMAPPING`, ...), lue dans `utils.py` sans l'importer."""
+    import ast
+
+    try:
+        tree = ast.parse((package / "utils.py").read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, ValueError):
+        return {}
+    for node in tree.body:
+        targets = [t.id for t in getattr(node, "targets", ()) if isinstance(t, ast.Name)]
+        if isinstance(node, ast.Assign) and name in targets:
+            try:
+                table = ast.literal_eval(node.value)
+            except ValueError:
+                return {}
+            return table if isinstance(table, dict) else {}
+    return {}
+
+
+def mlx_lm_knows(path: Path | str, package: Path | None = None) -> bool:
+    """Vrai si mlx-lm sait construire ce modele : `models/<model_type>.py`, apres sa table de renommage.
+
+    `package` : dossier du paquet mlx-lm, par defaut celui de cet interpreteur. Sans paquet trouve ou sans
+    `model_type` lisible, rend True : rien n'est presume, le runner dira lui-meme ce qu'il refuse.
+    """
+    config = _read_config(Path(path))
+    model_type = config.get("model_type")
+    package = package if package is not None else _mlx_lm_package()
+    if package is None or not isinstance(model_type, str) or not model_type:
+        return True
+    # Meme ordre que `mlx_lm.utils._get_classes` : architecture d'abord, puis renommage du type.
+    architectures = config.get("architectures") or ()
+    if isinstance(architectures, str):
+        architectures = (architectures,)
+    by_architecture = _mlx_lm_table(package, "MODEL_ARCHITECTURE_REMAPPING")
+    remapped = next(
+        (by_architecture[(model_type, a)] for a in architectures if (model_type, a) in by_architecture), None
+    )
+    model_type = remapped or _mlx_lm_table(package, "MODEL_REMAPPING").get(model_type, model_type)
+    return (package / "models" / f"{model_type}.py").is_file()
+
+
 def is_vision(path: Path | str) -> bool:
     """Vrai si le `config.json` du dossier porte une cle `vision_config` dont la valeur est un objet.
     Ne leve jamais : un fichier absent ou illisible donne False."""

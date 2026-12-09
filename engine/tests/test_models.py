@@ -429,3 +429,26 @@ def test_drafter_subfolder_keeps_priority_over_mtp(tmp_path):
     draft = _poids(folder / "drafter", {"model_type": "qwen3_mtp"}, weights=())
     assert models.drafter_dir(folder) == draft
     assert models.drafter_info(folder) == {"model_type": "qwen3_mtp"}
+
+
+def test_mlx_lm_knows_reads_the_package_and_its_remapping(tmp_path):
+    from one import models
+
+    package = tmp_path / "mlx_lm"
+    (package / "models").mkdir(parents=True)
+    (package / "models" / "qwen3.py").write_text("")
+    (package / "models" / "llama.py").write_text("")
+    (package / "utils.py").write_text('MODEL_REMAPPING = {\n    "mistral": "llama",\n}\n')
+
+    def model(name, model_type):
+        folder = tmp_path / name
+        folder.mkdir()
+        (folder / "config.json").write_text(json.dumps({"model_type": model_type}))
+        return folder
+
+    assert models.mlx_lm_knows(model("a", "qwen3"), package)
+    assert models.mlx_lm_knows(model("b", "mistral"), package)
+    assert not models.mlx_lm_knows(model("c", "qwen4_moe"), package)
+    # Sans model_type lisible, rien n'est presume.
+    (tmp_path / "d").mkdir()
+    assert models.mlx_lm_knows(tmp_path / "d", package)
