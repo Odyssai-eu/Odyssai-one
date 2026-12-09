@@ -220,7 +220,15 @@ def stop_reason(done: dict) -> str:
 
 
 def _usage(done: dict) -> dict:
-    return {"input_tokens": done.get("prompt_tokens", 0), "output_tokens": done.get("ntoks", 0)}
+    """Forme Anthropic : `input_tokens` ne compte que la part du prompt preremplie, la part reprise du
+    cache du runner est dans `cache_read_input_tokens`."""
+    prompt = done.get("prompt_tokens", 0) or 0
+    cached = min(int(done.get("cached_tokens") or 0), prompt)
+    return {
+        "input_tokens": prompt - cached,
+        "output_tokens": done.get("ntoks", 0),
+        "cache_read_input_tokens": cached,
+    }
 
 
 def _input(arguments) -> dict:

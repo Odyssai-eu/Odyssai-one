@@ -66,7 +66,12 @@ def test_text_response_shape(base):
 def test_usage_counts(base):
     status, payload = post(base, body(session_id=directive(n_tokens=4, prompt_tokens=11)))
     assert status == 200
-    assert payload["usage"] == {"prompt_tokens": 11, "completion_tokens": 4, "total_tokens": 15}
+    assert payload["usage"] == {
+        "prompt_tokens": 11,
+        "completion_tokens": 4,
+        "total_tokens": 15,
+        "prompt_tokens_details": {"cached_tokens": 0},
+    }
 
 
 def test_tool_call_response(base):
@@ -221,7 +226,12 @@ def test_build_response_error_terminal_raises():
 def test_build_response_default_usage_and_finish_reason():
     events = [{"event": "done", "id": "r"}]
     out = build_response("chatcmpl-r", "m", events, 7)
-    assert out["usage"] == {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    assert out["usage"] == {
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "total_tokens": 0,
+        "prompt_tokens_details": {"cached_tokens": 0},
+    }
     assert out["choices"][0]["finish_reason"] == "stop"
     assert out["choices"][0]["message"] == {"role": "assistant", "content": ""}
     assert out["created"] == 7

@@ -115,7 +115,12 @@ def test_usage_only_when_requested(base):
     assert with_usage[-1] == "[DONE]"
     usage = with_usage[-2]
     assert usage["choices"] == []
-    assert usage["usage"] == {"prompt_tokens": 11, "completion_tokens": 4, "total_tokens": 15}
+    assert usage["usage"] == {
+        "prompt_tokens": 11,
+        "completion_tokens": 4,
+        "total_tokens": 15,
+        "prompt_tokens_details": {"cached_tokens": 0},
+    }
 
     without = stream(base, body(stream=True, session_id=sid))
     assert all("usage" not in c for c in without)
@@ -225,7 +230,12 @@ def test_chunks_usage_totals_and_empty_choices():
     done = {"event": "done", "id": "r", "finish_reason": "stop", "ntoks": 5, "prompt_tokens": 3}
     out = run([done], include_usage=True)
     assert out[-1]["choices"] == []
-    assert out[-1]["usage"] == {"prompt_tokens": 3, "completion_tokens": 5, "total_tokens": 8}
+    assert out[-1]["usage"] == {
+        "prompt_tokens": 3,
+        "completion_tokens": 5,
+        "total_tokens": 8,
+        "prompt_tokens_details": {"cached_tokens": 0},
+    }
 
 
 def test_chunks_error_is_last():
@@ -371,3 +381,17 @@ def test_chunks_tool_call_streamed_piece_by_piece():
         {},
     ]
     assert out[-1]["choices"][0]["finish_reason"] == "tool_calls"
+
+
+def test_usage_carries_cached_tokens():
+    done = {
+        "event": "done",
+        "id": "r",
+        "finish_reason": "stop",
+        "ntoks": 5,
+        "prompt_tokens": 40,
+        "cached_tokens": 32,
+    }
+    out = run([done], include_usage=True)
+    assert out[-1]["usage"]["prompt_tokens_details"] == {"cached_tokens": 32}
+    assert out[-1]["usage"]["prompt_tokens"] == 40

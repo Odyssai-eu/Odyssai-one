@@ -299,6 +299,8 @@ def _usage(done: dict) -> dict:
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
         "total_tokens": prompt_tokens + completion_tokens,
+        # Part du prompt reprise du cache du runner, sans preremplissage (forme OpenAI).
+        "prompt_tokens_details": {"cached_tokens": int(done.get("cached_tokens") or 0)},
     }
 
 

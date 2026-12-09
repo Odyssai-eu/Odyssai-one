@@ -240,7 +240,7 @@ def test_build_message_text_only():
         "content": [{"type": "text", "text": "bonjour"}],
         "stop_reason": "end_turn",
         "stop_sequence": None,
-        "usage": {"input_tokens": 7, "output_tokens": 2},
+        "usage": {"input_tokens": 7, "output_tokens": 2, "cache_read_input_tokens": 0},
     }
 
 
@@ -439,7 +439,7 @@ def test_text_response_shape(serve, runner):
     assert payload["id"].startswith("msg_")
     assert payload["content"] == [{"type": "text", "text": "bonjour"}]
     assert payload["stop_reason"] == "end_turn"
-    assert payload["usage"] == {"input_tokens": 7, "output_tokens": 2}
+    assert payload["usage"] == {"input_tokens": 7, "output_tokens": 2, "cache_read_input_tokens": 0}
 
 
 def test_conversion_reaches_runner(serve, runner):
@@ -528,7 +528,7 @@ def test_stream_frames_in_order_without_done_marker(serve, runner):
     assert frames[0][1]["message"]["id"].startswith("msg_")
     assert frames[0][1]["message"]["model"] == MODEL_ID
     assert frames[2][1]["delta"] == {"type": "text_delta", "text": "bon"}
-    assert frames[5][1]["usage"] == {"input_tokens": 7, "output_tokens": 2}
+    assert frames[5][1]["usage"] == {"input_tokens": 7, "output_tokens": 2, "cache_read_input_tokens": 0}
 
 
 def test_stream_tool_use_frames(serve, runner):
@@ -710,3 +710,8 @@ def test_stream_tool_call_piece_by_piece():
     assert names(pairs)[-2:] == ["message_delta", "message_stop"]
     message = anthropic.build_message("msg_x", "m", events, reasoning.Splitter("m"))
     assert [block["type"] for block in message["content"]] == ["text", "tool_use"]
+
+
+def test_usage_splits_cached_part_of_the_prompt():
+    done = {"event": "done", "ntoks": 5, "prompt_tokens": 40, "cached_tokens": 32}
+    assert anthropic._usage(done) == {"input_tokens": 8, "output_tokens": 5, "cache_read_input_tokens": 32}
