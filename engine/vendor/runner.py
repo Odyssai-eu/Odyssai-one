@@ -1122,6 +1122,30 @@ def _find_best_radix_match(model_id: str, prompt_tokens: list[int],
     return clone, prompt_tokens[best_common:], "radix-clone", best_common
 
 
+_ANON_PREFIX = "anon:"
+
+
+def _anon_cache_key(model_id: str, prompt_tokens: list[int]) -> str:
+    """Store key for a request that sent no session_id.
+
+    An agent resends its whole context at every step without naming a session.
+    Its cache is kept under an anonymous key; the next session-less request
+    takes the anonymous entry whose tokens share the longest prefix with its
+    prompt, and `_session_lookup` reuses it in place (no clone), so only the
+    suffix is computed. No entry shares a usable prefix: a new key, cold start.
+    Several anonymous entries coexist, so two agents on one runner do not evict
+    each other; the store's byte budget and count cap bound them."""
+    best, best_common = None, _SESSION_MIN_PREFIX - 1
+    with _session_lock:
+        for sid, entry in _session_store.items():
+            if not sid.startswith(_ANON_PREFIX) or entry.get("model_id") != model_id:
+                continue
+            common = _common_prefix_len(entry["tokens"], prompt_tokens)
+            if common > best_common:
+                best, best_common = sid, common
+    return best or _ANON_PREFIX + uuid.uuid4().hex
+
+
 def _session_lookup(session_id: str, model_id: str, prompt_tokens: list[int]):
     """Return (cache, suffix_tokens, hit_kind).
 
@@ -3236,9 +3260,11 @@ def _run_legacy_main(model, tokenizer, repo: str, kv_q8_default: bool,
         # divergent/fresh/non-truncatable branches → the spec fast-prefill saw
         # an empty store every turn (bug 2026-08-06: store 1→0 between requests).
         _spec_on_here = bool(spec_dspark_ctx and spec_dspark_ctx.get("enabled"))
+        # A request without session_id keeps its cache under an anonymous key.
+        cache_sid = session_id or _anon_cache_key(repo, prompt_tokens_full)
         cached_cache, suffix_tokens, hit_kind = _session_lookup(
-            session_id, repo, prompt_tokens_full,
-        ) if (session_id and not _spec_on_here) else (None, None, "no-session")
+            cache_sid, repo, prompt_tokens_full,
+        ) if not _spec_on_here else (None, None, "no-session")
 
         if cached_cache is not None:
             prompt_cache = cached_cache
@@ -3249,9 +3275,7 @@ def _run_legacy_main(model, tokenizer, repo: str, kv_q8_default: bool,
             # for long contexts (Qwen3-Coder-Next 32k, GLM-5.1, Hy3-preview).
             prompt_cache = _build_prompt_cache(model, kv_q8)
             gen_input = templated  # let stream_generate retokenize the string
-            cache_label = ("Q8" if kv_q8 else "fp16") + (
-                f"·{hit_kind}" if session_id else ""
-            )
+            cache_label = ("Q8" if kv_q8 else "fp16") + f"·{hit_kind}"
 
         # Snapshot fin-de-prompt pour les caches NON-trimmables (V4 :
         # PoolingCache). Sans lui, chaque tour de conversation diverge en fin
@@ -3279,7 +3303,7 @@ def _run_legacy_main(model, tokenizer, repo: str, kv_q8_default: bool,
             and bool((req.get("mtp") or {}).get("on", True))
         )
         if (_SNAP_CACHE_ENABLED
-                and session_id and prompt_cache is not None and draft_model is None
+                and prompt_cache is not None and draft_model is None
                 and not _spec_dspark_on          # le pool spec fait son propre prefill
                 and not _mtp_owns_prefill        # #73: MTP préfill lui-même
                 and not _truncatable_cache(prompt_cache)):
@@ -3629,7 +3653,10 @@ def _run_legacy_main(model, tokenizer, repo: str, kv_q8_default: bool,
         # Le chemin spec gere SA persistence de session DANS le generateur
         # (il possede le cache) — l'outer store ne doit pas ecraser son entree
         # avec le prompt_cache inutilise du chemin plain.
-        if session_id and prompt_cache is not None and not _spec_dspark_on:
+        # An anonymous entry is dropped when its generation was cancelled: the
+        # client did not get the reply its cache now holds.
+        if (prompt_cache is not None and not _spec_dspark_on
+                and (session_id or not cancelled_mid_gen)):
             cumulative = list(prompt_tokens_full) + gen_token_ids
             # NB (2026-08-05) : snap du PROMPT (pris avant gen). Cache TOUT
             # l'historique jusqu'au dernier message (88% mesure en prod
@@ -3640,7 +3667,7 @@ def _run_legacy_main(model, tokenizer, repo: str, kv_q8_default: bool,
             # mais la 1re implementation buggait (match exact snap-hit
             # divergeait sur le dernier token tronque) et le gain marginal
             # (~12%) ne justifie pas le risque sur les 88% qui marchent.
-            _session_store_after_gen(session_id, repo, prompt_cache, cumulative,
+            _session_store_after_gen(cache_sid, repo, prompt_cache, cumulative,
                                      rank=rank, world=world_size,
                                      snap=_snap_pending,
                                      snap_tokens=_snap_tokens_pending)
@@ -3842,7 +3869,9 @@ def _run_batched_main(model, tokenizer, repo: str, kv_q8_default: bool,
         # Session persistence: prefer the cache from the finishing Response
         # (mlx-lm attaches it as resp.prompt_cache). Fallback to extract_cache
         # by uid (works pre-removal).
-        if s["session_id"]:
+        # An anonymous entry is dropped when its generation was cancelled: the
+        # client did not get the reply its cache now holds.
+        if s["session_id"] or finish_reason != "cancelled":
             cache_obj = resp_cache
             cum_tokens: list[int] = list(resp_all_tokens or [])
             if cache_obj is None:
@@ -3858,13 +3887,13 @@ def _run_batched_main(model, tokenizer, repo: str, kv_q8_default: bool,
             if not cum_tokens:
                 cum_tokens = list(s["prompt_tokens_full"]) + s["gen_token_ids"]
             if cache_obj is not None:
-                _session_store_after_gen(s["session_id"], repo, cache_obj,
+                _session_store_after_gen(s["cache_sid"], repo, cache_obj,
                                          cum_tokens,
                                          rank=rank, world=world_size,
                                          snap=s.get("snap"),
                                          snap_tokens=s.get("snap_tokens"))
             else:
-                log(f"session {s['session_id']}: cache unavailable post-gen, not stored")
+                log(f"session {s['cache_sid']}: cache unavailable post-gen, not stored")
         done_event: dict = {
             "event": "done",
             "id": s["req_id"],
@@ -4047,10 +4076,10 @@ def _run_batched_main(model, tokenizer, repo: str, kv_q8_default: bool,
                             "prompt_tokens": len(prompt_tokens_full)})
                 continue
 
-            cached_cache, suffix_tokens, hit_kind = (
-                _session_lookup(session_id, repo, prompt_tokens_full)
-                if session_id else (None, None, "no-session")
-            )
+            # A request without session_id keeps its cache under an anonymous key.
+            cache_sid = session_id or _anon_cache_key(repo, prompt_tokens_full)
+            cached_cache, suffix_tokens, hit_kind = _session_lookup(
+                cache_sid, repo, prompt_tokens_full)
             # Caches that can't rewind keep a snapshot at the end of the prompt,
             # as on the legacy loop: the next step diverges inside this reply as
             # soon as the client sends it back in another form. The prefill runs
@@ -4058,7 +4087,7 @@ def _run_batched_main(model, tokenizer, repo: str, kv_q8_default: bool,
             snap_pending = snap_tokens_pending = None
             reused_tokens = (len(prompt_tokens_full) - len(suffix_tokens)
                              if cached_cache is not None else 0)
-            if session_id and not _rewinds:
+            if not _rewinds:
                 try:
                     if cached_cache is None:
                         cached_cache = _build_prompt_cache(model, False)
@@ -4098,9 +4127,7 @@ def _run_batched_main(model, tokenizer, repo: str, kv_q8_default: bool,
                 if cache_has_q8:
                     cache_label = "fp16·session-Q8-bypass"
                 else:
-                    cache_label = ("fp16" if not kv_q8 else "fp16(Q8-skipped)") + (
-                        f"·{hit_kind}" if session_id else ""
-                    )
+                    cache_label = ("fp16" if not kv_q8 else "fp16(Q8-skipped)") + f"·{hit_kind}"
 
             max_tokens = _generation_budget(max_tokens_req, repo, len(prompt_tokens_full))
             try:
@@ -4145,6 +4172,7 @@ def _run_batched_main(model, tokenizer, repo: str, kv_q8_default: bool,
                 "gate": ToolMarkupGate(bool(tools)),
                 "router": MuseRecipientRouter(_model_type(repo) == "muse_spark"),
                 "session_id": session_id,
+                "cache_sid": cache_sid,
                 "cache_label": cache_label,
                 "detok": tokenizer.detokenizer,  # new instance per slot
                 "anti_loop": bool(req.get("anti_loop", True)),
