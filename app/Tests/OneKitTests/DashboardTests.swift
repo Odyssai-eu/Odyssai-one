@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import OneKit
 
@@ -166,5 +167,27 @@ struct ActivityLogTests {
     func lastSeq() {
         #expect(ActivityLog.lastSeq([]) == 0)
         #expect(ActivityLog.lastSeq([event(5), event(2)]) == 5)
+    }
+}
+
+@Suite("Dashboard : drafter")
+struct DashboardDraftTests {
+    @Test("DRAFT OK seulement quand le modele tourne avec son drafter")
+    func draft() throws {
+        let json = #"{"runner": "ready", "model": "m", "drafter": {"kind": "dflash"}}"#
+        let decoded = try JSONDecoder().decode(ServerState.self, from: Data(json.utf8))
+        #expect(decoded.drafterKind == "dflash")
+        #expect(Dashboard(state: decoded, memory: nil).draftText == "DRAFT OK · dflash")
+
+        let none = try JSONDecoder().decode(ServerState.self, from: Data(#"{"runner": "ready", "model": "m", "drafter": null}"#.utf8))
+        #expect(none.drafterKind == nil)
+        #expect(Dashboard(state: none, memory: nil).draftText == nil)
+
+        var loading = decoded
+        loading.runner = "loading"
+        #expect(Dashboard(state: loading, memory: nil).draftText == nil)
+
+        let again = try JSONDecoder().decode(ServerState.self, from: JSONEncoder().encode(decoded))
+        #expect(again == decoded)
     }
 }

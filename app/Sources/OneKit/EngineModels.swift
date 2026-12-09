@@ -145,6 +145,8 @@ public struct ServerState: Codable, Sendable, Equatable {
     public var activity: Activity
     /// Nil quand aucun modèle d'embeddings n'est chargé ni en erreur.
     public var embeddings: Embeddings?
+    /// Genre du drafter du modèle chargé (`mtp`, `dflash`, ...) ; nil sans drafter.
+    public var drafterKind: String?
 
     public init(
         version: String = "",
@@ -162,7 +164,8 @@ public struct ServerState: Codable, Sendable, Equatable {
         role: String = "",
         targets: [Target] = [],
         activity: Activity = .rest,
-        embeddings: Embeddings? = nil
+        embeddings: Embeddings? = nil,
+        drafterKind: String? = nil
     ) {
         self.version = version
         self.mode = mode
@@ -180,12 +183,17 @@ public struct ServerState: Codable, Sendable, Equatable {
         self.targets = targets
         self.activity = activity
         self.embeddings = embeddings
+        self.drafterKind = drafterKind
     }
 
     private enum CodingKeys: String, CodingKey {
         case version, mode, server, runner, kind, model, queue, tps, error
         case restartRequired = "restart_required"
-        case endpoint, cluster, role, targets, activity, embeddings
+        case endpoint, cluster, role, targets, activity, embeddings, drafter
+    }
+
+    private struct Drafter: Codable {
+        var kind: String?
     }
 
     public init(from decoder: Decoder) throws {
@@ -208,6 +216,33 @@ public struct ServerState: Codable, Sendable, Equatable {
             activity = (try? container.decodeIfPresent(Activity.self, forKey: .activity)) ?? .rest
         // Tolerant comme `activity` : un bloc d'une forme inconnue vaut absent.
         embeddings = try? container.decodeIfPresent(Embeddings.self, forKey: .embeddings)
+        // `drafter` : objet `{"kind": ...}` ou null. Un objet sans genre lisible vaut un drafter quand même.
+        if let drafter = try? container.decodeIfPresent(Drafter.self, forKey: .drafter) {
+            drafterKind = drafter.kind ?? ""
+        } else {
+            drafterKind = nil
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(version, forKey: .version)
+        try container.encode(mode, forKey: .mode)
+        try container.encode(server, forKey: .server)
+        try container.encode(runner, forKey: .runner)
+        try container.encodeIfPresent(kind, forKey: .kind)
+        try container.encodeIfPresent(model, forKey: .model)
+        try container.encode(queue, forKey: .queue)
+        try container.encodeIfPresent(tps, forKey: .tps)
+        try container.encodeIfPresent(error, forKey: .error)
+        try container.encode(restartRequired, forKey: .restartRequired)
+        try container.encodeIfPresent(endpoint, forKey: .endpoint)
+        try container.encode(cluster, forKey: .cluster)
+        try container.encode(role, forKey: .role)
+        try container.encode(targets, forKey: .targets)
+        try container.encode(activity, forKey: .activity)
+        try container.encodeIfPresent(embeddings, forKey: .embeddings)
+        try container.encodeIfPresent(drafterKind.map { Drafter(kind: $0) }, forKey: .drafter)
     }
 }
 

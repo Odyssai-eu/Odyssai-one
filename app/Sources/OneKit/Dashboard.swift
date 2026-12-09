@@ -82,6 +82,16 @@ public struct Dashboard: Sendable, Equatable {
         return model
     }
 
+    /// « DRAFT OK » quand le modèle chargé tourne avec son drafter, suivi du genre s'il est connu ; nil sinon.
+    public var draftText: String? {
+        guard let state, state.model != nil, let kind = state.drafterKind,
+              state.runner == "ready" || state.runner == "busy"
+        else {
+            return nil
+        }
+        return kind.isEmpty ? Copy.draftOK : "\(Copy.draftOK) · \(kind)"
+    }
+
     /// Nombre de requêtes en file, seul ; « — » si le serveur est injoignable.
     public var queueValue: String {
         state.map { String($0.queue) } ?? "—"

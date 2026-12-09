@@ -44,6 +44,8 @@ public enum Copy {
     public static var throughput: String { t("Débit", "Throughput") }
     public static var queue: String { t("File", "Queue") }
     public static var model: String { t("Modèle", "Model") }
+    public static var drafter: String { t("Drafter", "Drafter") }
+    public static var draftOK: String { t("DRAFT OK", "DRAFT OK") }
     public static var ram: String { t("RAM", "RAM") }
     public static var code: String { t("Code", "Code") }
     public static var copyEndpoint: String { t("Copier l'endpoint", "Copy endpoint") }

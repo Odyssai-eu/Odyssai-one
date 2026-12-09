@@ -40,6 +40,9 @@ public struct MenuView: View {
                 let labelWidth: CGFloat = dashboard.isRunning ? 96 : 64
                 VStack(alignment: .leading, spacing: 6) {
                     InfoRow(label: Copy.model, value: dashboard.modelText, labelWidth: labelWidth)
+                    if let draft = dashboard.draftText {
+                        InfoRow(label: Copy.drafter, value: draft, labelWidth: labelWidth)
+                    }
                     if let embeddings = dashboard.embeddingsSummaryText {
                         InfoRow(label: Copy.embeddings, value: embeddings, labelWidth: labelWidth)
                     }

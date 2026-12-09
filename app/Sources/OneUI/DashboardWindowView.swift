@@ -394,6 +394,11 @@ public struct DashboardWindowView: View {
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .textSelection(.enabled)
+                        if let draft = metrics.draftText {
+                            Text(draft)
+                                .font(.caption.bold())
+                                .foregroundStyle(.green)
+                        }
                         if let errorText = metrics.errorText {
                             errorLine(errorText)
                         }
