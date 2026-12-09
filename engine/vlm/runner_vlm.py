@@ -247,9 +247,18 @@ def _executer(backend, req: dict, rid, stdout, annulation: threading.Event) -> N
     if flux is not None:
         diffuses, entier = flux.raccorder(appels)
         if not entier and raison not in ("length", "cancelled"):
-            # Des arguments deja envoyes ne correspondent a aucun appel valide : ils ne se reprennent pas.
-            _emit(stdout, {"event": "error", "id": rid, "error": "appel d'outil invalide apres sa diffusion"})
-            return
+            # L'analyse finale refuse un appel deja parti (balise fermante oubliee, valeur mal typee) :
+            # ce qui est parti ne se reprend pas, on le termine pour que l'agent voie l'appel et corrige.
+            _note(sys.stderr, f"appel diffuse refuse par l'analyse finale : {coupe.full[-2000:]!r}")
+            clos = flux.clore()
+            if clos is None:
+                erreur = "appel d'outil invalide apres sa diffusion"
+                _emit(stdout, {"event": "error", "id": rid, "error": erreur})
+                return
+            fins, appels = clos
+            for delta in fins:
+                _emit(stdout, {"event": "tool_delta", "id": rid, "ntoks": ntoks, "call": delta})
+            diffuses = len(appels)
     # Sans appel, le texte retenu (marqueur compris) part en tokens ; annule, le balisage reste cache.
     if not appels and not (flux and flux.envoyes) and not (raison == "cancelled" and coupe.retenu):
         reste = coupe.reste()
@@ -492,6 +501,33 @@ class _FluxOutils:
             fonction["arguments"] = emis["arguments"]
             faits += 1
         return faits, not self.casse
+
+    def clore(self) -> tuple[list[dict], list[dict]] | None:
+        """Les appels tels qu'ils sont partis, termines : rend (deltas de fermeture, appels), ou None si
+        des arguments emis ne forment pas un objet JSON, meme fermes d'une accolade."""
+        fins, appels = [], []
+        for index in sorted(self.envoyes):
+            emis = self.envoyes[index]
+            fin = next((f for f in ("", "}") if _objet_json(emis["arguments"] + f)), None)
+            if fin is None:
+                return None
+            if fin:
+                fins.append({"index": index, "function": {"arguments": fin}})
+            appels.append(
+                {
+                    "id": emis["id"],
+                    "type": "function",
+                    "function": {"name": emis["name"], "arguments": emis["arguments"] + fin},
+                }
+            )
+        return fins, appels
+
+
+def _objet_json(texte: str) -> bool:
+    try:
+        return isinstance(json.loads(texte), dict)
+    except ValueError:
+        return False
 
 
 def _appel(appel: dict) -> dict:

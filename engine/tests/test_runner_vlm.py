@@ -651,6 +651,34 @@ def test_appel_invalide_apres_diffusion_est_une_erreur(run):
     assert evs[-1]["event"] == "error" and "diffusion" in evs[-1]["error"]
 
 
+class ObjetSansAccolade(FakeStream):
+    """Comme qwen3_coder : chaque valeur fermee part, l'accolade finale n'arrive qu'a la fermeture."""
+
+    def feed(self, texte):
+        self.texte += texte
+        vu = re.search(r"<tool_call>(\w+)\(([^)]*)\)", self.texte)
+        if not vu or self.sent is not None:
+            return []
+        self.sent = '{"arg": "' + vu.group(2) + '"'
+        fonction = {"name": vu.group(1), "arguments": self.sent}
+        return [{"index": 0, "id": "u", "type": "function", "function": fonction}]
+
+
+def test_appel_diffuse_refuse_a_la_fin_est_termine(run):
+    # Le modele finit sans balise fermante : l'analyse finale ne voit aucun appel, mais il est deja parti.
+    backend = StreamingBackend(script=["<m><tool_call>get(", "ab", ")"])
+    backend.tool_stream = lambda tools: ObjetSansAccolade()
+    evs = run_gen(run, backend)
+    deltas = [e["call"] for e in evs if e["event"] == "tool_delta"]
+    assert deltas[-1] == {"index": 0, "function": {"arguments": "}"}}
+    done = evs[-1]
+    assert done["event"] == "done" and done["tool_calls_streamed"] == 1
+    call = done["tool_calls"][0]
+    assert call["id"] == deltas[0]["id"]
+    assert "".join(d["function"]["arguments"] for d in deltas) == call["function"]["arguments"]
+    assert json.loads(call["function"]["arguments"]) == {"arg": "ab"}
+
+
 def test_zone_d_appel_attend_l_en_tete_du_message():
     def charge_utile(texte):
         vu = re.match(r"[^<]*<\|content_invoke_tool_json\|>", texte)
