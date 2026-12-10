@@ -688,3 +688,16 @@ def test_zone_d_appel_attend_l_en_tete_du_message():
     assert runner_vlm.zone_d_appel(charge_utile, 'get<|content_invoke_tool_json|>{"na') is True
     assert runner_vlm.zone_d_appel(charge_utile, "<|content_thinking|>je pense") is False
     assert runner_vlm.zone_d_appel(charge_utile, "x" * 300) is False
+
+
+def test_le_cache_de_tampons_mlx_est_plafonne():
+    # La boucle speculative de mlx-vlm ne vide jamais ce cache : sans plafond il remplit la memoire du GPU.
+    class FauxMx:
+        limite = None
+
+        def set_cache_limit(self, octets):
+            self.limite = octets
+
+    mx = FauxMx()
+    runner_vlm.borner_cache_mlx(mx)
+    assert mx.limite == 2 * 1024**3

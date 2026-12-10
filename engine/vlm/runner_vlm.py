@@ -45,6 +45,16 @@ from pathlib import Path
 # connue (_generation_budget) : la generation s'arrete a l'EOS, pas a un plafond fixe.
 NO_CAP = 2**31 - 1
 CHAMPS_STATS = ("prompt_tokens", "generation_tokens", "generation_tps", "finish_reason", "cached_tokens")
+# Plafond du cache de tampons libres de MLX. La boucle speculative de mlx-vlm cree a chaque tour des
+# tableaux de tailles differentes et ne vide jamais ce cache (la boucle ordinaire le vide) : mesure
+# 2026-12-10, Nanbeige4.3 + DFlash2, 10 000 jetons, 10 Go de cache pour 8,8 Go en usage, jusqu'au
+# blocage du GPU sur un Mac de 24 Go. Plafonne a 2 Go : meme debit (12,4 contre 11,9 tok/s).
+CACHE_MLX_MAX = 2 * 1024**3
+
+
+def borner_cache_mlx(mx) -> None:
+    """Plafonne le cache de tampons de MLX (`mx` : le module mlx.core)."""
+    mx.set_cache_limit(CACHE_MLX_MAX)
 
 
 def serve(backend, stdin, stdout, stderr) -> int:
@@ -578,7 +588,10 @@ class MlxVlmBackend:
 
     def load(self) -> str | None:
         """Charge le modele, puis le drafter si demande. Rend le genre du drafter, ou None."""
+        import mlx.core as mx
         from mlx_vlm import load
+
+        borner_cache_mlx(mx)
         from mlx_vlm.speculative import drafters
         from mlx_vlm.speculative.drafters import load_drafter, validate_drafter_compatibility
 
