@@ -1,0 +1,351 @@
+diff --git a/mlx_vlm/models/nanbeige/__init__.py b/mlx_vlm/models/nanbeige/__init__.py
+new file mode 100644
+index 0000000..8921b68
+--- /dev/null
++++ b/mlx_vlm/models/nanbeige/__init__.py
+@@ -0,0 +1,4 @@
++from .config import ModelConfig
++from .nanbeige import Model
++
++__all__ = ["Model", "ModelConfig"]
+diff --git a/mlx_vlm/models/nanbeige/config.py b/mlx_vlm/models/nanbeige/config.py
+new file mode 100644
+index 0000000..5117ea9
+--- /dev/null
++++ b/mlx_vlm/models/nanbeige/config.py
+@@ -0,0 +1,49 @@
++from dataclasses import dataclass
++from typing import Dict, List, Optional, Union
++
++from ..base import BaseModelConfig
++
++
++@dataclass
++class ModelConfig(BaseModelConfig):
++    model_type: str
++    hidden_size: int
++    num_hidden_layers: int
++    intermediate_size: int
++    num_attention_heads: int
++    num_key_value_heads: int
++    rms_norm_eps: float
++    vocab_size: int
++    head_dim: Optional[int] = None
++    max_position_embeddings: Optional[int] = None
++    rope_theta: float = 10000.0
++    rope_scaling: Optional[Dict[str, Union[float, str]]] = None
++    attention_bias: bool = False
++    mlp_bias: bool = False
++    tie_word_embeddings: bool = False
++    num_loops: int = 1
++    loop_loss_weights: Optional[List[float]] = None
++    skip_loop_final_norm: bool = False
++    enable_double_loop_split: bool = False
++    loop_share_kv: bool = False
++    enable_depth_attention: bool = False
++
++    def __post_init__(self):
++        if self.head_dim is None:
++            self.head_dim = self.hidden_size // self.num_attention_heads
++        if (
++            self.enable_double_loop_split
++            or self.loop_share_kv
++            or self.enable_depth_attention
++        ):
++            raise NotImplementedError(
++                "enable_double_loop_split, loop_share_kv, and "
++                "enable_depth_attention are not supported."
++            )
++
++    @property
++    def effective_num_loops(self) -> int:
++        # Checkpoints trained with per-loop losses store one weight per extra loop.
++        if self.loop_loss_weights:
++            return len(self.loop_loss_weights) + 1
++        return self.num_loops
+diff --git a/mlx_vlm/models/nanbeige/language.py b/mlx_vlm/models/nanbeige/language.py
+new file mode 100644
+index 0000000..86c854b
+--- /dev/null
++++ b/mlx_vlm/models/nanbeige/language.py
+@@ -0,0 +1,200 @@
++"""Nanbeige (looped transformer) for mlx-vlm, text only.
++
++Port of mlx_lm.models.nanbeige: the layer stack runs `num_loops` times with
++shared weights, each loop with its own KV caches, and, unless
++skip_loop_final_norm is set, each loop ends with the final RMSNorm.
++
++Speculative drafters (DFlash2) address the unrolled stack: capture index
++`loop * num_hidden_layers + layer` is the output of that unrolled layer.
++"""
++
++from typing import Any, Optional
++
++import mlx.core as mx
++import mlx.nn as nn
++
++from ..base import (
++    LanguageModelOutput,
++    create_attention_mask,
++    scaled_dot_product_attention,
++)
++from ..cache import KVCache
++from ..rope_utils import initialize_rope
++from .config import ModelConfig
++
++
++class Attention(nn.Module):
++    def __init__(self, args: ModelConfig):
++        super().__init__()
++        dim = args.hidden_size
++        self.n_heads = n_heads = args.num_attention_heads
++        self.n_kv_heads = n_kv_heads = args.num_key_value_heads
++        head_dim = args.head_dim
++        self.scale = head_dim**-0.5
++        bias = args.attention_bias
++        self.q_proj = nn.Linear(dim, n_heads * head_dim, bias=bias)
++        self.k_proj = nn.Linear(dim, n_kv_heads * head_dim, bias=bias)
++        self.v_proj = nn.Linear(dim, n_kv_heads * head_dim, bias=bias)
++        self.o_proj = nn.Linear(n_heads * head_dim, dim, bias=bias)
++        self.rope = initialize_rope(
++            head_dim,
++            base=args.rope_theta,
++            traditional=False,
++            scaling_config=args.rope_scaling,
++            max_position_embeddings=args.max_position_embeddings,
++        )
++
++    def __call__(self, x, mask=None, cache=None):
++        B, L, _ = x.shape
++        queries = self.q_proj(x).reshape(B, L, self.n_heads, -1).transpose(0, 2, 1, 3)
++        keys = self.k_proj(x).reshape(B, L, self.n_kv_heads, -1).transpose(0, 2, 1, 3)
++        values = self.v_proj(x).reshape(B, L, self.n_kv_heads, -1).transpose(0, 2, 1, 3)
++        if cache is not None:
++            queries = self.rope(queries, offset=cache.offset)
++            keys = self.rope(keys, offset=cache.offset)
++            keys, values = cache.update_and_fetch(keys, values)
++        else:
++            queries = self.rope(queries)
++            keys = self.rope(keys)
++        output = scaled_dot_product_attention(
++            queries, keys, values, cache=cache, scale=self.scale, mask=mask
++        )
++        output = output.transpose(0, 2, 1, 3).reshape(B, L, -1)
++        return self.o_proj(output)
++
++
++class MLP(nn.Module):
++    def __init__(self, args: ModelConfig):
++        super().__init__()
++        dim, hidden = args.hidden_size, args.intermediate_size
++        self.gate_proj = nn.Linear(dim, hidden, bias=args.mlp_bias)
++        self.down_proj = nn.Linear(hidden, dim, bias=args.mlp_bias)
++        self.up_proj = nn.Linear(dim, hidden, bias=args.mlp_bias)
++
++    def __call__(self, x):
++        return self.down_proj(nn.silu(self.gate_proj(x)) * self.up_proj(x))
++
++
++class TransformerBlock(nn.Module):
++    def __init__(self, args: ModelConfig):
++        super().__init__()
++        self.self_attn = Attention(args)
++        self.mlp = MLP(args)
++        self.input_layernorm = nn.RMSNorm(args.hidden_size, eps=args.rms_norm_eps)
++        self.post_attention_layernorm = nn.RMSNorm(
++            args.hidden_size, eps=args.rms_norm_eps
++        )
++
++    def __call__(self, x, mask=None, cache=None):
++        h = x + self.self_attn(self.input_layernorm(x), mask, cache)
++        return h + self.mlp(self.post_attention_layernorm(h))
++
++
++class NanbeigeModel(nn.Module):
++    def __init__(self, args: ModelConfig):
++        super().__init__()
++        self.args = args
++        self.num_loops = args.effective_num_loops
++        self.skip_loop_final_norm = args.skip_loop_final_norm
++        self.embed_tokens = nn.Embedding(args.vocab_size, args.hidden_size)
++        self.layers = [TransformerBlock(args) for _ in range(args.num_hidden_layers)]
++        self.norm = nn.RMSNorm(args.hidden_size, eps=args.rms_norm_eps)
++
++    def __call__(
++        self,
++        inputs,
++        cache=None,
++        input_embeddings: Optional[mx.array] = None,
++        capture_layer_ids=None,
++        hidden_sink=None,
++    ):
++        h = self.embed_tokens(inputs) if input_embeddings is None else input_embeddings
++        n_layers = len(self.layers)
++        if cache is None:
++            cache = [None] * (self.num_loops * n_layers)
++        mask = create_attention_mask(h, cache[0])
++        capture = set(capture_layer_ids or [])
++        for loop_idx in range(self.num_loops):
++            base = loop_idx * n_layers
++            for i, layer in enumerate(self.layers):
++                h = layer(h, mask, cache[base + i])
++                if base + i in capture:
++                    hidden_sink.append(h)
++            if not self.skip_loop_final_norm:
++                h = self.norm(h)
++        if self.skip_loop_final_norm:
++            h = self.norm(h)
++        return h
++
++
++class LanguageModel(nn.Module):
++    def __init__(self, args: ModelConfig):
++        super().__init__()
++        self.args = args
++        self.config = args
++        self.model_type = args.model_type
++        self.model = NanbeigeModel(args)
++        if not args.tie_word_embeddings:
++            self.lm_head = nn.Linear(args.hidden_size, args.vocab_size, bias=False)
++
++    def __call__(
++        self,
++        inputs: Optional[mx.array] = None,
++        cache=None,
++        input_embeddings: Optional[mx.array] = None,
++        inputs_embeds: Optional[mx.array] = None,
++        **kwargs,
++    ) -> LanguageModelOutput:
++        if inputs is None:
++            inputs = kwargs.get("input_ids")
++        if inputs_embeds is None:
++            inputs_embeds = input_embeddings
++
++        if kwargs.pop("speculative_verify", False):
++            from ...speculative.common import verify_forward
++
++            output, output_state = verify_forward(self, inputs, cache, **kwargs)
++            output.gdn_states = output_state
++            return output
++
++        capture_layer_ids = kwargs.get("capture_layer_ids")
++        hidden = [] if capture_layer_ids is not None else None
++        out = self.model(inputs, cache, inputs_embeds, capture_layer_ids, hidden)
++        if self.args.tie_word_embeddings:
++            out = self.model.embed_tokens.as_linear(out)
++        else:
++            out = self.lm_head(out)
++        return LanguageModelOutput(logits=out, hidden_states=hidden)
++
++    def rollback_speculative_cache(self, caches, state, accepted, block_size):
++        from ...speculative.cache_state import rollback_speculative_cache
++
++        return rollback_speculative_cache(caches, state, accepted, block_size)
++
++    def sanitize(self, weights):
++        weights = {
++            k: v for k, v in weights.items() if "self_attn.rotary_emb.inv_freq" not in k
++        }
++        if self.args.tie_word_embeddings:
++            weights.pop("lm_head.weight", None)
++        return weights
++
++    def make_cache(self):
++        return [KVCache() for _ in range(self.model.num_loops * len(self.model.layers))]
++
++    @property
++    def layers(self):
++        return self.model.layers
++
++    @property
++    def target_layer_count(self):
++        """Depth of the unrolled stack, which speculative drafters address."""
++        return self.model.num_loops * len(self.model.layers)
++
++    @property
++    def head_dim(self):
++        return self.args.head_dim
++
++    @property
++    def n_kv_heads(self):
++        return self.args.num_key_value_heads
+diff --git a/mlx_vlm/models/nanbeige/nanbeige.py b/mlx_vlm/models/nanbeige/nanbeige.py
+new file mode 100644
+index 0000000..0d8a5c5
+--- /dev/null
++++ b/mlx_vlm/models/nanbeige/nanbeige.py
+@@ -0,0 +1,49 @@
++from typing import Optional
++
++import mlx.core as mx
++import mlx.nn as nn
++
++from ..base import InputEmbeddingsFeatures, LanguageModelOutput
++from .config import ModelConfig
++from .language import LanguageModel
++
++
++class Model(nn.Module):
++    def __init__(self, config: ModelConfig):
++        super().__init__()
++        self.config = config
++        self.model_type = config.model_type
++        self.language_model = LanguageModel(config)
++
++    def get_input_embeddings(
++        self,
++        input_ids: Optional[mx.array] = None,
++        pixel_values: Optional[mx.array] = None,
++        **kwargs,
++    ) -> InputEmbeddingsFeatures:
++        return InputEmbeddingsFeatures(
++            inputs_embeds=self.language_model.model.embed_tokens(input_ids)
++        )
++
++    def __call__(
++        self,
++        input_ids: mx.array,
++        pixel_values: mx.array = None,
++        mask: mx.array = None,
++        cache=None,
++        **kwargs,
++    ) -> LanguageModelOutput:
++        return self.language_model(input_ids, cache=cache, **kwargs)
++
++    def sanitize(self, weights):
++        if any(k.startswith("language_model.") for k in weights):
++            return weights
++        weights = self.language_model.sanitize(weights)
++        return {f"language_model.{k}": v for k, v in weights.items()}
++
++    @property
++    def layers(self):
++        return self.language_model.layers
++
++    def make_cache(self):
++        return self.language_model.make_cache()
+diff --git a/mlx_vlm/speculative/drafters/compatibility.py b/mlx_vlm/speculative/drafters/compatibility.py
+index b276df3..bb0aebd 100644
+--- a/mlx_vlm/speculative/drafters/compatibility.py
++++ b/mlx_vlm/speculative/drafters/compatibility.py
+@@ -27,11 +27,15 @@ def validate_dflash_target(config, target_model, algorithm: str) -> None:
+             f"{algorithm} target hidden-size mismatch: "
+             f"draft={config.hidden_size}, target={hidden_size}."
+         )
+-    layer_count = (
+-        len(layers)
+-        if layers is not None
+-        else _config_value(target_config, "num_hidden_layers")
+-    )
++    # A looped target runs its layer stack several times: drafters address the
++    # unrolled stack, whose depth the model declares.
++    layer_count = getattr(language_model, "target_layer_count", None)
++    if layer_count is None:
++        layer_count = (
++            len(layers)
++            if layers is not None
++            else _config_value(target_config, "num_hidden_layers")
++        )
+     if config.num_target_layers is not None and layer_count != config.num_target_layers:
+         raise ValueError(
+             f"{algorithm} target layer-count mismatch: "

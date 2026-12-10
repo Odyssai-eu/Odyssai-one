@@ -34,6 +34,12 @@ IDENTITY="${CODESIGN_IDENTITY:-$DEFAULT_IDENTITY}"
 # etats caches aux couches demandees, sa convolution courte passe par `update_window` (le rejet d'un
 # brouillon est annule par la transaction de cache commune) et il declare `rollback_speculative_cache`.
 # Sans drafter, la sortie est identique a l'amont (mesure 2026-12-08, 4 prompts, glouton).
+# scripts/patches/mlx-vlm-nanbeige.patch apporte Nanbeige4.3 (transformer boucle, model_type `nanbeige`)
+# a mlx-vlm, absent de l'amont, pour son drafter DFlash2 : la pile de couches tourne `num_loops` fois, le
+# drafter vise la pile deroulee (index loop * couches + couche, sortie de la couche) et le modele declare
+# sa profondeur deroulee (`target_layer_count`), que le test de compatibilite lit avant le compte des
+# couches physiques. Mesure 2026-12-10 (Q8h16, 3 prompts) : 51 % des jetons proposes acceptes, 2,1 jetons
+# par passe ; en lisant l'entree de la couche, 30 %.
 # Tous les scripts/patches/mlx-vlm-*.patch sont poses, dans l'ordre alphabetique.
 # mlx-embeddings est epingle a un commit : la 0.1.0 publiee fait un pooling moyen quel que soit le modele,
 # faux pour bge-m3 (CLS). Le commit 9b28270b (2026-05-13, PR #63) lit le pooling dans `1_Pooling/config.json`.
