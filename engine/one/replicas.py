@@ -37,9 +37,10 @@ PHASES = ("idle", "syncing", "loading", "ready", "error")
 LOADED_RUNNERS = ("ready", "busy")
 # Echecs reseau consecutifs de la synchronisation ou du chargement avant `error` (`unreachable`).
 SYNC_FAILURES_MAX = 3
-# Erreurs de transport d'une sequence (master -> replica, replica -> master) : passageres, la sequence est
-# relancee quand le replica repond de nouveau. Toute autre erreur est definitive.
-TRANSIENT_ERRORS = ("unreachable", "sync_failed")
+# Erreurs passageres d'une sequence, relancee quand le replica repond de nouveau : transport (master ->
+# replica, replica -> master) et `busy`, le 409 d'un replica qui charge ou synchronise deja (son propre
+# chargement automatique au redemarrage, par exemple). Toute autre erreur est definitive.
+TRANSIENT_ERRORS = ("unreachable", "sync_failed", "busy")
 # Attente avant de relancer une sequence en erreur passagere : doublee a chaque echec de suite, plafonnee.
 RETRY_BASE_S = 5.0
 RETRY_MAX_S = 60.0

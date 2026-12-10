@@ -465,6 +465,25 @@ def test_an_unreachable_replica_is_relaunched_once_it_answers_again(fleet_env):
     assert count(net, "R1", "POST", "/cluster/sync") == 2
 
 
+def test_a_busy_replica_is_relaunched_once_it_is_free(fleet_env):
+    # Un replica qui redemarre recharge seul son modele : il repond 409 `busy` au chargement du master.
+    now = [100.0]
+    net, registry, fleet = fleet_env(clock=lambda: now[0])
+    node = net.add("R1")
+    node.load_post = (409, {"error": {"type": "busy", "message": "un chargement est deja en cours"}})
+    registry.poll_once()
+    fleet.propagate(MODEL, TOTAL)
+    wait_until(lambda: phase_of(registry, "R1") == "error", "R1 en erreur")
+    assert error_of(registry, "R1") == "busy"
+    node.load_post = (202, {"status": "loading"})
+    registry.poll_once()  # arme l'attente
+    now[0] += RETRY_BASE_S
+    registry.poll_once()  # attente ecoulee : retour a `idle`
+    registry.poll_once()  # `idle` : la sequence repart
+    wait_until(lambda: phase_of(registry, "R1") == "ready", "R1 pret sans intervention")
+    assert count(net, "R1", "POST", "/cluster/load") == 2
+
+
 def test_the_wait_before_a_relaunch_doubles_after_each_failure_in_a_row(fleet_env):
     now = [100.0]
     net, registry, fleet = fleet_env(clock=lambda: now[0])
