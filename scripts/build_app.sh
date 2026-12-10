@@ -39,7 +39,9 @@ IDENTITY="${CODESIGN_IDENTITY:-$DEFAULT_IDENTITY}"
 # drafter vise la pile deroulee (index loop * couches + couche, sortie de la couche) et le modele declare
 # sa profondeur deroulee (`target_layer_count`), que le test de compatibilite lit avant le compte des
 # couches physiques ; il ajoute aussi `dflash2` a la table des genres de drafter, sans quoi le runner le
-# refuse comme « pas un drafter ». Mesure 2026-12-10 (Q8h16, 3 prompts) : 51 % des jetons proposes acceptes, 2,1 jetons
+# refuse comme « pas un drafter ». Enfin `nanbeige` rejoint les modeles dont le template porte deja le
+# BOS (should_add_special_tokens) : sinon le prompt commence par deux BOS et la reponse change (17 x 23 :
+# 401 au lieu de 391, logits du modele identiques a mlx-lm a 0,0 pres). Mesure 2026-12-10 (Q8h16, 3 prompts) : 51 % des jetons proposes acceptes, 2,1 jetons
 # par passe ; en lisant l'entree de la couche, 30 %.
 # Tous les scripts/patches/mlx-vlm-*.patch sont poses, dans l'ordre alphabetique.
 # mlx-embeddings est epingle a un commit : la 0.1.0 publiee fait un pooling moyen quel que soit le modele,

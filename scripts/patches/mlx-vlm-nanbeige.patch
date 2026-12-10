@@ -361,3 +361,15 @@ index b276df3..bb0aebd 100644
      if config.num_target_layers is not None and layer_count != config.num_target_layers:
          raise ValueError(
              f"{algorithm} target layer-count mismatch: "
+diff --git a/mlx_vlm/utils.py b/mlx_vlm/utils.py
+index 9b1b2b9..801418d 100644
+--- a/mlx_vlm/utils.py
++++ b/mlx_vlm/utils.py
+@@ -2568,6 +2568,7 @@ def should_add_special_tokens(model_type: str, processor) -> bool:
+         "gemma4",
+         "gemma4_unified",
+         "laguna",
++        "nanbeige",
+     }
+     if model_type not in template_owns_markers:
+         return True
