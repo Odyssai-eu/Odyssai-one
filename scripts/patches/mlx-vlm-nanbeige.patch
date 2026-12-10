@@ -324,6 +324,18 @@ index 0000000..0d8a5c5
 +
 +    def make_cache(self):
 +        return self.language_model.make_cache()
+diff --git a/mlx_vlm/speculative/drafters/__init__.py b/mlx_vlm/speculative/drafters/__init__.py
+index 469d120..8c91684 100644
+--- a/mlx_vlm/speculative/drafters/__init__.py
++++ b/mlx_vlm/speculative/drafters/__init__.py
+@@ -39,6 +39,7 @@ DRAFTER_KIND_BY_MODEL_TYPE = {
+     "laguna": "dflash",
+     "muse_glimmer_assistant": "dflash",
+     "qwen3_dspark": "dflash",
++    "dflash2": "dflash",
+ }
+ 
+ DEFAULT_DRAFTER_KIND = "dflash"
 diff --git a/mlx_vlm/speculative/drafters/compatibility.py b/mlx_vlm/speculative/drafters/compatibility.py
 index b276df3..bb0aebd 100644
 --- a/mlx_vlm/speculative/drafters/compatibility.py
