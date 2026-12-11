@@ -16,7 +16,7 @@ from one import reasoning
 
 # Champs de la requete OpenAI transmis au runner tels quels, seulement s'ils sont presents et non None.
 # `stream` et `stream_options` ne sont jamais transmis : le streaming vit dans le serveur.
-PASSTHROUGH_KEYS = ("tools", "tool_choice", "temperature", "top_p", "stop", "session_id")
+PASSTHROUGH_KEYS = ("tools", "tool_choice", "temperature", "top_p", "top_k", "min_p", "stop", "session_id")
 SSE_DONE = b"data: [DONE]\n\n"
 # Le runner retient le texte d'un appel d'outil jusqu'a la fin de la generation et emet `progress` a la
 # place (comme pendant le prefill). Le flux relaie alors au plus un signe de vie par cet intervalle, sinon

@@ -103,6 +103,8 @@ def test_accepted_fields_reach_runner(base, runner):
             tool_choice="auto",
             temperature=0.4,
             top_p=0.8,
+            top_k=64,
+            min_p=0.05,
             stop=["FIN"],
             session_id=sid,
             max_completion_tokens=9,
@@ -114,6 +116,8 @@ def test_accepted_fields_reach_runner(base, runner):
     assert echo["tool_choice"] == "auto"
     assert echo["temperature"] == 0.4
     assert echo["top_p"] == 0.8
+    assert echo["top_k"] == 64
+    assert echo["min_p"] == 0.05
     assert echo["stop"] == ["FIN"]
     assert echo["session_id"] == sid
     assert echo["messages"] == MESSAGES

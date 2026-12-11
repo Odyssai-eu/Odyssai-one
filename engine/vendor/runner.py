@@ -486,6 +486,32 @@ def _looks_like_code_request(messages, tools=None) -> bool:
     return False
 
 
+# Request key -> make_sampler argument. A request that sets any of them gets
+# its own sampler; the keys it leaves out come from the model's family entry.
+REQUEST_SAMPLING_KEYS = {"temperature": "temp", "top_p": "top_p", "top_k": "top_k", "min_p": "min_p"}
+
+
+def _family_sampling(repo: str) -> dict:
+    """The MODEL_SAMPLING_DEFAULTS entry matching this repo, or {}."""
+    needle = repo.lower()
+    return next((p for k, p in MODEL_SAMPLING_DEFAULTS.items() if k in needle), {})
+
+
+def _request_sampler(req: dict, repo: str):
+    """Sampler built from the request's temperature / top_p / top_k / min_p, or
+    None when the request sets none of them (the family default then applies)."""
+    asked = {dst: req[src] for src, dst in REQUEST_SAMPLING_KEYS.items() if req.get(src) is not None}
+    if not asked:
+        return None
+    params = {**_family_sampling(repo), **asked}
+    return make_sampler(
+        temp=float(params.get("temp", 0.0)),
+        top_p=float(params.get("top_p", 0.0)),
+        min_p=float(params.get("min_p", 0.0)),
+        top_k=int(params.get("top_k", 0)),
+    )
+
+
 def _build_sampling_for(repo: str, tokenizer=None, is_code: bool = False):
     """Return (sampler, logits_processors) for this model, or (None, None)
     to use mlx-lm defaults. Match is case-insensitive substring on repo path.
@@ -3356,6 +3382,7 @@ def _run_legacy_main(model, tokenizer, repo: str, kv_q8_default: bool,
         # when the request looks like code (strong signals only).
         _is_code = _looks_like_code_request(messages, tools)
         _sampler, _lp = _build_sampling_for(repo, tokenizer, is_code=_is_code)
+        _sampler = _request_sampler(req, repo) or _sampler
         if _sampler is not None:
             gen_kwargs["sampler"] = _sampler
         if _lp is not None:
@@ -4130,6 +4157,11 @@ def _run_batched_main(model, tokenizer, repo: str, kv_q8_default: bool,
                     cache_label = ("fp16" if not kv_q8 else "fp16(Q8-skipped)") + f"·{hit_kind}"
 
             max_tokens = _generation_budget(max_tokens_req, repo, len(prompt_tokens_full))
+            # Same sampler as the single-stream path: the request's own, else the
+            # family default, else None (BatchGenerator's greedy default).
+            slot_sampler = (_request_sampler(req, repo)
+                            or _build_sampling_for(repo, tokenizer)[0])
+            sampler_kw = {"samplers": [slot_sampler]} if slot_sampler is not None else {}
             try:
                 if cache_for_slot is not None:
                     uids = bg.insert(
@@ -4137,9 +4169,10 @@ def _run_batched_main(model, tokenizer, repo: str, kv_q8_default: bool,
                         max_tokens=[max_tokens],
                         caches=[cache_for_slot],
                         all_tokens=[all_toks_for_slot],
+                        **sampler_kw,
                     )
                 else:
-                    uids = bg.insert(prompts=[bg_input], max_tokens=[max_tokens])
+                    uids = bg.insert(prompts=[bg_input], max_tokens=[max_tokens], **sampler_kw)
             except Exception as e:
                 log(f"bg.insert failed for req {req_id}: {e}")
                 emit(rank, {"event": "done", "id": req_id, "ntoks": 0,
