@@ -128,7 +128,7 @@ def test_runner_command_env():
     assert env["RUNNER_MODE"] == "tensor"
     assert env["RUNNER_BATCH"] == "0"
     assert env["HF_HUB_OFFLINE"] == "1"
-    assert env["MLX_METAL_FAST_SYNCH"] == "1"
+    assert "MLX_METAL_FAST_SYNCH" not in env  # fige le GPU (ml-explore/mlx#3830)
 
 
 def test_command_that_cannot_be_launched_raises_runner_error():
@@ -163,3 +163,29 @@ def test_tubes_closed_after_death_before_ready(monkeypatch):
         r.start(timeout_s=10)
     assert "faux runner erreur" in str(exc.value)  # la fin de stderr a bien ete lue avant fermeture
     assert_tubes_closed(made[-1])
+
+
+def test_a_runner_that_survives_sigkill_is_reported_not_awaited(monkeypatch):
+    # Vu le 2026-12-11 : un runner bloque dans le noyau (etat `E`) apres un travail Metal sans fin.
+    # `stop` ne doit pas l'attendre sans limite : il leve, l'etat passe a `error`.
+    import one.supervisor as supervisor
+
+    monkeypatch.setattr(supervisor, "KILL_WAIT_S", 0.1)
+    r = make_runner("ignore")
+    r.start(timeout_s=10)
+    proc = r._proc
+    real_wait, real_poll = proc.wait, proc.poll
+
+    def wait(timeout=None):
+        assert timeout is not None, "attente sans limite d'un processus"
+        raise subprocess.TimeoutExpired(proc.args, timeout)
+
+    proc.wait, proc.poll = wait, lambda: None
+    try:
+        with pytest.raises(RunnerError, match="redemarrer le Mac"):
+            r.stop(grace_s=0.1)
+        assert r.state == "error"
+    finally:
+        proc.wait, proc.poll = real_wait, real_poll
+        proc.kill()
+        proc.wait()

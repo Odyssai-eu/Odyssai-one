@@ -21,6 +21,9 @@ EMBED_RUNNER = Path(__file__).resolve().parents[1] / "vlm" / "runner_embed.py"
 STDERR_TAIL = 20
 # Delai court accorde aux fils lecteurs pour finir (EOF) avant de fermer les tubes restants.
 STOP_GRACE_S = 2
+# Delai accorde a un processus apres SIGKILL. Au-dela, il est bloque dans le noyau (vu le 2026-12-11 :
+# runner en etat `E` apres un travail Metal qui ne se terminait pas) : on le signale, on ne l'attend pas.
+KILL_WAIT_S = 10
 TERMINAL_EVENTS = ("done", "error")
 # Nombre de generations menees de front par le runner en mode lot (continuous batching).
 BATCH_SIZE = 8
@@ -30,6 +33,13 @@ FENETRE_DEBIT_S = 2.0
 
 class RunnerError(Exception):
     """Le runner est mort avant `ready`, ou n'a pas repondu dans le delai."""
+
+
+def unkillable_message(pid: int) -> str:
+    return (
+        f"le processus {pid} ne meurt pas apres SIGKILL (bloque dans le noyau, "
+        "souvent un travail GPU qui ne se termine pas) : redemarrer le Mac"
+    )
 
 
 def runner_command(
@@ -44,7 +54,9 @@ def runner_command(
         "RUNNER_BATCH": "1" if batch else "0",
         "RUNNER_BATCH_SIZE": str(BATCH_SIZE),
         "HF_HUB_OFFLINE": "1",
-        "MLX_METAL_FAST_SYNCH": "1",
+        # Pas de `MLX_METAL_FAST_SYNCH` : son noyau `fence_wait` tourne sans fin sur le GPU (100 %,
+        # CPU a 0, runner impossible a tuer, Mac a redemarrer). Vu en mode lot sur deux Mac mini le
+        # 2026-12-11 ; ml-explore/mlx#3830 (single-node aussi), jugee non fiable par MLX (#3142).
     }
     return [str(python), str(DEFAULT_RUNNER)], env
 
@@ -304,12 +316,16 @@ class Runner:
 
     @staticmethod
     def _kill(proc: subprocess.Popen[str]) -> None:
+        """`terminate`, puis `kill`. Leve RunnerError si le processus survit a SIGKILL."""
         proc.terminate()
         try:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait()
+            try:
+                proc.wait(timeout=KILL_WAIT_S)
+            except subprocess.TimeoutExpired:
+                raise RunnerError(unkillable_message(proc.pid)) from None
 
     def stop(self, grace_s: float = 10) -> None:
         """Demande l'arret et laisse `grace_s` au runner pour sortir de lui-meme.
@@ -335,7 +351,11 @@ class Runner:
             try:
                 proc.wait(timeout=grace_s)
             except subprocess.TimeoutExpired:
-                self._kill(proc)
+                try:
+                    self._kill(proc)
+                except RunnerError:
+                    self.state = "error"
+                    raise
             self.state = "absent"
         self._liberer(proc)
 

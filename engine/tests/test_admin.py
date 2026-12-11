@@ -281,3 +281,25 @@ def test_loopback_addresses(host):
 @pytest.mark.parametrize("host", ["192.168.1.10", "10.0.0.1", "::ffff:10.0.0.1", "pas-une-adresse"])
 def test_other_addresses_are_not_loopback(host):
     assert not server._is_loopback(host)
+
+
+def test_a_load_over_an_unkillable_runner_ends_in_error(admin, tmp_path):
+    """L'ancien runner survit a SIGKILL : le chargement s'arrete en erreur, il ne reste pas bloque."""
+    from one.supervisor import RunnerError, unkillable_message
+
+    base, engine = admin
+    assert js(base, "POST", "/admin/load", {"model": make_model(tmp_path, "m1")})[0] == 202
+    assert engine.wait_loaded(TIMEOUT)
+    old = engine.runner
+
+    def stuck_stop(grace_s=10):
+        raise RunnerError(unkillable_message(4242))
+
+    old.stop = stuck_stop
+    assert js(base, "POST", "/admin/load", {"model": make_model(tmp_path, "m2")})[0] == 202
+    wait_until(lambda: not engine._loading, "fin du chargement")
+    s = state(base)
+    assert s["runner"] == "absent"
+    assert "redemarrer le Mac" in s["error"]
+    del old.stop
+    old.stop()

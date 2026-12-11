@@ -15,6 +15,8 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from one.supervisor import KILL_WAIT_S, unkillable_message
+
 DECISION_SERVE = Path(__file__).resolve().parents[1] / "vendor" / "decision" / "decision_serve.py"
 # Lignes de sortie gardees pour le message d'erreur d'un serveur qui meurt ou ne charge pas.
 TAIL_LINES = 20
@@ -238,7 +240,11 @@ class DecisionServer:
             proc.wait(timeout=grace_s)
         except subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait()
+            try:
+                proc.wait(timeout=KILL_WAIT_S)
+            except subprocess.TimeoutExpired:
+                self.state = "error"
+                raise DecisionError(unkillable_message(proc.pid)) from None
         self._joindre()
         self.state = "absent"
 
@@ -286,9 +292,13 @@ class DecisionServer:
 
     @staticmethod
     def _kill(proc: subprocess.Popen[str]) -> None:
+        """`terminate`, puis `kill`. Leve DecisionError si le processus survit a SIGKILL."""
         proc.terminate()
         try:
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
-            proc.wait()
+            try:
+                proc.wait(timeout=KILL_WAIT_S)
+            except subprocess.TimeoutExpired:
+                raise DecisionError(unkillable_message(proc.pid)) from None

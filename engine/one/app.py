@@ -1204,7 +1204,14 @@ class Engine:
                 self.runner, self.model_id, self.model_path, self.error = None, None, None, None
                 self.vision = False
             if old is not None:
-                old.stop()
+                try:
+                    old.stop()
+                except (RunnerError, DecisionError) as err:
+                    # Ancien runner bloque dans le noyau : pas de chargement sur un GPU qui ne repond plus.
+                    with self._lock:
+                        self.error = str(err)
+                    self.activity.add("error", {"message": str(err)})
+                    return
                 self.activity.add("unload", {"model": old_id})
             if decision_target is None:
                 if batch:
@@ -1296,7 +1303,11 @@ class Engine:
                 raise Busy("un chargement est en cours")
             runner, model_id = self.runner, self.model_id
             if runner is not None:
-                runner.stop()
+                try:
+                    runner.stop()
+                except (RunnerError, DecisionError) as err:
+                    self.error = str(err)
+                    self.activity.add("error", {"message": str(err)})
                 self.runner = None
                 self.model_id = None
                 self.model_path = None
