@@ -128,7 +128,7 @@ def test_runner_command_env():
     assert env["RUNNER_MODE"] == "tensor"
     assert env["RUNNER_BATCH"] == "0"
     assert env["HF_HUB_OFFLINE"] == "1"
-    assert "MLX_METAL_FAST_SYNCH" not in env  # fige le GPU (ml-explore/mlx#3830)
+    assert env["MLX_METAL_FAST_SYNCH"] == "1"
 
 
 def test_command_that_cannot_be_launched_raises_runner_error():

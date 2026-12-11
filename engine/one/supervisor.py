@@ -54,9 +54,8 @@ def runner_command(
         "RUNNER_BATCH": "1" if batch else "0",
         "RUNNER_BATCH_SIZE": str(BATCH_SIZE),
         "HF_HUB_OFFLINE": "1",
-        # Pas de `MLX_METAL_FAST_SYNCH` : son noyau `fence_wait` tourne sans fin sur le GPU (100 %,
-        # CPU a 0, runner impossible a tuer, Mac a redemarrer). Vu en mode lot sur deux Mac mini le
-        # 2026-12-11 ; ml-explore/mlx#3830 (single-node aussi), jugee non fiable par MLX (#3142).
+        # Sans elle le debit par requete est divise par deux (mesure 2026-12-11, LFM3 8 bits en lot).
+        "MLX_METAL_FAST_SYNCH": "1",
     }
     return [str(python), str(DEFAULT_RUNNER)], env
 
