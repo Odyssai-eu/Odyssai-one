@@ -18,6 +18,8 @@ DEFAULT_RUNNER = Path(__file__).resolve().parents[1] / "vendor" / "runner.py"
 VLM_RUNNER = Path(__file__).resolve().parents[1] / "vlm" / "runner_vlm.py"
 # Runner d'embeddings : meme interpreteur que le drafter (mlx-vlm), mlx-embeddings importe par lui.
 EMBED_RUNNER = Path(__file__).resolve().parents[1] / "vlm" / "runner_embed.py"
+# Runner Splash : meme Python que le serveur (bibliotheque standard seule), pilote `splash serve`.
+SPLASH_RUNNER = Path(__file__).resolve().parent / "runner_splash.py"
 STDERR_TAIL = 20
 # Delai court accorde aux fils lecteurs pour finir (EOF) avant de fermer les tubes restants.
 STOP_GRACE_S = 2
@@ -89,6 +91,35 @@ def embed_runner_command(python: str, model_path: str | Path) -> tuple[list[str]
     return [str(python), str(EMBED_RUNNER)], env
 
 
+def splash_runner_command(
+    python: str,
+    model_path: str | Path,
+    model_id: str,
+    splash_bin: str | Path,
+    draft_path: str | Path,
+    cache_dir: str | Path | None = None,
+    cache_size: str = "16G",
+    slots: int = 4,
+) -> tuple[list[str], dict[str, str]]:
+    """Commande et environnement du runner Splash (`SPLASH_RUNNER`), avec cache SSD et concurrence."""
+    engine_root = str(Path(__file__).resolve().parents[1])
+    existing_pp = os.environ.get("PYTHONPATH", "")
+    pythonpath = f"{engine_root}{os.pathsep}{existing_pp}" if existing_pp else engine_root
+    env = {
+        "RUNNER_MODEL": str(Path(model_path).expanduser().resolve()),
+        "RUNNER_MODEL_ID": model_id,
+        "RUNNER_SPLASH_BIN": str(Path(splash_bin).expanduser().resolve()),
+        "RUNNER_DRAFT_MODEL": str(Path(draft_path).expanduser().resolve()),
+        "RUNNER_SPLASH_DISK": cache_size,
+        "RUNNER_SLOTS": str(max(1, slots)),
+        "HF_HUB_OFFLINE": "1",
+        "PYTHONPATH": pythonpath,
+    }
+    if cache_dir is not None:
+        env["RUNNER_SPLASH_CACHE"] = str(Path(cache_dir).expanduser().resolve())
+    return [str(python), str(SPLASH_RUNNER)], env
+
+
 def _fermer(tube) -> None:
     """Ferme un tube de sous-processus. Sans effet s'il est absent, deja ferme ou casse."""
     if tube is None:
@@ -116,8 +147,12 @@ class Runner:
         self.env = dict(env)
         # Horloge du debit instantane ; injectable pour les tests (defaut : `time.monotonic`).
         self._clock = clock
-        # Nombre de `gen` envoyes au runner en meme temps : 1, ou BATCH_SIZE en mode lot.
-        self.slots = BATCH_SIZE if self.batch else 1
+        # Nombre de `gen` simultanes : RUNNER_SLOTS si pose, sinon BATCH_SIZE en mode lot ou 1.
+        raw_slots = self.env.get("RUNNER_SLOTS")
+        if raw_slots is not None and raw_slots.isdigit() and int(raw_slots) >= 1:
+            self.slots = int(raw_slots)
+        else:
+            self.slots = BATCH_SIZE if self.batch else 1
         self.state = "absent"
         self._proc: subprocess.Popen[str] | None = None
         self._lock = threading.RLock()

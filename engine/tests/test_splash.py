@@ -1,0 +1,328 @@
+"""Tests du moteur externe Splash : detection, pont JSONL/SSE, chat/Anthropic, et routage Engine."""
+
+from __future__ import annotations
+
+import json
+import os
+import stat
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from one import anthropic, chat, reasoning, splash
+from one.app import Engine
+from one.config import Config
+from one.runner_splash import SplashBackend, build_splash_body
+from one.supervisor import Runner, splash_runner_command
+
+FAKE_RUNNER = Path(__file__).resolve().parent / "fake_runner.py"
+
+
+def _make_executable(path: Path, body: str = "#!/bin/sh\nexit 0\n") -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body, encoding="utf-8")
+    path.chmod(path.stat().st_mode | stat.S_IEXEC)
+    return path
+
+
+def _make_model(folder: Path, config: dict) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    (folder / "model.safetensors").write_bytes(b"0" * 16)
+    return folder
+
+
+def test_find_launcher_env_override_and_disable(tmp_path):
+    exe = _make_executable(tmp_path / "splash")
+    assert splash.find_launcher({"ODYSSAI_ONE_SPLASH": str(exe)}) == exe
+    assert splash.find_launcher({"ODYSSAI_ONE_SPLASH": "off"}) is None
+    assert splash.find_launcher({"ODYSSAI_ONE_SPLASH": "0"}) is None
+    assert splash.find_launcher({"ODYSSAI_ONE_SPLASH": str(tmp_path / "absent")}) is None
+
+
+def test_detect_family_uses_engine_model_check_and_fallback(tmp_path):
+    root = tmp_path / "splash-pkg"
+    _make_executable(
+        root / "engine" / "splash",
+        '#!/bin/sh\necho \'{"family":"Qwen3.8-27B"}\'\n',
+    )
+    launcher = _make_executable(
+        tmp_path / "bin" / "splash",
+        f'#!/bin/sh\nROOT="{root}"\nexit 0\n',
+    )
+    model_dir = _make_model(tmp_path / "m", {"model_type": "qwen3_8"})
+    assert splash.detect_family(model_dir, launcher) == "Qwen3.8-27B"
+
+    # Repli pur Python sans binaire natif
+    inkling = _make_model(tmp_path / "ink", {"model_type": "inkling2_loop"})
+    assert splash.detect_family(inkling, launcher=None) == "Inkling-2-Mini"
+    qwen4 = _make_model(tmp_path / "q4", {"model_type": "qwen4_moe"})
+    assert splash.detect_family(qwen4, launcher=None) == "Qwen4-35B-A3B"
+    other = _make_model(tmp_path / "other", {"model_type": "llama"})
+    assert splash.detect_family(other, launcher=None) is None
+
+
+def test_find_draft_priority_and_mtp_ignored(tmp_path):
+    model_dir = _make_model(tmp_path / "models" / "Inkling-2-Mini", {"model_type": "inkling2_loop"})
+    # Un drafter MTP embarque n'est PAS un drafter DFlash2
+    mtp = model_dir / "drafter"
+    mtp.mkdir()
+    (mtp / "config.json").write_text(json.dumps({"model_type": "qwen3_mtp"}), encoding="utf-8")
+
+    drafts_root = tmp_path / "drafts"
+    dflash = drafts_root / "Inkling-2-Mini-DFlash2"
+    dflash.mkdir(parents=True)
+    (dflash / "config.json").write_text(json.dumps({"model_type": "dflash2"}), encoding="utf-8")
+
+    env = {"ODYSSAI_ONE_SPLASH_DRAFTS_DIR": str(drafts_root), "HF_HUB_CACHE": str(tmp_path / "hf")}
+    assert splash.find_draft(model_dir, "Inkling-2-Mini", env=env) == dflash.resolve()
+
+    # Si le drafter embarque est un DFlash2, il a la priorite
+    (mtp / "config.json").write_text(json.dumps({"model_type": "dflash2"}), encoding="utf-8")
+    assert splash.find_draft(model_dir, "Inkling-2-Mini", env=env) == mtp.resolve()
+
+
+def test_find_draft_from_hf_cache(tmp_path):
+    model_dir = _make_model(tmp_path / "models" / "Inkling-2-Mini", {"model_type": "inkling2_loop"})
+    hf_hub = tmp_path / "hf"
+    snap = hf_hub / "models--incoai--Inkling-2-Mini-DFlash2" / "snapshots" / "abc123"
+    snap.mkdir(parents=True)
+    (snap / "config.json").write_text(json.dumps({"model_type": "dflash2"}), encoding="utf-8")
+    refs = hf_hub / "models--incoai--Inkling-2-Mini-DFlash2" / "refs"
+    refs.mkdir(parents=True)
+    (refs / "main").write_text("abc123\n", encoding="utf-8")
+
+    env = {"ODYSSAI_ONE_SPLASH_DRAFTS_DIR": str(tmp_path / "empty"), "HF_HUB_CACHE": str(hf_hub)}
+    assert splash.find_draft(model_dir, "Inkling-2-Mini", env=env) == snap.resolve()
+
+
+def test_build_splash_body_maps_thinking_and_sampling():
+    req = {
+        "id": "r1",
+        "messages": [{"role": "user", "content": "hi"}],
+        "max_tokens": 128,
+        "temperature": 0.2,
+        "top_k": 20,
+        "enable_thinking": False,
+        "reasoning_effort": "high",
+    }
+    body = build_splash_body(req, "thinkingmachines/Inkling-2-Mini")
+    assert body["model"] == "thinkingmachines/Inkling-2-Mini"
+    assert body["stream"] is True
+    assert body["stream_options"] == {"include_usage": True}
+    assert body["reasoning_effort"] == "none"
+    assert body["temperature"] == 0.2
+    assert body["top_k"] == 20
+
+
+def test_splash_backend_streams_reasoning_content_tools_and_cache():
+    received: list[dict] = []
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):  # noqa: A002
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length", "0"))
+            received.append(json.loads(self.rfile.read(length)))
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            chunks = [
+                {"choices": [{"delta": {"reasoning_content": "plan"}, "finish_reason": None}]},
+                {"choices": [{"delta": {"content": "Bonjour"}, "finish_reason": None}]},
+                {
+                    "choices": [
+                        {
+                            "delta": {
+                                "tool_calls": [
+                                    {
+                                        "index": 0,
+                                        "id": "call_1",
+                                        "type": "function",
+                                        "function": {"name": "ping", "arguments": '{"x":'},
+                                    }
+                                ]
+                            },
+                            "finish_reason": None,
+                        }
+                    ]
+                },
+                {
+                    "choices": [
+                        {
+                            "delta": {
+                                "tool_calls": [{"index": 0, "function": {"arguments": "1}"}}],
+                            },
+                            "finish_reason": "tool_calls",
+                        }
+                    ]
+                },
+                {
+                    "choices": [],
+                    "usage": {
+                        "prompt_tokens": 1000,
+                        "completion_tokens": 12,
+                        "prompt_tokens_details": {"cached_tokens": 960},
+                    },
+                },
+            ]
+            for c in chunks:
+                self.wfile.write(f"data: {json.dumps(c)}\n\n".encode())
+            self.wfile.write(b"data: [DONE]\n\n")
+            self.wfile.flush()
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        backend = SplashBackend("/bin/true", "/tmp", "m", "/tmp")
+        backend.port = server.server_address[1]
+        events: list[dict] = []
+        backend.stream_chat({"id": "req-1", "messages": [{"role": "user", "content": "hi"}]}, events.append)
+    finally:
+        server.shutdown()
+        server.server_close()
+
+    tokens = [e for e in events if e["event"] == "token"]
+    assert tokens[0]["reasoning"] == "plan"
+    assert tokens[1]["content"] == "Bonjour"
+    tool_deltas = [e for e in events if e["event"] == "tool_delta"]
+    assert len(tool_deltas) == 2
+    done = events[-1]
+    assert done["event"] == "done"
+    assert done["prompt_tokens"] == 1000
+    assert done["cached_tokens"] == 960
+    assert done["ntoks"] == 12
+    assert done["tool_calls_streamed"] == 1
+    assert done["tool_calls"] == [
+        {"id": "call_1", "type": "function", "function": {"name": "ping", "arguments": '{"x":1}'}}
+    ]
+    assert received[0]["model"] == "m"
+
+
+def test_chat_and_anthropic_accept_presplit_splash_tokens():
+    events = [
+        {"event": "token", "id": "r1", "reasoning": "reflexion", "ntoks": 1},
+        {"event": "token", "id": "r1", "content": "reponse", "ntoks": 2},
+        {
+            "event": "done",
+            "id": "r1",
+            "finish_reason": "stop",
+            "ntoks": 2,
+            "prompt_tokens": 500,
+            "cached_tokens": 480,
+        },
+    ]
+    splitter = reasoning.Splitter("Qwen4-35B-A3B", enable_thinking=True)
+    resp = chat.build_response("r1", "m", events, created=1, splitter=splitter)
+    msg = resp["choices"][0]["message"]
+    assert msg["reasoning_content"] == "reflexion"
+    assert msg["content"] == "reponse"
+    assert resp["usage"]["prompt_tokens_details"]["cached_tokens"] == 480
+
+    anth = anthropic.build_message("msg_1", "m", events, reasoning.Splitter("Qwen4-35B-A3B", True))
+    assert anth["content"][0] == {"type": "thinking", "thinking": "reflexion", "signature": ""}
+    assert anth["content"][1] == {"type": "text", "text": "reponse"}
+    assert anth["usage"]["cache_read_input_tokens"] == 480
+    assert anth["usage"]["input_tokens"] == 20
+
+
+def test_splash_runner_command_sets_slots_and_env(tmp_path):
+    cmd, env = splash_runner_command(
+        sys.executable,
+        tmp_path / "model",
+        "thinkingmachines/Inkling-2-Mini",
+        tmp_path / "splash",
+        tmp_path / "draft",
+        cache_dir=tmp_path / "cache",
+        cache_size="8G",
+        slots=4,
+    )
+    assert cmd[0] == sys.executable
+    assert cmd[1].endswith("runner_splash.py")
+    assert env["RUNNER_SLOTS"] == "4"
+    assert env["RUNNER_SPLASH_DISK"] == "8G"
+    assert env["RUNNER_MODEL_ID"] == "thinkingmachines/Inkling-2-Mini"
+    runner = Runner(cmd, env)
+    assert runner.slots == 4
+
+
+def test_engine_routes_supported_model_to_splash_and_falls_back(tmp_path):
+    models_root = tmp_path / "models"
+    inkling = _make_model(
+        models_root / "thinkingmachines" / "Inkling-2-Mini",
+        {"model_type": "inkling2_loop", "vision_config": {"hidden_size": 768}},
+    )
+    _make_model(models_root / "plain", {"model_type": "llama"})
+    draft = tmp_path / "draft"
+    draft.mkdir()
+    launcher = _make_executable(tmp_path / "splash")
+
+    splash_calls: list[tuple[str, str, splash.SplashTarget]] = []
+    plain_calls: list[str] = []
+
+    def splash_factory(path: str, model_id: str, target: splash.SplashTarget) -> Runner:
+        splash_calls.append((path, model_id, target))
+        return Runner([sys.executable, str(FAKE_RUNNER), "drafter"], {"RUNNER_SLOTS": "4"})
+
+    def plain_factory(path: str) -> Runner:
+        plain_calls.append(path)
+        return Runner([sys.executable, str(FAKE_RUNNER), "gen"], {})
+
+    def resolver(path: Path, _models_dir: Path) -> splash.SplashTarget | None:
+        if path.resolve() == inkling.resolve():
+            return splash.SplashTarget(launcher=launcher, family="Inkling-2-Mini", draft_dir=draft)
+        return None
+
+    cfg = Config(models_dir=models_root)
+    engine = Engine(
+        cfg,
+        runner_factory=plain_factory,
+        splash_runner_factory=splash_factory,
+        splash_resolver=resolver,
+        ram_bytes=lambda: 64 * 1024**3,
+        decision_pythons={"mlx": sys.executable},  # volontairement sans mlxvlm !
+    )
+    try:
+        engine.load("thinkingmachines/Inkling-2-Mini")
+        assert engine.wait_loaded(10)
+        assert len(splash_calls) == 1
+        assert splash_calls[0][1] == "thinkingmachines/Inkling-2-Mini"
+        assert engine.vision is True
+        assert engine.runner is not None and engine.runner.slots == 4
+
+        engine.load("plain")
+        assert engine.wait_loaded(10)
+        assert len(plain_calls) == 1
+        assert engine.vision is False
+    finally:
+        engine.shutdown()
+
+
+def test_concurrent_slots_in_supervisor_with_fake_runner():
+    runner = Runner([sys.executable, str(FAKE_RUNNER), "gen"], {"RUNNER_SLOTS": "4"})
+    assert runner.slots == 4
+    runner.start(10)
+    try:
+        results: list[list[dict]] = [[], []]
+
+        def run_one(idx: int) -> None:
+            results[idx] = list(
+                runner.generate({"id": f"c{idx}", "messages": [{"role": "user", "content": "hi"}]})
+            )
+
+        t0 = time.monotonic()
+        threads = [threading.Thread(target=run_one, args=(i,)) for i in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=10)
+        assert time.monotonic() - t0 < 10
+        assert results[0][-1]["event"] == "done"
+        assert results[1][-1]["event"] == "done"
+    finally:
+        runner.stop()
+        assert not os.path.exists("/nonexistent-splash-check")

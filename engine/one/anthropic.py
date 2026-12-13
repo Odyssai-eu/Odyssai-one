@@ -252,7 +252,11 @@ def _pieces(events: Iterable[dict], splitter) -> Iterator[tuple[str, object]]:
     for event in events:
         kind = event.get("event")
         if kind == "token":
-            yield from _split_pieces(splitter.feed(event.get("text") or ""))
+            if "reasoning" in event or "content" in event:
+                pair = (str(event.get("reasoning") or ""), str(event.get("content") or ""))
+                yield from _split_pieces(pair)
+            else:
+                yield from _split_pieces(splitter.feed(event.get("text") or ""))
         elif kind == "progress":
             yield "progress", None
         elif kind == "tool_delta":

@@ -151,6 +151,13 @@ def _split(splitter, text: str) -> tuple[str, str]:
     return splitter.feed(text)
 
 
+def _token_parts(event: dict, splitter) -> tuple[str, str]:
+    """(reasoning, content) d'un evenement `token` : deja separe (Splash) ou decoupe par `splitter`."""
+    if "reasoning" in event or "content" in event:
+        return str(event.get("reasoning") or ""), str(event.get("content") or "")
+    return _split(splitter, event.get("text") or "")
+
+
 def _flush(splitter) -> tuple[str, str]:
     """(reasoning, content) du reliquat. Sans splitter : rien."""
     if splitter is None:
@@ -168,7 +175,7 @@ def build_response(request_id: str, model: str, events: Iterable[dict], created:
     for event in events:
         kind = event.get("event")
         if kind == "token":
-            reasoning_text, content_text = _split(splitter, event.get("text") or "")
+            reasoning_text, content_text = _token_parts(event, splitter)
             reasoning_parts.append(reasoning_text)
             content_parts.append(content_text)
         elif kind == "error":
@@ -212,7 +219,7 @@ def stream_chunks(
     for event in events:
         kind = event.get("event")
         if kind == "token":
-            reasoning_text, content_text = _split(splitter, event.get("text") or "")
+            reasoning_text, content_text = _token_parts(event, splitter)
             if reasoning_text or content_text:
                 last = clock()
             yield from _delta_chunks(request_id, model, created, reasoning_text, content_text)

@@ -21,7 +21,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from one import VERSION, decision, discovery, models, sync_master, sysinfo
+from one import VERSION, decision, discovery, models, splash, sync_master, sysinfo
 from one.activity import Activity
 from one.cluster_auth import (
     JoinFailed,
@@ -41,7 +41,14 @@ from one.decision import NO_MODEL_CODE_BACKENDS, DecisionError, DecisionServer
 from one.dispatch import Dispatcher
 from one.download import DownloadBusy, Downloads, _default_free
 from one.replicas import Fleet, Registry
-from one.supervisor import Runner, RunnerError, drafter_runner_command, embed_runner_command, runner_command
+from one.supervisor import (
+    Runner,
+    RunnerError,
+    drafter_runner_command,
+    embed_runner_command,
+    runner_command,
+    splash_runner_command,
+)
 from one.sync_replica import Puller
 from one.tokens import FILE_NAME as TOKENS_NAME
 from one.tokens import TokenMeter
@@ -279,6 +286,21 @@ def _default_embed_runner_factory(python: str, path: str) -> Runner:
     return Runner(*embed_runner_command(python, path))
 
 
+def _default_splash_runner_factory(path: str, model_id: str, target: splash.SplashTarget) -> Runner:
+    return Runner(
+        *splash_runner_command(
+            sys.executable,
+            path,
+            model_id,
+            target.launcher,
+            target.draft_dir,
+            cache_dir=splash.default_cache_dir(),
+            cache_size=splash.default_cache_size(),
+            slots=splash.SPLASH_SLOTS,
+        )
+    )
+
+
 def _models_dir_path(raw: Any) -> Path:
     """Chemin demande pour le dossier des modeles : une chaine, absolue apres `~`, pas un fichier.
 
@@ -327,6 +349,8 @@ class Engine:
         drafter_runner_factory: Callable[[str, str, str | None], Runner] | None = None,
         embed_runner_factory: Callable[[str, str], Runner] | None = None,
         batch_runner_factory: Callable[[str], Runner] | None = None,
+        splash_runner_factory: Callable[[str, str, splash.SplashTarget], Runner] | None = None,
+        splash_resolver: Callable[[Path, Path], splash.SplashTarget | None] | None = None,
     ):
         self.config = config
         # Fichier ou la configuration est ecrite. None : rien n'est ecrit sur disque.
@@ -353,6 +377,18 @@ class Engine:
         self._drafter_runner_factory = drafter_runner_factory or _default_drafter_runner_factory
         # Lot continu : runner mlx-lm en mode lot, pour un modele de conversation (drafter ignore).
         self._batch_runner_factory = batch_runner_factory or _default_batch_runner_factory
+        # Moteur externe Splash : auto-detecte en production ; desactive si un test injecte ses fabriques.
+        self._splash_runner_factory = splash_runner_factory or _default_splash_runner_factory
+        if splash_resolver is not None:
+            self._splash_resolver = splash_resolver
+        elif splash_runner_factory is None and (
+            runner_factory is not None
+            or drafter_runner_factory is not None
+            or batch_runner_factory is not None
+        ):
+            self._splash_resolver = lambda _path, _models_dir: None
+        else:
+            self._splash_resolver = lambda path, models_dir: splash.resolve_target(path, models_dir)
         self.load_timeout_s = load_timeout_s
         self._ram_bytes = ram_bytes or models.ram_bytes
         self.activity = Activity()
@@ -1117,11 +1153,19 @@ class Engine:
         with self._lock:
             if self._loading:
                 raise Busy("un chargement est deja en cours")
-        refusal = models.compressed_tensors_refusal(path)
-        if refusal is not None:
-            raise CompressedTensorsRefused(refusal)
         decision_target = self._decision_target(path)
-        batch_mode = (self.config.batch if batch is None else batch) and decision_target is None
+        splash_target = (
+            self._splash_resolver(path, self.config.models_dir) if decision_target is None else None
+        )
+        if splash_target is None:
+            refusal = models.compressed_tensors_refusal(path)
+            if refusal is not None:
+                raise CompressedTensorsRefused(refusal)
+        batch_mode = (
+            (self.config.batch if batch is None else batch)
+            and decision_target is None
+            and splash_target is None
+        )
         # Le lot passe par le runner mlx-lm. Un modele que mlx-lm ne sait pas construire (Qwen4, ...) charge
         # sans lot, sur son runner habituel, au lieu de faire mourir le runner au demarrage.
         batch_ignored = batch_mode and not models.mlx_lm_knows(path)
@@ -1129,10 +1173,16 @@ class Engine:
             batch_mode = False
         # Modele de generation avec drafter ou vision : (interpreteur mlx-vlm, dossier du drafter ou None),
         # resolu une fois ici. Un modele vision tourne sur mlx-vlm meme sans drafter. En lot, le modele passe
-        # par le runner mlx-lm : le drafter et la vision sont ignores.
+        # par le runner mlx-lm : drafter et vision sont ignores. Avec Splash, Splash porte vision et DFlash2.
         drafter: tuple[str, str | None] | None = None
-        draft_dir = models.drafter_dir(path) if decision_target is None and not batch_mode else None
-        vision = decision_target is None and not batch_mode and models.is_vision(path)
+        draft_dir = (
+            models.drafter_dir(path)
+            if decision_target is None and splash_target is None and not batch_mode
+            else None
+        )
+        vision = (
+            decision_target is None and splash_target is None and not batch_mode and models.is_vision(path)
+        )
         if draft_dir is not None or vision:
             python_mlxvlm = self.decision_pythons.get("mlxvlm")
             if python_mlxvlm is None:
@@ -1168,10 +1218,21 @@ class Engine:
             detail = {"model": model_id}
             if batch_ignored:
                 detail["batch"] = "ignoré : mlx-lm ne connaît pas ce type de modèle"
+            if splash_target is not None:
+                detail["backend"] = f"splash ({splash_target.family})"
             self.activity.add("load", detail)
             self._thread = threading.Thread(
                 target=self._load_worker,
-                args=(str(path), model_id, ref, allow_code, decision_target, drafter, batch_mode),
+                args=(
+                    str(path),
+                    model_id,
+                    ref,
+                    allow_code,
+                    decision_target,
+                    drafter,
+                    batch_mode,
+                    splash_target,
+                ),
                 daemon=True,
             )
             self._thread.start()
@@ -1186,6 +1247,7 @@ class Engine:
         decision_target: tuple[str, int] | None,
         drafter: tuple[str, str | None] | None = None,
         batch: bool = False,
+        splash_target: splash.SplashTarget | None = None,
     ) -> None:
         loaded = False
         try:
@@ -1214,7 +1276,9 @@ class Engine:
                     return
                 self.activity.add("unload", {"model": old_id})
             if decision_target is None:
-                if batch:
+                if splash_target is not None:
+                    runner = self._splash_runner_factory(path, model_id, splash_target)
+                elif batch:
                     runner = self._batch_runner_factory(path)
                 elif drafter is None:
                     runner = self.runner_factory(path)
@@ -1226,8 +1290,15 @@ class Engine:
             if isinstance(runner, Runner):
                 runner.on_done = self.tokens.count_done
             # Affecte avant `start` : pendant le chargement, /admin/state montre le runner `loading`.
-            # Vision : runner mlx-vlm (un drafter ou non) et modele qui lit les images.
-            vision = decision_target is None and not batch and drafter is not None and models.is_vision(path)
+            # Vision : runner Splash (sauf Flint) ou runner mlx-vlm sur un modele qui lit les images.
+            vision = (
+                decision_target is None
+                and models.is_vision(path)
+                and (
+                    (splash_target is not None and splash_target.family != "Flint")
+                    or (not batch and drafter is not None)
+                )
+            )
             with self._lock:
                 self.runner = runner
                 self.model_id = model_id
