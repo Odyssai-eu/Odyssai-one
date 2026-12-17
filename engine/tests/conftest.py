@@ -1,5 +1,7 @@
 """Fixtures partagees des tests de chat : un vrai Runner sur le faux runner, et un serveur HTTP."""
 
+import os
+import signal
 import sys
 import threading
 import urllib.request
@@ -10,10 +12,11 @@ import pytest
 from one.app import Engine
 from one.config import Config
 from one.server import make_server
-from one.supervisor import Runner
+from one.supervisor import Runner, splash_runner_command
 
 ROOT = Path(__file__).resolve().parents[2]
 FAKE = ROOT / "engine" / "tests" / "fake_runner.py"
+FAKE_SPLASH = ROOT / "engine" / "tests" / "fake_splash.py"
 MODEL_ID = "fake-model"
 TIMEOUT = 5
 
@@ -25,6 +28,40 @@ def runner():
     made.start(timeout_s=10)
     yield made
     made.stop(grace_s=2)
+
+
+class FakeSplash:
+    """Le vrai `runner_splash.py` devant un faux `splash serve`, que le test peut tuer."""
+
+    def __init__(self, folder: Path):
+        folder.mkdir()
+        self._pids = folder / "pids"
+        self._folder = folder
+        self.launcher = folder / "splash"
+        # Comme le vrai lanceur : un script sh qui laisse la place au serveur par `exec`.
+        self.launcher.write_text(
+            f'#!/bin/sh\nexec "{sys.executable}" "{FAKE_SPLASH}" "$@"\n', encoding="utf-8"
+        )
+        self.launcher.chmod(0o755)
+
+    def runner(self, path: str | Path | None = None) -> Runner:
+        model = path or self._folder
+        command, env = splash_runner_command(sys.executable, model, "m", self.launcher, self._folder)
+        return Runner(command, {**env, "FAKE_SPLASH_PIDS": str(self._pids)})
+
+    def pids(self) -> tuple[int, int]:
+        """Pids du serveur Splash et de son moteur natif."""
+        server, native = self._pids.read_text(encoding="utf-8").split()
+        return int(server), int(native)
+
+    def kill(self) -> None:
+        """Tue le serveur Splash comme le fait macOS quand la memoire manque."""
+        os.kill(self.pids()[0], signal.SIGKILL)
+
+
+@pytest.fixture
+def fake_splash(tmp_path):
+    return FakeSplash(tmp_path / "fake-splash")
 
 
 @pytest.fixture

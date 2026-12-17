@@ -513,7 +513,7 @@ class Engine:
             "vision": self.vision,
             "queue": (runner.queue_depth if runner is not None else 0) + self._decide_pending,
             "tps": runner.last_tps if runner is not None else None,
-            "error": self.error,
+            "error": self.error or (runner.error if isinstance(runner, Runner) else None),
             "restart_required": self.restart_required(),
             "endpoint": self.endpoint(),
             "cluster": discovery.cluster_tag(self.config.cluster_secret),

@@ -5,6 +5,9 @@ de processus, relaie jusqu'a `RUNNER_SLOTS` requetes `gen` en parallele vers `/v
 traduit les trames SSE (texte, reflexion, appels d'outil, usage et cache) en evenements JSONL, et
 arrete proprement le groupe Splash sur `stop` ou fin de stdin.
 
+Le runner ne survit pas a Splash : si `splash serve` meurt en service, il sort aussitot en code 1. Le
+superviseur traite alors cette fin comme celle de tout autre runner.
+
 Environnement :
     RUNNER_MODEL          dossier local du modele (requis)
     RUNNER_MODEL_ID       identifiant expose a Splash (defaut : nom du dossier)
@@ -37,6 +40,8 @@ from one.splash import DEFAULT_CACHE_SIZE, SPLASH_SLOTS
 STARTUP_WAIT_S = 540.0
 POLL_INTERVAL_S = 0.25
 STOP_GRACE_S = 5.0
+# Delai laisse aux dernieres lignes de Splash pour passer sur stderr apres sa mort.
+DRAIN_WAIT_S = 1.0
 STDERR_TAIL = 30
 
 
@@ -134,6 +139,7 @@ class SplashBackend:
         self.port: int = 0
         self.api_key: str = secrets.token_hex(24)
         self._proc: subprocess.Popen[str] | None = None
+        self._drain: threading.Thread | None = None
         self._tail: list[str] = []
         self._tail_lock = threading.Lock()
         self._active_lock = threading.Lock()
@@ -201,7 +207,8 @@ class SplashBackend:
             start_new_session=True,
         )
         self._proc = proc
-        threading.Thread(target=self._drain_logs, args=(proc, stderr), daemon=True).start()
+        self._drain = threading.Thread(target=self._drain_logs, args=(proc, stderr), daemon=True)
+        self._drain.start()
 
         url = f"http://127.0.0.1:{self.port}/v1/models"
         headers = {"Authorization": f"Bearer {self.api_key}"}
@@ -221,6 +228,25 @@ class SplashBackend:
             time.sleep(POLL_INTERVAL_S)
         self.stop()
         raise RuntimeError(f"delai depasse ({timeout_s}s) en attendant splash")
+
+    def wait_death(self) -> int | None:
+        """Attend la fin de Splash. Rend son code s'il est mort de lui-meme, None si `stop` l'a arrete.
+
+        Splash relance seul son moteur natif : la fin de `splash serve` est donc definitive.
+        """
+        proc = self._proc
+        if proc is None:
+            return None
+        code = proc.wait()
+        if self._proc is not proc:
+            return None
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)  # un moteur natif orphelin garderait la memoire du modele
+        except OSError:
+            pass  # plus personne dans le groupe
+        if self._drain is not None:
+            self._drain.join(timeout=DRAIN_WAIT_S)
+        return code
 
     def stop(self) -> None:
         """Arrete proprement tout le groupe de processus Splash (SIGTERM puis SIGKILL)."""
@@ -412,6 +438,14 @@ def serve(backend: SplashBackend, stdin, stdout, stderr) -> int:
             "backend": "splash",
         }
     )
+
+    def exit_with_splash() -> None:
+        code = backend.wait_death()
+        if code is not None:
+            _note(stderr, f"splash est mort en service (code {code})")
+            os._exit(1)  # le fil principal est bloque dans la lecture de stdin
+
+    threading.Thread(target=exit_with_splash, daemon=True).start()
 
     workers: list[threading.Thread] = []
     try:

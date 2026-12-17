@@ -663,6 +663,35 @@ def test_a_replica_that_is_down_is_retried_once_on_another_target(cluster):
     assert cluster.served_by(payload["id"]) == ["Beta"]
 
 
+def test_a_replica_whose_splash_died_gets_no_more_requests(cluster, fake_splash):
+    alpha = cluster.engine("Alpha")
+    alpha.runner_factory = fake_splash.runner
+    bring_up(cluster)
+    with local_busy(cluster.master):  # Alpha passe avant Beta : c'est Splash qui repond
+        status, payload = call_json(cluster.mbase, "/v1/chat/completions", chat_body())
+        assert status == 200, payload
+        assert payload["choices"][0]["message"]["content"] == "salut"
+
+        fake_splash.kill()
+        wait_until(lambda: alpha.state()["runner"] == "error", "mort de Splash vue par Alpha")
+        # Le master n'a pas encore sonde Alpha : sa reponse 503 envoie la requete a Beta, sans erreur client.
+        status, payload = call_json(cluster.mbase, "/v1/chat/completions", chat_body())
+        assert status == 200, payload
+        assert cluster.served_by(payload["id"]) == ["Beta"]
+
+        # Un sondage suffit : Alpha n'est plus une cible.
+        cluster.master.replicas.poll_once()
+        view = cluster.master.replicas.get("Alpha")
+        assert (view["runner"], view["phase"]) == ("error", "idle")
+        dispatcher = cluster.master.dispatcher
+        assert dispatcher.pick(None, frozenset({LOCAL, "Beta"})) is None
+        assert dispatcher.pick(None) == "Beta"
+
+    # Le mecanisme existant de la flotte recharge ensuite le modele sur Alpha, qui redevient une cible.
+    wait_until(lambda: replicas_ready(cluster), "Alpha recharge")
+    assert cluster.master.dispatcher.pick(None, frozenset({LOCAL, "Beta"})) == "Alpha"
+
+
 def test_with_both_replicas_down_and_no_local_model_the_answer_is_503(cluster):
     bring_up(cluster)
     cluster.master.loaded = lambda: False

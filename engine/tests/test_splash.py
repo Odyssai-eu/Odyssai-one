@@ -8,6 +8,8 @@ import stat
 import sys
 import threading
 import time
+import urllib.error
+import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -326,3 +328,95 @@ def test_concurrent_slots_in_supervisor_with_fake_runner():
     finally:
         runner.stop()
         assert not os.path.exists("/nonexistent-splash-check")
+
+
+# --- mort de Splash en service ---------------------------------------------------------------------
+
+
+def _wait_until(predicate, what: str, limit: float = 10) -> None:
+    deadline = time.monotonic() + limit
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"{what} non atteint en {limit} s")
+
+
+def _gone(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+def _gen(runner: Runner, rid: str) -> list[dict]:
+    return list(runner.generate({"id": rid, "messages": [{"role": "user", "content": "hi"}]}))
+
+
+def _http(url: str, payload: dict | None = None) -> tuple[int, dict]:
+    data = None if payload is None else json.dumps(payload).encode()
+    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return resp.status, json.loads(resp.read())
+    except urllib.error.HTTPError as err:
+        return err.code, json.loads(err.read())
+
+
+def test_splash_death_ends_the_runner_without_waiting_for_a_request(fake_splash):
+    runner = fake_splash.runner()
+    runner.start(20)
+    try:
+        assert _gen(runner, "a")[-1]["event"] == "done"
+        assert runner.error is None
+        native = fake_splash.pids()[1]
+
+        fake_splash.kill()
+        _wait_until(lambda: runner.state == "error", "runner en erreur")
+        _wait_until(lambda: not runner.alive, "processus runner sorti")
+        _wait_until(lambda: "splash est mort" in (runner.error or ""), "cause publiee")
+        assert "code -9" in runner.error
+        assert "faux splash : requete servie" in runner.error  # dernieres lignes de stderr de Splash
+        # Le moteur natif ne survit pas a son serveur : il garderait la memoire du modele.
+        _wait_until(lambda: _gone(native), "moteur natif arrete")
+        assert _gen(runner, "b") == [{"event": "error", "id": "b", "error": "runner died"}]
+
+        runner.start(20)
+        assert runner.state == "ready" and runner.error is None
+        assert _gen(runner, "c")[-1]["event"] == "done"
+    finally:
+        runner.stop()
+
+
+def test_a_requested_stop_is_not_a_splash_death(fake_splash):
+    runner = fake_splash.runner()
+    runner.start(20)
+    server, native = fake_splash.pids()
+    runner.stop()
+    assert runner.state == "absent"
+    assert runner.returncode == 0
+    assert runner.error is None
+    assert runner.events[-1] == {"event": "bye"}
+    _wait_until(lambda: _gone(server) and _gone(native), "groupe Splash arrete")
+
+
+def test_splash_death_is_published_and_requests_get_503(fake_splash, serve):
+    runner = fake_splash.runner()
+    runner.start(20)
+    try:
+        base = serve(Engine(Config(), runner=runner, model_id="m"))
+        body = {"model": "m", "messages": [{"role": "user", "content": "hi"}]}
+        assert _http(f"{base}/v1/chat/completions", body)[0] == 200
+        status = _http(f"{base}/v1/status")[1]
+        assert (status["runner"], status["error"]) == ("ready", None)
+
+        fake_splash.kill()
+        _wait_until(lambda: _http(f"{base}/v1/status")[1]["runner"] == "error", "etat publie")
+        _wait_until(lambda: "code -9" in (_http(f"{base}/v1/status")[1]["error"] or ""), "cause publiee")
+        assert _http(f"{base}/v1/models")[1]["data"] == []
+        # 503, et non 500 : c'est le statut que le master rejoue sur une autre machine.
+        code, payload = _http(f"{base}/v1/chat/completions", body)
+        assert (code, payload["error"]["type"]) == (503, "no_model_loaded")
+    finally:
+        runner.stop()

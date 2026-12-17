@@ -190,6 +190,17 @@ class Runner:
         return None if self._proc is None else self._proc.poll()
 
     @property
+    def error(self) -> str | None:
+        """Cause de la mort d'un runner qui etait pret : code de sortie et fin de stderr. None sinon.
+
+        Un echec de demarrage n'est pas ici : `start` le leve.
+        """
+        with self._lock:
+            if self.state != "error" or self._ready_event is None:
+                return None
+            return f"le runner est mort (code {self.returncode})\n{''.join(self._stderr)}".rstrip()
+
+    @property
     def events(self) -> list[dict]:
         with self._lock:
             return list(self._events)
