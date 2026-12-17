@@ -32,6 +32,10 @@ BATCH = 8
 # Plafond de longueur quand le modele n'en annonce pas.
 MAX_LENGTH_CAP = 8192
 POSITIONS_DEFAUT = 514
+# Plafond du cache de tampons libres de MLX, comme dans runner_vlm.py. Chaque lot a sa propre longueur,
+# donc ses propres tampons : sans plafond MLX les garde tous. Mesure 2026-12-17, bge-m3 (1,1 Go),
+# 80 requetes : 15,8 Go de cache sans plafond, 3,4 Go au plus avec, meme somme des vecteurs.
+CACHE_MLX_MAX = 2 * 1024**3
 
 
 def serve(backend, stdin, stdout, stderr) -> int:
@@ -107,8 +111,10 @@ class MlxEmbeddingsBackend:
         self.longueur_max = None
 
     def load(self) -> None:
+        import mlx.core as mx
         from mlx_embeddings import load
 
+        mx.set_cache_limit(CACHE_MLX_MAX)
         self.modele, self.tok = load(self.dossier)
         positions = getattr(self.modele.config, "max_position_embeddings", POSITIONS_DEFAUT)
         self.longueur_max = min(positions - 2, MAX_LENGTH_CAP)

@@ -6,7 +6,9 @@
 import io
 import json
 import runpy
+import sys
 from pathlib import Path
+from types import ModuleType, SimpleNamespace
 
 from vlm import runner_embed
 
@@ -127,3 +129,26 @@ def test_prompt_tokens_uses_the_wrapped_tokenizer():
     backend = runner_embed.MlxEmbeddingsBackend("/inexistant")
     backend.tok = Wrapper()
     assert backend.prompt_tokens(["a b", "c"]) == 3
+
+
+def test_load_caps_the_mlx_buffer_cache_before_loading(monkeypatch):
+    # Sans plafond, le cache de tampons de MLX grandit a chaque longueur de lot (17 Go pour bge-m3).
+    appels = []
+    core = ModuleType("mlx.core")
+    core.set_cache_limit = lambda octets: appels.append(("plafond", octets))
+    mlx = ModuleType("mlx")
+    mlx.core = core
+    lib = ModuleType("mlx_embeddings")
+
+    def load(dossier):
+        appels.append(("load", dossier))
+        return SimpleNamespace(config=SimpleNamespace(max_position_embeddings=8194)), object()
+
+    lib.load = load
+    for nom, module in (("mlx", mlx), ("mlx.core", core), ("mlx_embeddings", lib)):
+        monkeypatch.setitem(sys.modules, nom, module)
+
+    backend = runner_embed.MlxEmbeddingsBackend("/modele")
+    backend.load()
+    assert appels == [("plafond", 2 * 1024**3), ("load", "/modele")]
+    assert backend.longueur_max == 8192
