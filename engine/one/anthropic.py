@@ -36,6 +36,11 @@ def error_body(type_: str, message: str) -> dict:
     return {"type": "error", "error": {"type": type_, "message": message}}
 
 
+def failure_body(failure: RunnerFailure) -> dict:
+    """Corps Anthropic d'une erreur du runner : `invalid_request_error` si le moteur a refuse la requete."""
+    return error_body("invalid_request_error" if failure.status == 400 else "api_error", str(failure))
+
+
 def sse(event: str, data: dict) -> bytes:
     """Une trame SSE nommee : `event:` puis `data:` en JSON compact."""
     payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
@@ -247,7 +252,7 @@ def _pieces(events: Iterable[dict], splitter) -> Iterator[tuple[str, object]]:
     Un `progress` du runner (texte retenu, prefill) donne ("progress", None) ; un `tool_delta`, ("tool",
     delta d'appel au format OpenAI).
 
-    Une erreur du runner et une fin sans terminal finissent en ("error", message) ; rien ne leve ici.
+    Une erreur du runner et une fin sans terminal finissent en ("error", RunnerFailure) ; rien ne leve ici.
     """
     for event in events:
         kind = event.get("event")
@@ -262,13 +267,13 @@ def _pieces(events: Iterable[dict], splitter) -> Iterator[tuple[str, object]]:
         elif kind == "tool_delta":
             yield "tool", event["call"]
         elif kind == "error":
-            yield "error", str(event.get("error", "erreur du runner"))
+            yield "error", RunnerFailure.from_event(event)
             return
         elif kind == "done":
             yield from _split_pieces(splitter.flush())
             yield "done", event
             return
-    yield "error", "le runner n'a pas rendu de fin"
+    yield "error", RunnerFailure("le runner n'a pas rendu de fin")
 
 
 def _split_pieces(pair: tuple[str, str]) -> Iterator[tuple[str, str]]:
@@ -295,7 +300,7 @@ def build_message(message_id: str, model: str | None, events: Iterable[dict], sp
         elif kind in ("progress", "tool"):
             continue
         elif kind == "error":
-            raise RunnerFailure(str(value))
+            raise value
         else:
             done = value
     assert done is not None  # _pieces finit toujours par done ou error
@@ -452,7 +457,7 @@ def stream_events(
             )
         elif kind == "error":
             yield from blocks.close()
-            yield "error", {"type": "error", "error": {"type": "api_error", "message": str(value)}}
+            yield "error", failure_body(value)
             return
         else:
             done = value

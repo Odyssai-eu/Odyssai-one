@@ -513,7 +513,7 @@ def _chat_local(handler: RequestHandler) -> None:
     try:
         payload = chat.build_response(req["id"], engine.model_id, events, int(time.time()), splitter)
     except chat.RunnerFailure as err:
-        send_error_json(handler, 500, "runner_error", str(err))
+        send_json(handler, err.status, err.body())
         return
     send_json(handler, 200, payload)
 
@@ -610,7 +610,7 @@ def _messages_local(handler: RequestHandler) -> None:
     try:
         payload = anthropic.build_message(message_id, engine.model_id, events, splitter)
     except chat.RunnerFailure as err:
-        send_json(handler, 500, anthropic.error_body("api_error", str(err)))
+        send_json(handler, err.status, anthropic.failure_body(err))
         return
     send_json(handler, 200, payload)
 

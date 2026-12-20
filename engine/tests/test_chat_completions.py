@@ -10,7 +10,14 @@ import urllib.request
 import pytest
 from one import chat, reasoning
 from one.app import Engine
-from one.chat import BadRequest, RunnerFailure, build_response, build_runner_request, thinking_params
+from one.chat import (
+    BadRequest,
+    RunnerFailure,
+    build_response,
+    build_runner_request,
+    stream_chunks,
+    thinking_params,
+)
 from one.config import Config
 
 MODEL_ID = "fake-model"
@@ -88,6 +95,37 @@ def test_runner_error_is_500_with_runner_message(base):
     status, payload = post(base, body(session_id=directive(fail=True)))
     assert status == 500
     assert payload == {"error": {"type": "runner_error", "message": "boom"}}
+
+
+ENGINE_REFUSAL = {
+    "status": 400,
+    "type": "invalid_request_error",
+    "code": "context_length_exceeded",
+    "error": "prompt exceeds the context window",
+}
+
+
+def test_engine_refusal_is_400_with_its_type_and_code(base):
+    status, payload = post(base, body(session_id=directive(fail=ENGINE_REFUSAL)))
+    assert status == 400
+    assert payload == {
+        "error": {
+            "type": "invalid_request_error",
+            "code": "context_length_exceeded",
+            "message": "prompt exceeds the context window",
+        }
+    }
+
+
+def test_engine_refusal_in_a_stream_keeps_its_type_and_code():
+    chunks = list(stream_chunks("r", "m", [{"event": "error", "id": "r", **ENGINE_REFUSAL}], 0, False, None))
+    assert chunks[-1] == {
+        "error": {
+            "type": "invalid_request_error",
+            "code": "context_length_exceeded",
+            "message": "prompt exceeds the context window",
+        }
+    }
 
 
 # --- HTTP : transmission au runner (lue dans l'echo du done) -----------------------------

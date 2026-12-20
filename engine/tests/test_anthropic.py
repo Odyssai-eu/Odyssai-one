@@ -506,6 +506,25 @@ def test_runner_error_is_500_api_error(serve, runner):
     assert json.loads(raw) == {"type": "error", "error": {"type": "api_error", "message": "boom"}}
 
 
+def test_engine_refusal_is_400_invalid_request_error(serve, runner):
+    base = serve_with(
+        serve,
+        runner,
+        fail={
+            "status": 400,
+            "type": "invalid_request_error",
+            "code": "context_length_exceeded",
+            "error": "prompt exceeds the context window",
+        },
+    )
+    status, _, raw = send(base, body())
+    assert status == 400
+    assert json.loads(raw) == {
+        "type": "error",
+        "error": {"type": "invalid_request_error", "message": "prompt exceeds the context window"},
+    }
+
+
 # --- HTTP : flux ------------------------------------------------------------------------------
 
 

@@ -32,7 +32,32 @@ class BadRequest(Exception):
 
 
 class RunnerFailure(Exception):
-    """Le runner a rendu une erreur, ou s'est termine sans evenement de fin."""
+    """Le runner a rendu une erreur, ou s'est termine sans evenement de fin.
+
+    `status` : 400 quand le moteur a refuse la requete du client (prompt plus long que le contexte...),
+    avec son `type` et son `code` ; 500 sinon.
+    """
+
+    def __init__(self, message: str, status: int = 500, type_: str = "runner_error", code: str | None = None):
+        super().__init__(message)
+        self.status = status
+        self.type = type_
+        self.code = code
+
+    @classmethod
+    def from_event(cls, event: dict) -> RunnerFailure:
+        message = str(event.get("error", "erreur du runner"))
+        if event.get("status") == 400:
+            code = event.get("code")
+            return cls(message, 400, str(event.get("type") or "invalid_request_error"), code and str(code))
+        return cls(message)
+
+    def body(self) -> dict:
+        """Corps d'erreur OpenAI."""
+        error = {"message": str(self), "type": self.type}
+        if self.code:
+            error["code"] = self.code
+        return {"error": error}
 
 
 def wants_stream(body: dict) -> bool:
@@ -179,7 +204,7 @@ def build_response(request_id: str, model: str, events: Iterable[dict], created:
             reasoning_parts.append(reasoning_text)
             content_parts.append(content_text)
         elif kind == "error":
-            raise RunnerFailure(str(event.get("error", "erreur du runner")))
+            raise RunnerFailure.from_event(event)
         elif kind == "done":
             reasoning_text, content_text = _flush(splitter)
             reasoning_parts.append(reasoning_text)
@@ -240,14 +265,14 @@ def stream_chunks(
                     "chat.completion.chunk", request_id, model, created, [_choice(PROGRESS_DELTA)]
                 )
         elif kind == "error":
-            yield _error_chunk(str(event.get("error", "erreur du runner")))
+            yield RunnerFailure.from_event(event).body()
             return
         elif kind == "done":
             reasoning_text, content_text = _flush(splitter)
             yield from _delta_chunks(request_id, model, created, reasoning_text, content_text)
             yield from _tail_chunks(request_id, model, event, created, include_usage)
             return
-    yield _error_chunk("le runner n'a pas rendu de fin")
+    yield RunnerFailure("le runner n'a pas rendu de fin").body()
 
 
 def _delta_chunks(
@@ -285,10 +310,6 @@ def _tail_chunks(
         usage_chunk = _envelope("chat.completion.chunk", request_id, model, created, [])
         usage_chunk["usage"] = _usage(done)
         yield usage_chunk
-
-
-def _error_chunk(message: str) -> dict:
-    return {"error": {"message": message, "type": "runner_error"}}
 
 
 def _choice(delta: dict, finish_reason: str | None = None) -> dict:

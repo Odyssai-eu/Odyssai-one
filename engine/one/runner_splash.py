@@ -129,6 +129,29 @@ def _merge_tool_delta(accum: dict[int, dict], delta: dict) -> dict:
     return out
 
 
+def http_error_event(rid: str, status: int, body: str) -> dict:
+    """Evenement `error` d'une reponse non 200 de Splash.
+
+    Un 400 est un refus de la requete du client (prompt plus long que le contexte...) : l'evenement garde
+    le statut, le message, le type et le code de Splash, que le serveur rend tels quels. Autre statut :
+    erreur du runner (500).
+    """
+    event: dict = {"event": "error", "id": rid, "error": f"splash HTTP {status}: {body[:400]}"}
+    if status != 400:
+        return event
+    event["status"] = 400
+    try:
+        err = json.loads(body).get("error")
+    except (ValueError, AttributeError):
+        err = None
+    if isinstance(err, dict):
+        event["error"] = str(err.get("message") or event["error"])
+        event["type"] = str(err.get("type") or "invalid_request_error")
+        if err.get("code"):
+            event["code"] = str(err["code"])
+    return event
+
+
 class SplashBackend:
     """Cycle de vie du sous-processus `splash serve` et appels HTTP sur loopback."""
 
@@ -328,7 +351,7 @@ class SplashBackend:
             resp = conn.getresponse()
             if resp.status != 200:
                 err_body = resp.read().decode("utf-8", errors="replace").strip()
-                emit({"event": "error", "id": rid, "error": f"splash HTTP {resp.status}: {err_body[:400]}"})
+                emit(http_error_event(rid, resp.status, err_body))
                 return
 
             while True:

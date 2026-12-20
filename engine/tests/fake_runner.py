@@ -16,7 +16,8 @@ Usage: fake_runner.py MODE
   gen        : ready, puis traite les gen sans les sérialiser (requêtes en parallèle,
                un `overlap` est écrit si un gen arrive pendant un autre). Champs de requête :
                n_tokens (3), delay (0,02 s entre tokens), die_after (sortie après k tokens),
-               fail (erreur au lieu de générer), echo_tool_calls (recopié dans done),
+               fail (erreur au lieu de générer ; un objet est fusionné dans l'événement error,
+               ex. {"status": 400, "code": ...} pour un refus du moteur), echo_tool_calls (recopié dans done),
                prefill (k : k progress prefill avant les jetons), ntoks porte sur chaque token,
                token_text (texte de chaque token, défaut "t<i>"), token_texts (liste, un texte
                par token : prime sur token_text ; n_tokens vaut alors sa longueur par défaut),
@@ -54,7 +55,8 @@ def run_job(cmd, flag, jobs, jobs_lock):
         emit(event)
 
     if cmd.get("fail"):
-        finish({"event": "error", "id": rid, "error": "boom"})
+        extra = cmd["fail"] if isinstance(cmd["fail"], dict) else {}
+        finish({"event": "error", "id": rid, "error": "boom", **extra})
         return
     texts = cmd.get("token_texts")
     n = cmd.get("n_tokens", len(texts) if texts is not None else 3)

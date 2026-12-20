@@ -16,7 +16,7 @@ from pathlib import Path
 from one import anthropic, chat, reasoning, splash
 from one.app import Engine
 from one.config import Config
-from one.runner_splash import SplashBackend, build_splash_body
+from one.runner_splash import SplashBackend, build_splash_body, http_error_event
 from one.supervisor import Runner, splash_runner_command
 
 FAKE_RUNNER = Path(__file__).resolve().parent / "fake_runner.py"
@@ -203,6 +203,32 @@ def test_splash_backend_streams_reasoning_content_tools_and_cache():
         {"id": "call_1", "type": "function", "function": {"name": "ping", "arguments": '{"x":1}'}}
     ]
     assert received[0]["model"] == "m"
+
+
+def test_splash_400_keeps_status_message_type_and_code():
+    body = json.dumps(
+        {
+            "error": {
+                "message": "prompt exceeds the context window: 103801 tokens > 102399 maximum input tokens",
+                "type": "invalid_request_error",
+                "code": "context_length_exceeded",
+            }
+        }
+    )
+    assert http_error_event("r", 400, body) == {
+        "event": "error",
+        "id": "r",
+        "status": 400,
+        "error": "prompt exceeds the context window: 103801 tokens > 102399 maximum input tokens",
+        "type": "invalid_request_error",
+        "code": "context_length_exceeded",
+    }
+    assert http_error_event("r", 400, "pas du json")["status"] == 400
+    assert http_error_event("r", 500, body) == {
+        "event": "error",
+        "id": "r",
+        "error": f"splash HTTP 500: {body}",
+    }
 
 
 def test_chat_and_anthropic_accept_presplit_splash_tokens():
