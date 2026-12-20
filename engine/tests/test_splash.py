@@ -420,3 +420,209 @@ def test_splash_death_is_published_and_requests_get_503(fake_splash, serve):
         assert (code, payload["error"]["type"]) == (503, "no_model_loaded")
     finally:
         runner.stop()
+
+
+# --- recette splash.json ---------------------------------------------------------------------------
+
+# Recette validee a la main sur un Mac mini M6 16 Go (Splash 1.8.2, 2026-12-19) : options de `splash serve`
+# hors `--model`, `--host`, `--port` et `--no-webui` (fixes par le pont), dans l'ordre de la reference.
+QWEN4_HUB = "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS"
+QWEN4_SERVE = [
+    "--max-context",
+    "47K",
+    "--language-only",
+    "--max-concurrent-requests",
+    "1",
+    "--reasoning-effort",
+    "none",
+    "--kv-format",
+    "nvfp4",
+    "--state-format",
+    "bf16",
+    "--ple-memory",
+    "64M",
+    "--max-cache-disk",
+    "0",
+]
+QWEN4_REFERENCE = [
+    "serve", "--model", QWEN4_HUB, "--host", "0.0.0.0", "--port", "8000", "--no-webui", *QWEN4_SERVE,
+]  # fmt: skip
+
+
+def _make_recipe(folder: Path, recipe: dict) -> Path:
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / splash.RECIPE_FILE).write_text(json.dumps(recipe), encoding="utf-8")
+    return folder
+
+
+def _without(cmd: list[str], *options: str) -> list[str]:
+    """`cmd` sans les options nommees ni leur valeur."""
+    out: list[str] = []
+    skip = False
+    for arg in cmd:
+        if skip:
+            skip = False
+        elif arg in options:
+            skip = True
+        else:
+            out.append(arg)
+    return out
+
+
+def test_hub_recipe_builds_the_reference_splash_command(tmp_path):
+    folder = _make_recipe(tmp_path / "Qwen4-35B-A3B-GGUF", {"model": QWEN4_HUB, "serve": QWEN4_SERVE})
+    recipe = splash.read_recipe(folder)
+    backend = SplashBackend(
+        "/opt/splash", str(folder), "Qwen4-35B-A3B-GGUF", None,
+        cache_dir=str(tmp_path / "cache"), cache_size="16G", max_concurrent=4, recipe=recipe,
+    )  # fmt: skip
+    cmd = backend._build_command(8000)
+
+    assert cmd[0] == "/opt/splash"
+    # La ligne de reference, au loopback du pont pres (hote, port, cle, liberation au repos).
+    assert _without(cmd[1:], "--host", "--port", "--api-key", "--idle-release") == _without(
+        QWEN4_REFERENCE, "--host", "--port"
+    )
+    assert cmd[cmd.index("--host") + 1] == "127.0.0.1"
+    # Une seule concurrence (celle de la recette), aucun cache SSD, ni poids ni brouillon locaux.
+    assert cmd.count("--max-concurrent-requests") == 1 and cmd.count("--max-cache-disk") == 1
+    for absent in ("--model-dir", "--draft-model", "--persistent-cache", "--cache-dir"):
+        assert absent not in cmd
+    # Splash repond sous l'id du Hub : c'est lui que le pont lui demande.
+    assert build_splash_body({"messages": []}, backend.model_id)["model"] == QWEN4_HUB
+
+
+def test_local_model_without_recipe_keeps_its_command(tmp_path):
+    backend = SplashBackend(
+        "/opt/splash", "/models/m", "m", "/drafts/d",
+        cache_dir=str(tmp_path / "cache"), cache_size="16G", max_concurrent=4,
+    )  # fmt: skip
+    backend.api_key = "k"
+    assert backend._build_command(9) == [
+        "/opt/splash", "serve", "--model", "m", "--model-dir", "/models/m", "--draft-model", "/drafts/d",
+        "--host", "127.0.0.1", "--port", "9", "--api-key", "k", "--idle-release", "off", "--no-webui",
+        "--max-concurrent-requests", "4",
+        "--persistent-cache", "--cache-dir", str(tmp_path / "cache"), "--max-cache-disk", "16G",
+    ]  # fmt: skip
+    no_cache = SplashBackend("/opt/splash", "/models/m", "m", "/drafts/d", cache_size="0")
+    assert no_cache._build_command(9)[-2:] == ["--max-cache-disk", "0"]
+
+
+def test_local_model_recipe_adds_its_options(tmp_path):
+    folder = _make_recipe(tmp_path / "m", {"serve": ["--max-context", "64K"]})
+    backend = SplashBackend("/opt/splash", str(folder), "m", "/drafts/d", recipe=splash.read_recipe(folder))
+    cmd = backend._build_command(9)
+    assert cmd[2:8] == ["--model", "m", "--model-dir", str(folder), "--draft-model", "/drafts/d"]
+    assert cmd[-2:] == ["--max-context", "64K"]
+    assert cmd[cmd.index("--max-concurrent-requests") + 1] == "4"
+
+
+def test_recipe_refusals(tmp_path):
+    def refused(recipe: object) -> str:
+        folder = tmp_path / f"r{len(list(tmp_path.iterdir()))}"
+        folder.mkdir()
+        (folder / splash.RECIPE_FILE).write_text(json.dumps(recipe), encoding="utf-8")
+        try:
+            splash.read_recipe(folder)
+        except splash.RecipeError as err:
+            return str(err)
+        raise AssertionError(f"recette acceptee : {recipe}")
+
+    assert "--port" in refused({"serve": ["--port", "8000"]})
+    assert "--model-dir" in refused({"serve": ["--model-dir=/x"]})
+    assert "--max-concurrent-requests" in refused({"serve": ["--max-concurrent-requests", "deux"]})
+    assert "OWNER/REPO" in refused({"model": "qwen4"})
+    assert '"serve"' in refused({"serve": "--language-only"})
+    assert '"model" et "serve"' in refused({"modele": QWEN4_HUB})
+    assert splash.read_recipe(tmp_path / "absent") is None
+    assert splash.SplashRecipe(serve_args=("--max-concurrent-requests=2",)).slots == 2
+
+
+def test_hub_recipe_resolves_without_weights_family_or_draft(tmp_path):
+    models_root = tmp_path / "models"
+    recipe = {"model": QWEN4_HUB, "serve": QWEN4_SERVE}
+    folder = _make_recipe(models_root / "unsloth" / "Qwen4-35B-A3B-GGUF", recipe)
+    launcher = _make_executable(tmp_path / "splash")
+
+    target = splash.resolve_target(folder, models_root, launcher=launcher)
+    assert target is not None
+    assert (target.family, target.draft_dir, target.slots) == (None, None, 1)
+    assert target.recipe.hub_model == QWEN4_HUB
+    # La recette seule fait un modele de la liste : le master la propage aux replicas comme tout modele.
+    from one import models
+
+    assert [item["id"] for item in models.scan(models_root)] == ["unsloth/Qwen4-35B-A3B-GGUF"]
+
+    model_id = "unsloth/Qwen4-35B-A3B-GGUF"
+    cmd, env = splash_runner_command(sys.executable, folder, model_id, launcher, None, slots=target.slots)
+    assert "RUNNER_DRAFT_MODEL" not in env
+    assert Runner(cmd, env).slots == 1
+
+
+def test_engine_loads_a_hub_recipe_through_splash_or_refuses_it(tmp_path):
+    models_root = tmp_path / "models"
+    _make_recipe(models_root / "qwen4", {"model": QWEN4_HUB, "serve": QWEN4_SERVE})
+    launcher = _make_executable(tmp_path / "splash")
+    calls: list[splash.SplashTarget] = []
+
+    def splash_factory(_path: str, _model_id: str, target: splash.SplashTarget) -> Runner:
+        calls.append(target)
+        return Runner([sys.executable, str(FAKE_RUNNER), "gen"], {"RUNNER_SLOTS": str(target.slots)})
+
+    def make(resolver) -> Engine:
+        return Engine(
+            Config(models_dir=models_root),
+            runner_factory=lambda _p: Runner([sys.executable, str(FAKE_RUNNER), "gen"], {}),
+            splash_runner_factory=splash_factory,
+            splash_resolver=resolver,
+            ram_bytes=lambda: 16 * 1024**3,
+        )
+
+    engine = make(lambda path, models_dir: splash.resolve_target(path, models_dir, launcher=launcher))
+    try:
+        engine.load("qwen4")
+        assert engine.wait_loaded(10)
+        assert engine.runner is not None and engine.runner.slots == 1
+        assert calls[0].recipe.hub_model == QWEN4_HUB
+    finally:
+        engine.shutdown()
+
+    from one.app import SplashRecipeRefused
+
+    for resolver in (
+        lambda _path, _models_dir: None,  # Splash absent de ce Mac
+        lambda _path, _models_dir: (_ for _ in ()).throw(splash.RecipeError("recette fausse")),
+    ):
+        engine = make(resolver)
+        try:
+            try:
+                engine.load("qwen4")
+            except SplashRecipeRefused:
+                pass
+            else:
+                raise AssertionError("chargement accepte")
+        finally:
+            engine.shutdown()
+
+
+def test_runner_starts_splash_on_a_hub_recipe_without_draft(tmp_path):
+    folder = _make_recipe(tmp_path / "qwen4", {"model": QWEN4_HUB, "serve": QWEN4_SERVE})
+    argv_file = tmp_path / "argv.json"
+    fake = Path(__file__).resolve().parent / "fake_splash.py"
+    record = f'import json, sys; json.dump(sys.argv[1:], open("{argv_file}", "w"))'
+    launcher = _make_executable(
+        tmp_path / "splash",
+        f'#!/bin/sh\n"{sys.executable}" -c \'{record}\' "$@"\nexec "{sys.executable}" "{fake}" "$@"\n',
+    )
+    cmd, env = splash_runner_command(sys.executable, folder, "qwen4", launcher, None, slots=1)
+    runner = Runner(cmd, {**env, "FAKE_SPLASH_PIDS": str(tmp_path / "pids")})
+    runner.start(20)
+    try:
+        assert runner.state == "ready", runner.error
+        assert _gen(runner, "a")[-1]["event"] == "done"
+        argv = json.loads(argv_file.read_text(encoding="utf-8"))
+        assert _without(argv, "--host", "--port", "--api-key", "--idle-release") == _without(
+            QWEN4_REFERENCE, "--host", "--port"
+        )
+    finally:
+        runner.stop()

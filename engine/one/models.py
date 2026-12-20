@@ -87,6 +87,9 @@ def folder_size(path: Path) -> int:
 
 
 def _is_model_dir(folder: Path) -> bool:
+    # Recette Splash seule (`splash.json`, modele du Hub) : un modele que Splash sert sans poids locaux.
+    if (folder / "splash.json").is_file() and not (folder / "config.json").is_file():
+        return True
     if not (folder / "config.json").is_file():
         return False
     return any(_visible(entry.name) and entry.is_file() for entry in folder.glob("*.safetensors"))

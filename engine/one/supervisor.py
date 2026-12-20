@@ -96,12 +96,16 @@ def splash_runner_command(
     model_path: str | Path,
     model_id: str,
     splash_bin: str | Path,
-    draft_path: str | Path,
+    draft_path: str | Path | None,
     cache_dir: str | Path | None = None,
     cache_size: str = "16G",
     slots: int = 4,
 ) -> tuple[list[str], dict[str, str]]:
-    """Commande et environnement du runner Splash (`SPLASH_RUNNER`), avec cache SSD et concurrence."""
+    """Commande et environnement du runner Splash (`SPLASH_RUNNER`), avec cache SSD et concurrence.
+
+    `draft_path` est None pour un modele du Hub (recette `splash.json`) : Splash prend le brouillon de sa
+    famille.
+    """
     engine_root = str(Path(__file__).resolve().parents[1])
     existing_pp = os.environ.get("PYTHONPATH", "")
     pythonpath = f"{engine_root}{os.pathsep}{existing_pp}" if existing_pp else engine_root
@@ -109,12 +113,13 @@ def splash_runner_command(
         "RUNNER_MODEL": str(Path(model_path).expanduser().resolve()),
         "RUNNER_MODEL_ID": model_id,
         "RUNNER_SPLASH_BIN": str(Path(splash_bin).expanduser().resolve()),
-        "RUNNER_DRAFT_MODEL": str(Path(draft_path).expanduser().resolve()),
         "RUNNER_SPLASH_DISK": cache_size,
         "RUNNER_SLOTS": str(max(1, slots)),
         "HF_HUB_OFFLINE": "1",
         "PYTHONPATH": pythonpath,
     }
+    if draft_path is not None:
+        env["RUNNER_DRAFT_MODEL"] = str(Path(draft_path).expanduser().resolve())
     if cache_dir is not None:
         env["RUNNER_SPLASH_CACHE"] = str(Path(cache_dir).expanduser().resolve())
     return [str(python), str(SPLASH_RUNNER)], env

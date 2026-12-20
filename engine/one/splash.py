@@ -1,6 +1,15 @@
 """Detection du lanceur externe Splash, des familles prises en charge et de leurs brouillons DFlash2.
 
 Bibliotheque standard seule. Aucune requete reseau : tout se resout localement sur le disque.
+
+Recette : un dossier de modele peut porter `splash.json`, propriete du modele comme son drafter :
+
+    {"model": "OWNER/REPO[:VARIANT]", "serve": ["--max-context", "47K", "--language-only", ...]}
+
+`serve` : options ajoutees a `splash serve`, validees par Splash lui-meme (une option inconnue l'arrete au
+demarrage, avec son message). `model` (optionnel) : modele du Hub que Splash sert a la place des poids du
+dossier, installe d'avance dans le cache Hugging Face du Mac (le runner tourne hors ligne) ; un GGUF se
+designe ainsi, avec sa variante apres `:`. Sans `model`, Splash sert les poids MLX du dossier.
 """
 
 from __future__ import annotations
@@ -26,6 +35,13 @@ SPLASH_CACHE_SIZE_ENV = "ODYSSAI_ONE_SPLASH_CACHE_SIZE"
 DEFAULT_CACHE_SIZE = "16G"
 # Concurrence par defaut de Splash (`--max-concurrent-requests`).
 SPLASH_SLOTS = 4
+# Recette Splash d'un modele, dans son dossier.
+RECIPE_FILE = "splash.json"
+# Options que le pont fixe lui-meme : une recette ne les donne pas.
+BRIDGE_OPTIONS = frozenset({"--model", "--model-dir", "--draft-model", "--host", "--port", "--api-key"})
+# Options du cache SSD : une recette qui en donne une regle seule le cache.
+CACHE_OPTIONS = frozenset({"--max-cache-disk", "--persistent-cache", "--cache-dir"})
+CONCURRENCY_OPTION = "--max-concurrent-requests"
 
 DISABLED_VALUES = frozenset({"0", "off", "false", "no", "none"})
 DEFAULT_LAUNCHER_PATHS = (
@@ -48,13 +64,83 @@ FAMILY_DRAFTS: dict[str, tuple[str, ...]] = {
 _ROOT_RE = re.compile(r'ROOT=["\']([^"\']+)["\']')
 
 
+class RecipeError(ValueError):
+    """`splash.json` illisible ou contraire au pont. Le message est pour le client."""
+
+
+def option_name(arg: str) -> str | None:
+    """Nom d'une option (`--x` de `--x` ou `--x=v`), None pour une valeur."""
+    return arg.split("=", 1)[0] if arg.startswith("--") else None
+
+
+@dataclass(frozen=True)
+class SplashRecipe:
+    """Recette `splash.json` d'un modele : modele du Hub (ou None) et options de `splash serve`."""
+
+    hub_model: str | None = None
+    serve_args: tuple[str, ...] = ()
+
+    def names(self) -> set[str]:
+        return {name for name in map(option_name, self.serve_args) if name}
+
+    @property
+    def slots(self) -> int | None:
+        """Valeur de `--max-concurrent-requests` dans la recette, ou None."""
+        args = self.serve_args
+        for i, arg in enumerate(args):
+            if arg == CONCURRENCY_OPTION and i + 1 < len(args):
+                return int(args[i + 1])
+            if arg.startswith(CONCURRENCY_OPTION + "="):
+                return int(arg.split("=", 1)[1])
+        return None
+
+
+def read_recipe(model_dir: Path) -> SplashRecipe | None:
+    """Recette `splash.json` de `model_dir`, None sans fichier. Leve RecipeError si elle est fausse."""
+    path = Path(model_dir) / RECIPE_FILE
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as err:
+        raise RecipeError(f"{RECIPE_FILE} illisible : {err}") from None
+    if not isinstance(data, dict) or set(data) - {"model", "serve"}:
+        raise RecipeError(f'{RECIPE_FILE} : un objet avec "model" et "serve" seulement')
+    hub = data.get("model")
+    if hub is not None and not (isinstance(hub, str) and "/" in hub and " " not in hub):
+        raise RecipeError(f'{RECIPE_FILE} : "model" doit etre OWNER/REPO[:VARIANT]')
+    serve = data.get("serve", [])
+    if not isinstance(serve, list) or not all(isinstance(arg, str) and arg for arg in serve):
+        raise RecipeError(f'{RECIPE_FILE} : "serve" doit etre une liste de chaines')
+    recipe = SplashRecipe(hub_model=hub, serve_args=tuple(serve))
+    owned = sorted(recipe.names() & BRIDGE_OPTIONS)
+    if owned:
+        raise RecipeError(f"{RECIPE_FILE} : options fixees par le pont, interdites ici : {', '.join(owned)}")
+    try:
+        slots = recipe.slots
+    except ValueError:
+        slots = 0
+    if CONCURRENCY_OPTION in recipe.names() and (slots is None or slots < 1):
+        raise RecipeError(f"{RECIPE_FILE} : {CONCURRENCY_OPTION} attend un entier >= 1")
+    return recipe
+
+
 @dataclass(frozen=True)
 class SplashTarget:
-    """Resolution complete pour charger un modele local via Splash."""
+    """Resolution complete pour charger un modele via Splash.
+
+    `family` et `draft_dir` sont None pour un modele du Hub (`recipe.hub_model`) : Splash les resout.
+    """
 
     launcher: Path
-    family: str
-    draft_dir: Path
+    family: str | None
+    draft_dir: Path | None
+    recipe: SplashRecipe = SplashRecipe()
+
+    @property
+    def slots(self) -> int:
+        """Requetes menees de front : celles de la recette, sinon `SPLASH_SLOTS`."""
+        return self.recipe.slots or SPLASH_SLOTS
 
 
 def _env_map(env: Mapping[str, str] | None) -> Mapping[str, str]:
@@ -251,14 +337,20 @@ def resolve_target(
     launcher: Path | None = None,
     env: Mapping[str, str] | None = None,
 ) -> SplashTarget | None:
-    """Rend un `SplashTarget` si Splash sait servir `model_dir` hors-ligne, sinon None."""
+    """Rend un `SplashTarget` si Splash sait servir `model_dir` hors-ligne, sinon None.
+
+    Leve RecipeError si le dossier porte une recette `splash.json` fausse.
+    """
     exe = launcher if launcher is not None else find_launcher(env)
     if exe is None:
         return None
+    recipe = read_recipe(Path(model_dir))
+    if recipe is not None and recipe.hub_model is not None:
+        return SplashTarget(launcher=exe, family=None, draft_dir=None, recipe=recipe)
     family = detect_family(Path(model_dir), exe)
     if family is None:
         return None
     draft = find_draft(Path(model_dir), family, models_dir=models_dir, env=env)
     if draft is None:
         return None
-    return SplashTarget(launcher=exe, family=family, draft_dir=draft)
+    return SplashTarget(launcher=exe, family=family, draft_dir=draft, recipe=recipe or SplashRecipe())

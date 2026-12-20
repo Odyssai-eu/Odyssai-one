@@ -188,6 +188,12 @@ class CompressedTensorsRefused(LoadRefused):
     type = "compressed_tensors_refused"
 
 
+class SplashRecipeRefused(LoadRefused):
+    """Recette `splash.json` du modele fausse, ou modele sans poids locaux (Splash seul) sans Splash."""
+
+    type = "splash_recipe_refused"
+
+
 class DecisionModelLoaded(Exception):
     """Inference de generation demandee en mode decision (modele charge ou non). Renvoyee en 400."""
 
@@ -296,7 +302,7 @@ def _default_splash_runner_factory(path: str, model_id: str, target: splash.Spla
             target.draft_dir,
             cache_dir=splash.default_cache_dir(),
             cache_size=splash.default_cache_size(),
-            slots=splash.SPLASH_SLOTS,
+            slots=target.slots,
         )
     )
 
@@ -1154,9 +1160,18 @@ class Engine:
             if self._loading:
                 raise Busy("un chargement est deja en cours")
         decision_target = self._decision_target(path)
-        splash_target = (
-            self._splash_resolver(path, self.config.models_dir) if decision_target is None else None
-        )
+        try:
+            splash_target = (
+                self._splash_resolver(path, self.config.models_dir) if decision_target is None else None
+            )
+        except splash.RecipeError as err:
+            raise SplashRecipeRefused(str(err)) from None
+        splash_only = (path / splash.RECIPE_FILE).is_file() and not (path / "config.json").is_file()
+        if decision_target is None and splash_target is None and splash_only:
+            raise SplashRecipeRefused(
+                f"ce modèle n'a pas de poids locaux ({splash.RECIPE_FILE}) : "
+                "il exige Splash, introuvable sur ce Mac"
+            )
         if splash_target is None:
             refusal = models.compressed_tensors_refusal(path)
             if refusal is not None:
@@ -1219,7 +1234,7 @@ class Engine:
             if batch_ignored:
                 detail["batch"] = "ignoré : mlx-lm ne connaît pas ce type de modèle"
             if splash_target is not None:
-                detail["backend"] = f"splash ({splash_target.family})"
+                detail["backend"] = f"splash ({splash_target.family or splash_target.recipe.hub_model})"
             self.activity.add("load", detail)
             self._thread = threading.Thread(
                 target=self._load_worker,

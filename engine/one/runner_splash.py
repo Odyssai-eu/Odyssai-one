@@ -8,11 +8,16 @@ arrete proprement le groupe Splash sur `stop` ou fin de stdin.
 Le runner ne survit pas a Splash : si `splash serve` meurt en service, il sort aussitot en code 1. Le
 superviseur traite alors cette fin comme celle de tout autre runner.
 
+La recette `splash.json` du dossier du modele (voir `one.splash`) ajoute ses options a `splash serve` et peut
+nommer un modele du Hub, que Splash sert alors a la place des poids du dossier, sans `--model-dir` ni
+`--draft-model`. Si elle donne `--max-concurrent-requests` ou une option du cache SSD, elle remplace la valeur
+du pont.
+
 Environnement :
     RUNNER_MODEL          dossier local du modele (requis)
     RUNNER_MODEL_ID       identifiant expose a Splash (defaut : nom du dossier)
     RUNNER_SPLASH_BIN     chemin du lanceur `splash` (requis)
-    RUNNER_DRAFT_MODEL    dossier local du brouillon DFlash2 (requis)
+    RUNNER_DRAFT_MODEL    dossier local du brouillon DFlash2 (requis sans modele du Hub)
     RUNNER_SPLASH_CACHE   dossier du cache SSD persistant (optionnel)
     RUNNER_SPLASH_DISK    plafond disque du cache SSD, ex. `16G` ou `0` (defaut : `16G`)
     RUNNER_SLOTS          requetes concurrentes max passees a Splash (defaut : 4)
@@ -34,7 +39,15 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from one.splash import DEFAULT_CACHE_SIZE, SPLASH_SLOTS
+from one.splash import (
+    CACHE_OPTIONS,
+    CONCURRENCY_OPTION,
+    DEFAULT_CACHE_SIZE,
+    SPLASH_SLOTS,
+    RecipeError,
+    SplashRecipe,
+    read_recipe,
+)
 
 # Delai d'attente maximal pour que Splash termine son echauffement (secondes).
 STARTUP_WAIT_S = 540.0
@@ -124,14 +137,17 @@ class SplashBackend:
         splash_bin: str,
         model_path: str,
         model_id: str,
-        draft_path: str,
+        draft_path: str | None,
         cache_dir: str | None = None,
         cache_size: str = DEFAULT_CACHE_SIZE,
         max_concurrent: int = SPLASH_SLOTS,
+        recipe: SplashRecipe | None = None,
     ):
         self.splash_bin = splash_bin
         self.model_path = model_path
-        self.model_id = model_id
+        self.recipe = recipe = recipe or SplashRecipe()
+        # Splash repond sous l'id qu'il sert : celui du Hub, ou celui passe avec `--model-dir`.
+        self.model_id = recipe.hub_model or model_id
         self.draft_path = draft_path
         self.cache_dir = cache_dir
         self.cache_size = cache_size
@@ -147,28 +163,28 @@ class SplashBackend:
         self._cancelled: set[str] = set()
 
     def _build_command(self, port: int) -> list[str]:
-        cmd = [
-            self.splash_bin,
-            "serve",
-            "--model",
-            self.model_id,
-            "--model-dir",
-            self.model_path,
-            "--draft-model",
-            self.draft_path,
-            "--host",
-            "127.0.0.1",
-            "--port",
-            str(port),
-            "--api-key",
-            self.api_key,
-            "--idle-release",
-            "off",
-            "--no-webui",
-            "--max-concurrent-requests",
-            str(self.max_concurrent),
-        ]
-        if self.cache_size == "0":
+        cmd = [self.splash_bin, "serve", "--model", self.model_id]
+        if self.recipe.hub_model is None:
+            cmd.extend(["--model-dir", self.model_path, "--draft-model", str(self.draft_path)])
+        cmd.extend(
+            [
+                "--host",
+                "127.0.0.1",
+                "--port",
+                str(port),
+                "--api-key",
+                self.api_key,
+                "--idle-release",
+                "off",
+                "--no-webui",
+            ]
+        )
+        names = self.recipe.names()
+        if CONCURRENCY_OPTION not in names:
+            cmd.extend([CONCURRENCY_OPTION, str(self.max_concurrent)])
+        if names & CACHE_OPTIONS:
+            pass  # la recette regle seule le cache SSD
+        elif self.cache_size == "0":
             cmd.extend(["--max-cache-disk", "0"])
         elif self.cache_dir:
             Path(self.cache_dir).mkdir(parents=True, exist_ok=True)
@@ -181,6 +197,7 @@ class SplashBackend:
                     self.cache_size,
                 ]
             )
+        cmd.extend(self.recipe.serve_args)
         return cmd
 
     def _drain_logs(self, proc: subprocess.Popen[str], stderr) -> None:
@@ -488,7 +505,12 @@ def main() -> int:
     if not splash_bin or not Path(splash_bin).is_file():
         sys.stderr.write(f"runner_splash: RUNNER_SPLASH_BIN invalide : {splash_bin!r}\n")
         return 2
-    if not draft_path or not Path(draft_path).is_dir():
+    try:
+        recipe = read_recipe(Path(model_path)) or SplashRecipe()
+    except RecipeError as err:
+        sys.stderr.write(f"runner_splash: {err}\n")
+        return 2
+    if recipe.hub_model is None and (not draft_path or not Path(draft_path).is_dir()):
         sys.stderr.write(f"runner_splash: RUNNER_DRAFT_MODEL invalide : {draft_path!r}\n")
         return 2
 
@@ -508,10 +530,11 @@ def main() -> int:
         splash_bin=splash_bin,
         model_path=model_path,
         model_id=model_id,
-        draft_path=draft_path,
+        draft_path=draft_path or None,
         cache_dir=cache_dir,
         cache_size=cache_size,
         max_concurrent=slots,
+        recipe=recipe,
     )
     return serve(backend, sys.stdin, protocole, sys.stderr)
 
