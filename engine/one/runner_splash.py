@@ -453,13 +453,32 @@ class SplashBackend:
         emit(done)
 
 
+class Terminated(BaseException):
+    """SIGTERM recu : sort de `serve` par son `finally`, qui arrete Splash."""
+
+
+def _on_sigterm(signum, frame) -> None:
+    # Quitter l'app envoie SIGTERM au serveur et a ses sous-processus (`Process.terminate`), donc ici.
+    # Splash vit dans son propre groupe : sans cet arret il resterait orphelin, le modele en memoire.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)  # un second SIGTERM n'interrompt pas l'arret
+    raise Terminated
+
+
 def serve(backend: SplashBackend, stdin, stdout, stderr) -> int:
-    """Demarre Splash, sert les commandes JSONL en parallele, puis arrete Splash proprement."""
+    """Demarre Splash, sert les commandes JSONL en parallele, puis arrete Splash proprement, y compris
+    sur `Terminated` (SIGTERM, voir `main`)."""
     out_lock = threading.Lock()
 
     def emit(event: dict) -> None:
         _emit(stdout, out_lock, event)
 
+    try:
+        return _serve(backend, stdin, emit, stderr)
+    finally:
+        backend.stop()
+
+
+def _serve(backend: SplashBackend, stdin, emit, stderr) -> int:
     try:
         load_s = backend.start(stderr)
     except Exception as err:
@@ -559,7 +578,11 @@ def main() -> int:
         max_concurrent=slots,
         recipe=recipe,
     )
-    return serve(backend, sys.stdin, protocole, sys.stderr)
+    signal.signal(signal.SIGTERM, _on_sigterm)
+    try:
+        return serve(backend, sys.stdin, protocole, sys.stderr)
+    except Terminated:
+        return 0
 
 
 if __name__ == "__main__":

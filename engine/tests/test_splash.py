@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import signal
 import stat
 import sys
 import threading
@@ -425,6 +426,24 @@ def test_a_requested_stop_is_not_a_splash_death(fake_splash):
     assert runner.error is None
     assert runner.events[-1] == {"event": "bye"}
     _wait_until(lambda: _gone(server) and _gone(native), "groupe Splash arrete")
+
+
+def test_sigterm_to_the_runner_stops_splash_before_it_exits(fake_splash):
+    # Cas mesure le 2026-12-20 : quitter l'app envoie SIGTERM au serveur et a ses sous-processus
+    # (`Process.terminate`), donc au runner. Il doit arreter Splash, qui vit dans son propre groupe.
+    runner = fake_splash.runner()
+    runner.start(20)
+    server, native = fake_splash.pids()
+    proc = runner._proc
+    try:
+        os.kill(proc.pid, signal.SIGTERM)
+        proc.wait(timeout=20)
+        _wait_until(lambda: _gone(server) and _gone(native), "groupe Splash arrete")
+    finally:
+        for pid in (server, native):
+            if not _gone(pid):
+                os.kill(pid, signal.SIGKILL)
+        runner.stop()
 
 
 def test_splash_death_is_published_and_requests_get_503(fake_splash, serve):
