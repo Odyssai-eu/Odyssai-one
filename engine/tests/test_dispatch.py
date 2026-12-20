@@ -54,15 +54,26 @@ class Clock:
         return self.t
 
 
-def view(name: str, *, status: str = "ok", phase: str = "ready", queue: int = 0) -> dict:
-    return {"name": name, "host": "127.0.0.1", "port": 1, "status": status, "phase": phase, "queue": queue}
+def view(name: str, *, status: str = "ok", phase: str = "ready", queue: int = 0, slots=None) -> dict:
+    found = {"name": name, "host": "127.0.0.1", "port": 1, "status": status, "phase": phase, "queue": queue}
+    if slots is not None:
+        found["slots"] = slots
+    return found
 
 
-def make(replicas=(), local: bool = True, clock: Clock | None = None, ttl: float = 1800):
-    """Dispatcher sur une liste de replicas et un drapeau `local` modifiables (`state`)."""
+def make(
+    replicas=(), local: bool = True, clock: Clock | None = None, ttl: float = 1800, local_slots: int = 1
+):
+    """Dispatcher sur des replicas, un drapeau `local` et des places locales modifiables (`state`)."""
     clock = clock or Clock()
-    state = {"replicas": list(replicas), "local": local}
-    dispatcher = Dispatcher(lambda: state["replicas"], lambda: state["local"], affinity_ttl_s=ttl, now=clock)
+    state = {"replicas": list(replicas), "local": local, "local_slots": local_slots}
+    dispatcher = Dispatcher(
+        lambda: state["replicas"],
+        lambda: state["local"],
+        affinity_ttl_s=ttl,
+        now=clock,
+        local_slots=lambda: state["local_slots"],
+    )
     return dispatcher, state, clock
 
 
@@ -141,13 +152,36 @@ def test_claim_counts_the_choice_at_once():
     assert dispatcher.pick(None) == dispatcher.pick(None) == LOCAL
 
 
-def test_affinity_keeps_a_session_on_its_target_even_when_it_is_busier():
-    dispatcher, _, _ = make([view("A")])
+def test_affinity_keeps_a_session_on_its_target_while_it_has_a_free_slot():
+    dispatcher, _, _ = make([view("A")], local_slots=4)
     assert dispatcher.pick("s") == LOCAL
     dispatcher.begin(LOCAL)
     dispatcher.begin(LOCAL)
-    assert dispatcher.pick("s") == LOCAL
+    assert dispatcher.pick("s") == LOCAL  # 2 places sur 4 prises : la session reste, cache garde
     assert dispatcher.pick(None) == "A"
+
+
+def test_a_full_target_sends_its_session_to_a_free_one_and_the_session_follows():
+    # Cas mesure le 2026-12-20 : un replica a une place occupe par une longue generation, la meme
+    # session revient (client qui abandonne apres 600 s et rejoue) ; elle ne doit pas faire la queue.
+    dispatcher, _, _ = make([view("A", slots=1), view("B", slots=1)], local=False)
+    assert dispatcher.claim("s") == "A"
+    assert dispatcher.claim("s") == "B"  # A pleine : la requete part sur B
+    dispatcher.end("B", True)
+    assert dispatcher.pick("s") == "B"  # A toujours pleine, la session est restee attachee a B
+
+
+def test_a_replica_without_announced_slots_counts_one():
+    dispatcher, _, _ = make([view("A"), view("B")], local=False)
+    assert dispatcher.claim("s") == "A"
+    assert dispatcher.claim("s") == "B"
+
+
+def test_the_probed_queue_makes_a_replica_full():
+    dispatcher, state, _ = make([view("A", slots=2), view("B", slots=2)], local=False)
+    assert dispatcher.pick("s") == "A"
+    state["replicas"] = [view("A", slots=2, queue=2), view("B", slots=2)]
+    assert dispatcher.pick("s") == "B"
 
 
 def test_affinity_moves_when_its_target_is_no_longer_ready():
@@ -161,7 +195,7 @@ def test_affinity_moves_when_its_target_is_no_longer_ready():
 
 def test_affinity_expires_exactly_after_the_ttl_without_request():
     clock = Clock()
-    dispatcher, _, _ = make([view("A")], clock=clock)
+    dispatcher, _, _ = make([view("A")], clock=clock, local_slots=2)
     assert dispatcher.pick("s") == LOCAL
     dispatcher.begin(LOCAL)
     clock.t = 1799.0
@@ -172,7 +206,7 @@ def test_affinity_expires_exactly_after_the_ttl_without_request():
 
 def test_affinity_expires_at_exactly_one_ttl_without_request():
     clock = Clock()
-    dispatcher, _, _ = make([view("A")], clock=clock)
+    dispatcher, _, _ = make([view("A")], clock=clock, local_slots=2)
     assert dispatcher.pick("s") == LOCAL
     dispatcher.begin(LOCAL)
     clock.t = 1800.0
@@ -181,7 +215,7 @@ def test_affinity_expires_at_exactly_one_ttl_without_request():
 
 def test_affinity_refresh_is_sliding():
     clock = Clock()
-    dispatcher, _, _ = make([view("A")], clock=clock)
+    dispatcher, _, _ = make([view("A")], clock=clock, local_slots=2)
     assert dispatcher.pick("s") == LOCAL
     dispatcher.begin(LOCAL)
     clock.t = 1000.0
@@ -209,7 +243,7 @@ def test_forget_drops_the_affinities_pointing_to_a_target():
 
 
 def test_at_most_ten_thousand_sessions_and_the_oldest_is_evicted():
-    dispatcher, _, _ = make([view("A")])
+    dispatcher, _, _ = make([view("A")], local_slots=2)
     for index in range(10_001):
         assert dispatcher.pick(f"s{index}") == LOCAL
     dispatcher.begin(LOCAL)

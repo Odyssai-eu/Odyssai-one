@@ -27,7 +27,7 @@ from one.cluster_auth import signed_request
 # Echecs consecutifs avant qu'un replica passe `unreachable`.
 UNREACHABLE_AFTER = 3
 # Champs de l'etat recopies depuis `/cluster/state`.
-STATE_FIELDS = ("runner", "model", "batch", "queue", "tps", "free_disk_bytes", "ram_bytes", "tokens")
+STATE_FIELDS = ("runner", "model", "batch", "queue", "slots", "tps", "free_disk_bytes", "ram_bytes", "tokens")
 # Attente maximale de `stop()`. Une passe deja en cours finit en arriere-plan (thread daemon).
 STOP_WAIT_S = 0.9
 POLL_THREAD_NAME = "replica-poll"

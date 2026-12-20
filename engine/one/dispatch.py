@@ -41,9 +41,13 @@ def _count(value: Any) -> int:
 class Dispatcher:
     """Choisit la cible de chaque requete. Sur entre threads.
 
-    `replicas()` rend les elements de `Registry.list()`. `local_ready()` dit si le runner du master sert.
-    `now` est l'horloge monotone (injectable pour les tests) ; l'affinite expire `affinity_ttl_s` apres la
-    derniere requete d'une session.
+    `replicas()` rend les elements de `Registry.list()`. `local_ready()` dit si le runner du master sert, et
+    `local_slots()` combien de requetes il mene de front. `now` est l'horloge monotone (injectable pour les
+    tests) ; l'affinite expire `affinity_ttl_s` apres la derniere requete d'une session.
+
+    Affinite : une session garde sa cible tant que celle-ci a une place libre (charge < places). Pleine,
+    la requete va a la cible la moins chargee et la session s'y attache : une requete n'attend jamais
+    derriere une longue generation pendant qu'une autre cible est libre.
     """
 
     def __init__(
@@ -51,10 +55,12 @@ class Dispatcher:
         replicas: Callable[[], list[dict]],
         local_ready: Callable[[], bool],
         affinity_ttl_s: float = 1800,
+        local_slots: Callable[[], int] = lambda: 1,
         now: Callable[[], float] = time.monotonic,
     ):
         self._replicas = replicas
         self._local_ready = local_ready
+        self._local_slots = local_slots
         self._ttl = affinity_ttl_s
         self._now = now
         self._lock = threading.Lock()
@@ -66,6 +72,14 @@ class Dispatcher:
         self._affinity: OrderedDict[str, tuple[str, float]] = OrderedDict()
 
     # --- lecture de l'etat des cibles ---------------------------------------------------------------
+
+    def _slots(self) -> dict[str, int]:
+        """Places de chaque cible : celles du runner du master, celles annoncees par chaque replica (1 si
+        le replica n'en annonce pas)."""
+        slots = {LOCAL: max(1, _count(self._local_slots()))}
+        for view in self._replicas():
+            slots[view["name"]] = max(1, _count(view.get("slots")))
+        return slots
 
     def _snapshot(self) -> tuple[dict[str, int], dict[str, int]]:
         """(cibles eligibles -> queue sondee, queue sondee de chaque replica connu).
@@ -96,23 +110,31 @@ class Dispatcher:
             self._affinity.popitem(last=False)
 
     def _choose_locked(
-        self, bases: dict[str, int], session_id: str | None, exclude: frozenset[str], now: float
+        self,
+        bases: dict[str, int],
+        slots: dict[str, int],
+        session_id: str | None,
+        exclude: frozenset[str],
+        now: float,
     ) -> str | None:
-        """Choisit la cible parmi `bases` (cible -> queue sondee). Sous `_lock`."""
+        """Choisit la cible parmi `bases` (cible -> queue sondee), `slots` donnant les places de chacune.
+        Sous `_lock`."""
         self._purge_locked(now)
+
+        def load(name: str) -> int:
+            return self._inflight.get(name, 0) + bases[name]
+
         target = None
         if session_id is not None:
             held = self._affinity.get(session_id)
             if held is not None and held[0] in bases and held[0] not in exclude:
-                target = held[0]
+                if load(held[0]) < slots.get(held[0], 1):
+                    target = held[0]
         if target is None:
             options = [name for name in bases if name not in exclude]
             if not options:
                 return None
-            target = min(
-                options,
-                key=lambda name: (self._inflight.get(name, 0) + bases[name], name != LOCAL, name),
-            )
+            target = min(options, key=lambda name: (load(name), name != LOCAL, name))
         if session_id is not None:
             self._affinity[session_id] = (target, now + self._ttl)
             self._affinity.move_to_end(session_id)
@@ -122,15 +144,17 @@ class Dispatcher:
     def pick(self, session_id: str | None, exclude: frozenset[str] = frozenset()) -> str | None:
         """Cible d'une requete, sans rien compter. `None` si aucune cible n'est eligible."""
         bases, _ = self._snapshot()
+        slots = self._slots()
         with self._lock:
-            return self._choose_locked(bases, session_id, exclude, self._now())
+            return self._choose_locked(bases, slots, session_id, exclude, self._now())
 
     def claim(self, session_id: str | None, exclude: frozenset[str] = frozenset()) -> str | None:
         """`pick` et `begin` en un seul geste, sous le verrou : deux requetes simultanees ne tombent pas
         sur la meme cible avant que la charge de la premiere ne soit comptee. A terminer par `end`."""
         bases, _ = self._snapshot()
+        slots = self._slots()
         with self._lock:
-            target = self._choose_locked(bases, session_id, exclude, self._now())
+            target = self._choose_locked(bases, slots, session_id, exclude, self._now())
             if target is not None:
                 self._inflight[target] = self._inflight.get(target, 0) + 1
             return target

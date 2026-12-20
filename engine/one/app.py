@@ -437,7 +437,7 @@ class Engine:
             load_timeout_s=fleet_load_timeout_s,
         )
         # Repartit l'inference entre le runner local et les replicas prets (voir `dispatching`).
-        self.dispatcher = Dispatcher(self.replicas.list, lambda: self.loaded())
+        self.dispatcher = Dispatcher(self.replicas.list, lambda: self.loaded(), local_slots=self.runner_slots)
         # Delai de lecture entre deux blocs relayes depuis un replica (la connexion a son propre delai).
         self.relay_timeout_s = relay_timeout_s
         # Modeles de decision : interpreteur par jeu de paquets (`install` de la sonde), fabrique du serveur,
@@ -507,6 +507,11 @@ class Engine:
             and self.embeddings_id is not None
         )
 
+    def runner_slots(self) -> int:
+        """Requetes que le runner mene de front (1 sans runner)."""
+        slots = getattr(self.runner, "slots", 1)
+        return slots if type(slots) is int and slots >= 1 else 1
+
     def state(self) -> dict:
         runner = self.runner
         return {
@@ -518,6 +523,7 @@ class Engine:
             "model": self.model_id,
             "vision": self.vision,
             "queue": (runner.queue_depth if runner is not None else 0) + self._decide_pending,
+            "slots": self.runner_slots(),
             "tps": runner.last_tps if runner is not None else None,
             "error": self.error or (runner.error if isinstance(runner, Runner) else None),
             "restart_required": self.restart_required(),
