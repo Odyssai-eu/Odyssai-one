@@ -1,4 +1,4 @@
-"""Compteur de jetons du noeud : depuis le chargement, total sur disque, bloc `tokens` de `/v1/status`."""
+"""Node token counter: since load, total on disk, `tokens` block of `/v1/status`."""
 
 import json
 import urllib.request
@@ -20,14 +20,14 @@ def call(url: str, payload=None) -> dict:
 
 def chat(base: str, n_tokens: int, prompt_tokens: int) -> dict:
     session = "test:" + json.dumps({"n_tokens": n_tokens, "prompt_tokens": prompt_tokens})
-    messages = [{"role": "user", "content": "salut"}]
+    messages = [{"role": "user", "content": "hello"}]
     return call(base + "/v1/chat/completions", {"model": "m", "messages": messages, "session_id": session})
 
 
 def test_meter_counts_load_and_odo():
     meter = TokenMeter()
     meter.count_done({"event": "done", "prompt_tokens": 11, "ntoks": 4})
-    meter.count_done({"event": "done", "prompt_tokens": 5})  # embeddings : rien ne sort
+    meter.count_done({"event": "done", "prompt_tokens": 5})  # embeddings: nothing comes out
     meter.count_usage({"input_tokens": 3, "output_tokens": 0})
     assert meter.state() == {"since_load": {"in": 19, "out": 4}, "odo": {"in": 19, "out": 4}}
 
@@ -60,10 +60,10 @@ def test_odo_survives_a_restart(tmp_path):
 
 def test_unreadable_file_is_set_aside_not_overwritten(tmp_path):
     path = tmp_path / FILE_NAME
-    path.write_text("{pas du json", encoding="utf-8")
+    path.write_text("{not json", encoding="utf-8")
     meter = TokenMeter(path)
     assert meter.state()["odo"] == ZERO
-    assert (tmp_path / "tokens.json.illisible").read_text(encoding="utf-8") == "{pas du json"
+    assert (tmp_path / "tokens.json.unreadable").read_text(encoding="utf-8") == "{not json"
 
 
 def test_status_carries_the_tokens_of_served_requests(runner, serve, tmp_path):
@@ -75,5 +75,5 @@ def test_status_carries_the_tokens_of_served_requests(runner, serve, tmp_path):
     expected = {"in": 14, "out": 6}
     assert call(base + "/v1/status")["tokens"] == {"since_load": expected, "odo": expected}
     assert json.loads((tmp_path / FILE_NAME).read_text()) == expected
-    # `/admin/state` ne change pas : le compteur n'est montre que par `/v1/status`.
+    # `/admin/state` does not change: the counter is only shown by `/v1/status`.
     assert "tokens" not in call(base + "/admin/state")

@@ -1,15 +1,15 @@
-"""Runner Neutrino-2 : pont JSONL (protocole Odyssai-one) vers le serveur externe `fermion serve neutrino-2`.
+"""Neutrino-2 runner: JSONL bridge (Odyssai-one protocol) to the external server `fermion serve neutrino-2`.
 
-Bibliotheque standard seule. Reutilise le pont de `runner_splash` (sous-processus dans son groupe, relais SSE,
-arret du groupe, SIGTERM) ; seules la commande, l'environnement et l'evenement `ready` changent.
+Standard library only. Reuses the `runner_splash` bridge (subprocess in its own group, SSE relay,
+group shutdown, SIGTERM); only the command, the environment and the `ready` event change.
 
-Environnement :
-    RUNNER_MODEL          dossier local du modele (requis)
-    RUNNER_MODEL_ID       identifiant expose a fermion (defaut : nom du dossier)
-    RUNNER_FERMION_BIN    chemin du lanceur `fermion` (requis)
-    RUNNER_WEIGHTS        fichier des poids `neutrino-2-mac.weights` (requis)
-    RUNNER_DRAFT_MODEL    fichier du brouillon (optionnel ; sans lui, fermion tourne avec --no-spec)
-    RUNNER_FERMION_HOME   dossier d'etat de fermion (requis, cree au besoin)
+Environment:
+    RUNNER_MODEL          local model folder (required)
+    RUNNER_MODEL_ID       identifier exposed to fermion (default: folder name)
+    RUNNER_FERMION_BIN    path to the `fermion` launcher (required)
+    RUNNER_WEIGHTS        weights file `neutrino-2-mac.weights` (required)
+    RUNNER_DRAFT_MODEL    draft file (optional; without it, fermion runs with --no-spec)
+    RUNNER_FERMION_HOME   fermion state folder (required, created if needed)
 """
 
 from __future__ import annotations
@@ -21,12 +21,12 @@ from pathlib import Path
 from one.runner_splash import SplashBackend, run
 
 FERMION_MODEL = "neutrino-2"
-# Contexte demande a fermion : il le reduit de lui-meme pour tenir dans la memoire du Mac.
+# Context requested from fermion: it shrinks it itself to fit in the Mac's memory.
 FERMION_CONTEXT = "131k"
 
 
 class NeutrinoBackend(SplashBackend):
-    """`fermion serve` : memes trames SSE que Splash, un seul modele et un seul brouillon eagle3."""
+    """`fermion serve`: same SSE frames as Splash, a single model and a single eagle3 draft."""
 
     ENGINE = "fermion"
     RUNNER = "runner_neutrino"
@@ -65,7 +65,7 @@ class NeutrinoBackend(SplashBackend):
         return cmd
 
     def _process_env(self) -> dict[str, str] | None:
-        # `fermion` a son propre Python : celui de l'app ne doit pas l'orienter (PYTHONPATH, PYTHONHOME).
+        # `fermion` has its own Python: the app's must not steer it (PYTHONPATH, PYTHONHOME).
         env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME")}
         env.update(
             {
@@ -104,15 +104,15 @@ def main() -> int:
     draft_path = os.environ.get("RUNNER_DRAFT_MODEL", "")
     home = os.environ.get("RUNNER_FERMION_HOME", "")
     if not model_path or not Path(model_path).is_dir():
-        return _refuse(f"RUNNER_MODEL invalide : {model_path!r}")
+        return _refuse(f"RUNNER_MODEL invalid: {model_path!r}")
     if not fermion_bin or not Path(fermion_bin).is_file():
-        return _refuse(f"RUNNER_FERMION_BIN invalide : {fermion_bin!r}")
+        return _refuse(f"RUNNER_FERMION_BIN invalid: {fermion_bin!r}")
     if not weights or not Path(weights).is_file():
-        return _refuse(f"RUNNER_WEIGHTS invalide : {weights!r}")
+        return _refuse(f"RUNNER_WEIGHTS invalid: {weights!r}")
     if draft_path and not Path(draft_path).is_file():
-        return _refuse(f"RUNNER_DRAFT_MODEL invalide : {draft_path!r}")
+        return _refuse(f"RUNNER_DRAFT_MODEL invalid: {draft_path!r}")
     if not home:
-        return _refuse("RUNNER_FERMION_HOME absent")
+        return _refuse("RUNNER_FERMION_HOME missing")
     Path(home).mkdir(parents=True, exist_ok=True)
 
     model_id = os.environ.get("RUNNER_MODEL_ID") or Path(model_path).name

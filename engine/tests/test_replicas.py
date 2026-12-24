@@ -1,8 +1,8 @@
-"""Registre des replicas : unitaires sur `Registry` (pairs, secret et `fetch` injectes), puis bout en bout.
+"""Replica registry: unit tests on `Registry` (peers, secret and `fetch` injected), then end to end.
 
-Les unitaires n'ouvrent aucun reseau. Le bout en bout relie deux vrais serveurs sur 127.0.0.1
-(fixture `node` de conftest) et un faux `dns-sd` pour l'annonce.
-Aucun test ne contacte Internet. Attentes par boucles bornees.
+The unit tests open no network. The end-to-end tests connect two real servers on 127.0.0.1
+(`node` fixture from conftest) and a fake `dns-sd` for advertisement.
+No test contacts the Internet. Waits use bounded loops.
 """
 
 import json
@@ -33,7 +33,7 @@ SERVICE = "_odyssai-one._tcp"
 TIMEOUT = 5
 SECRET = "a1" * 32
 OTHER = "c3" * 32
-KEY = "cle-de-test-0123456789"
+KEY = "test-key-0123456789"
 TAG = cluster_tag(SECRET)
 
 
@@ -46,7 +46,7 @@ def wait_until(predicate, what: str) -> None:
         if predicate():
             return
         time.sleep(0.01)
-    raise AssertionError(f"{what} non atteint en {TIMEOUT} s")
+    raise AssertionError(f"{what} not reached in {TIMEOUT} s")
 
 
 def peer(name: str, role: str = "replica", cluster: str = TAG, port: int = 48686) -> dict:
@@ -59,7 +59,7 @@ def peer(name: str, role: str = "replica", cluster: str = TAG, port: int = 48686
 
 
 class Fleet:
-    """Pairs Bonjour et reponses scriptees. `replies[nom]` : dict (reponse) ou exception levee."""
+    """Bonjour peers and scripted replies. `replies[name]`: dict (reply) or exception raised."""
 
     def __init__(self, peers: list[dict] | None = None):
         self.peers_list = list(peers or [])
@@ -85,7 +85,7 @@ def state(runner: str = "ready", model: str = "m1") -> dict:
         "tps": 12.5,
         "free_disk_bytes": 10**9,
         "ram_bytes": 2 * 10**9,
-        "version": "0.1.0",  # champ non recopie
+        "version": "0.1.0",  # field not copied
     }
 
 
@@ -107,7 +107,7 @@ def status_of(registry: Registry, name: str) -> str | None:
     return None if entry is None else entry["status"]
 
 
-# --- unitaires : pairs ignores ---------------------------------------------------------------------
+# --- unit tests: ignored peers ---------------------------------------------------------------------
 
 
 def test_peer_of_another_cluster_is_ignored():
@@ -144,7 +144,7 @@ def test_without_secret_there_is_no_replica():
     assert registry.list() == [] and fleet.calls == []
 
 
-# --- unitaires : etat et echecs -------------------------------------------------------------------
+# --- unit tests: state and failures -------------------------------------------------------------------
 
 
 def test_success_copies_the_state_fields():
@@ -165,7 +165,7 @@ def test_answered_then_failing_stays_ok_then_unreachable_at_the_third_failure():
     fleet.replies["R1"] = state(runner="ready", model="qwen")
     registry = registry_for(fleet)
     registry.poll_once()
-    fleet.replies["R1"] = OSError("coupé")
+    fleet.replies["R1"] = OSError("cut")
     registry.poll_once()
     registry.poll_once()
     kept = registry.get("R1")
@@ -179,7 +179,7 @@ def test_a_reply_brings_back_ok_and_resets_the_counter():
     fleet.replies["R1"] = state()
     registry = registry_for(fleet)
     registry.poll_once()
-    fleet.replies["R1"] = OSError("coupé")
+    fleet.replies["R1"] = OSError("cut")
     for _ in range(3):
         registry.poll_once()
     assert status_of(registry, "R1") == "unreachable"
@@ -187,7 +187,7 @@ def test_a_reply_brings_back_ok_and_resets_the_counter():
     registry.poll_once()
     assert registry.get("R1")["status"] == "ok"
     assert registry.get("R1")["runner"] == "busy"
-    fleet.replies["R1"] = OSError("coupé")
+    fleet.replies["R1"] = OSError("cut")
     registry.poll_once()
     registry.poll_once()
     assert status_of(registry, "R1") == "ok"
@@ -199,11 +199,11 @@ def test_failed_probe_keeps_its_text_and_a_reply_clears_it():
     registry = registry_for(fleet)
     registry.poll_once()
     assert registry.get("R1")["probe_error"] is None
-    fleet.replies["R1"] = OSError("coupé")
+    fleet.replies["R1"] = OSError("cut")
     registry.poll_once()
     entry = registry.get("R1")
-    assert entry["probe_error"] == "coupé"
-    assert entry["error"] is None  # `error` reste celui des phases de Fleet
+    assert entry["probe_error"] == "cut"
+    assert entry["error"] is None  # `error` stays the one from the Fleet phases
     fleet.replies["R1"] = urllib.error.URLError(ConnectionRefusedError(111, "Connection refused"))
     registry.poll_once()
     assert registry.get("R1")["probe_error"] == "[Errno 111] Connection refused"
@@ -221,7 +221,7 @@ def test_mute_probe_reports_the_timeout_then_a_reply_clears_it():
     def fetch(pair: dict, secret: str) -> dict:
         if mute.is_set():
             release.wait(TIMEOUT)
-            raise OSError("trop tard")
+            raise OSError("too late")
         return fleet.fetch(pair, secret)
 
     registry = Registry(
@@ -231,7 +231,7 @@ def test_mute_probe_reports_the_timeout_then_a_reply_clears_it():
     mute.set()
     try:
         registry.poll_once()
-        assert registry.get("R1")["probe_error"] == "pas de reponse en 0.05 s"
+        assert registry.get("R1")["probe_error"] == "no response in 0.05 s"
     finally:
         release.set()
     mute.clear()
@@ -281,7 +281,7 @@ def test_a_mute_replica_does_not_delay_the_others_beyond_the_timeout():
     def fetch(pair: dict, secret: str) -> dict:
         if pair["name"] == "Muet":
             release.wait(3.0)
-            raise OSError("trop tard")
+            raise OSError("too late")
         return fleet.fetch(pair, secret)
 
     registry = Registry(
@@ -293,12 +293,12 @@ def test_a_mute_replica_does_not_delay_the_others_beyond_the_timeout():
         elapsed = time.monotonic() - started
     finally:
         release.set()
-    assert elapsed < 1.5, f"poll_once a pris {elapsed:.2f} s"
+    assert elapsed < 1.5, f"poll_once took {elapsed:.2f} s"
     assert registry.get("Rapide")["status"] == "ok"
     assert registry.get("Muet") is None
 
 
-# --- unitaires : boucle de sondage ----------------------------------------------------------------------
+# --- unit tests: polling loop ---------------------------------------------------------------------------
 
 
 def test_loop_polls_several_rounds_and_stop_returns_fast():
@@ -307,7 +307,7 @@ def test_loop_polls_several_rounds_and_stop_returns_fast():
     registry = registry_for(fleet, interval_s=0.05)
     registry.start()
     try:
-        wait_until(lambda: len(fleet.calls) >= 3, "trois tours de sondage")
+        wait_until(lambda: len(fleet.calls) >= 3, "three polling rounds")
     finally:
         started = time.monotonic()
         registry.stop()
@@ -333,14 +333,14 @@ def test_exception_in_peers_does_not_kill_the_loop():
     def flaky_peers() -> list[dict]:
         calls["n"] += 1
         if calls["n"] <= 2:
-            raise RuntimeError("découverte cassée")
+            raise RuntimeError("broken discovery")
         return [peer("R1")]
 
     fleet.replies["R1"] = state()
     registry = Registry(peers=flaky_peers, secret=lambda: fleet.secret, interval_s=0.05, fetch=fleet.fetch)
     registry.start()
     try:
-        wait_until(lambda: len(fleet.calls) >= 1, "un tour apres les exceptions")
+        wait_until(lambda: len(fleet.calls) >= 1, "one round after the exceptions")
         assert registry.running
     finally:
         registry.stop()
@@ -352,7 +352,7 @@ def test_stop_without_start_is_harmless():
     assert not registry.running
 
 
-# --- bout en bout : deux serveurs appaires --------------------------------------------------------------
+# --- end to end: two paired servers ---------------------------------------------------------------------
 
 
 def send(req: urllib.request.Request) -> tuple[int, str]:
@@ -400,7 +400,7 @@ def make_model(root: Path, name: str) -> str:
 
 
 def point_master_at(master: Engine, replica_base: str) -> None:
-    """Le master voit un seul pair Bonjour : le replica de test, sur le bon port et le bon tag."""
+    """The master sees a single Bonjour peer: the test replica, on the right port and the right tag."""
     port = urlsplit(replica_base).port
     pair = {"name": "Replica", "host": "127.0.0.1", "port": port, "txt": {"role": "replica", "cluster": TAG}}
     master.peers = lambda: [pair]
@@ -469,7 +469,7 @@ def test_role_route_switches_persists_and_is_loopback_only(node, monkeypatch):
     assert get(mbase, "/admin/replicas")[0] == 403
 
 
-# --- bout en bout : annonce et sondage suivent le role (faux dns-sd) --------------------------------------
+# --- end to end: announcement and polling follow the role (fake dns-sd) -----------------------------------
 
 
 def alive_pids(state_dir: Path) -> list[int]:
@@ -522,20 +522,20 @@ def test_set_role_reannounces_and_starts_or_stops_polling(fake_dns, serve, tmp_p
     serve(engine)
     engine.start_discovery()
     try:
-        wait_until(lambda: "role=replica" in announced(state_dir), "annonce en replica")
+        wait_until(lambda: "role=replica" in announced(state_dir), "announced as replica")
         assert not engine.replicas.running
 
         engine.set_role("master")
-        wait_until(lambda: "role=master" in announced(state_dir), "annonce en master")
-        wait_until(lambda: engine.replicas.running, "sondage lance en master")
+        wait_until(lambda: "role=master" in announced(state_dir), "announced as master")
+        wait_until(lambda: engine.replicas.running, "polling started as master")
 
         engine.set_role("replica")
         assert not engine.replicas.running
         assert engine.replicas.list() == []
-        wait_until(lambda: "role=replica" in announced(state_dir), "annonce revenue en replica")
+        wait_until(lambda: "role=replica" in announced(state_dir), "announcement back to replica")
 
         engine.set_role("master")
-        wait_until(lambda: engine.replicas.running, "sondage relance en master")
+        wait_until(lambda: engine.replicas.running, "polling restarted as master")
     finally:
         engine.shutdown()
     assert not engine.replicas.running

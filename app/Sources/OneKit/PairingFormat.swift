@@ -1,8 +1,8 @@
 import Foundation
 
-/// Mise en forme et lecture du code d'appairage. Fonctions pures.
+/// Formatting and parsing of the pairing code. Pure functions.
 public enum PairingFormat {
-    /// Temps restant avant l'expiration : « 9 min 05 s », « 42 s », ou « expiré » (zéro ou négatif).
+    /// Time remaining before expiry: "9 min 05 s", "42 s", or "expired" (zero or negative).
     public static func remaining(expiresAt: Double, now: Double) -> String {
         guard !isExpired(expiresAt: expiresAt, now: now) else {
             return Copy.expired
@@ -16,12 +16,12 @@ public enum PairingFormat {
         return "\(minutes) min \(rest < 10 ? "0" : "")\(rest) s"
     }
 
-    /// Vrai quand il ne reste plus une seconde entière avant l'expiration. Ne dépend pas de la langue.
+    /// True when less than one whole second remains before expiry. Does not depend on the language.
     public static func isExpired(expiresAt: Double, now: Double) -> Bool {
         Int((expiresAt - now).rounded(.down)) <= 0
     }
 
-    /// Code groupé par quatre : « 1234 5678 ». Un code qui n'a pas huit caractères est rendu tel quel.
+    /// Code grouped by four: "1234 5678". A code that does not have eight characters is returned as is.
     public static func grouped(_ code: String) -> String {
         let characters = Array(code)
         guard characters.count == 8 else {
@@ -30,7 +30,7 @@ public enum PairingFormat {
         return String(characters[0..<4]) + " " + String(characters[4..<8])
     }
 
-    /// Code saisi, nettoyé des espaces et tirets. `nil` s'il ne fait pas exactement huit chiffres.
+    /// Entered code, cleaned of spaces and dashes. `nil` if it is not exactly eight digits.
     public static func normalize(_ input: String) -> String? {
         let cleaned = input.filter { !$0.isWhitespace && $0 != "-" }
         guard cleaned.count == 8, cleaned.allSatisfy({ ("0"..."9").contains($0) }) else {

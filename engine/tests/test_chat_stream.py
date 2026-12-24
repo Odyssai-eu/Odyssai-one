@@ -1,6 +1,6 @@
-"""Chat completions streame (SSE) : contrat HTTP sur un vrai Runner (faux runner, mode gen).
+"""Streamed chat completions (SSE): HTTP contract on a real Runner (fake runner, gen mode).
 
-Fixtures `runner`, `serve`, `base` : dans conftest.py.
+Fixtures `runner`, `serve`, `base`: in conftest.py.
 """
 
 import http.client
@@ -15,7 +15,7 @@ from one.config import Config
 
 MODEL_ID = "fake-model"
 TIMEOUT = 5
-MESSAGES = [{"role": "user", "content": "salut"}]
+MESSAGES = [{"role": "user", "content": "hello"}]
 
 
 def directive(**fields) -> str:
@@ -27,7 +27,7 @@ def body(**extra) -> dict:
 
 
 def send(base: str, payload: dict) -> tuple[int, str, str]:
-    """POST /v1/chat/completions en HTTP reel, corps lu jusqu'a la fermeture. Rend (statut, type, corps)."""
+    """POST /v1/chat/completions over real HTTP, body read until close. Returns (status, type, body)."""
     parts = urlsplit(base)
     conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=TIMEOUT)
     try:
@@ -44,7 +44,7 @@ def send(base: str, payload: dict) -> tuple[int, str, str]:
 
 
 def frames(raw: str) -> list:
-    """Trames SSE decodees, dans l'ordre. `[DONE]` reste la chaine "[DONE]"."""
+    """Decoded SSE frames, in order. `[DONE]` stays the string "[DONE]"."""
     out = []
     for block in raw.split("\n\n"):
         if not block:
@@ -61,7 +61,7 @@ def wait_until(predicate, what: str) -> None:
         if predicate():
             return
         time.sleep(0.01)
-    raise AssertionError(f"{what} non atteint en {TIMEOUT} s")
+    raise AssertionError(f"{what} not reached in {TIMEOUT} s")
 
 
 def stream(base: str, payload: dict) -> list:
@@ -71,7 +71,7 @@ def stream(base: str, payload: dict) -> list:
     return frames(raw)
 
 
-# --- HTTP : flux -------------------------------------------------------------------------
+# --- HTTP: stream ------------------------------------------------------------------------
 
 
 def test_stream_order_and_envelope(base):
@@ -81,7 +81,7 @@ def test_stream_order_and_envelope(base):
     items = frames(raw)
     assert items[-1] == "[DONE]"
     chunks = items[:-1]
-    assert len(chunks) == 5  # role, 3 tokens, fragment final
+    assert len(chunks) == 5  # role, 3 tokens, final fragment
 
     ids = {c["id"] for c in chunks}
     assert len(ids) == 1
@@ -98,7 +98,7 @@ def test_stream_order_and_envelope(base):
 
 
 def test_tool_call_fragment_before_final(base):
-    calls = [{"id": "call_1", "type": "function", "function": {"name": "meteo", "arguments": "{}"}}]
+    calls = [{"id": "call_1", "type": "function", "function": {"name": "weather", "arguments": "{}"}}]
     items = stream(base, body(stream=True, session_id=directive(n_tokens=0, echo_tool_calls=calls)))
     chunks = items[:-1]
     assert items[-1] == "[DONE]"
@@ -132,7 +132,7 @@ def test_error_mid_stream_then_done(base):
     assert items[-2] == {"error": {"message": "boom", "type": "runner_error"}}
 
 
-# --- HTTP : erreurs avant le flux (JSON, pas de SSE) -----------------------------------------
+# --- HTTP: errors before the stream (JSON, no SSE) -----------------------------------------
 
 
 def test_no_model_loaded_is_503_json(serve):
@@ -150,7 +150,7 @@ def test_empty_messages_is_400_json(base):
     assert json.loads(raw)["error"]["type"] == "invalid_request_error"
 
 
-# --- HTTP : chemin non streame inchange ----------------------------------------------------
+# --- HTTP: non-streaming path unchanged ----------------------------------------------------
 
 
 def test_stream_false_or_absent_gives_json_completion(base):
@@ -164,7 +164,7 @@ def test_stream_false_or_absent_gives_json_completion(base):
         assert payload["choices"][0]["message"]["content"] == "okok"
 
 
-# --- HTTP : client parti pendant le flux ---------------------------------------------------
+# --- HTTP: client left during the stream ---------------------------------------------------
 
 
 def test_client_disconnect_cancels_and_runner_recovers(base, runner):
@@ -188,15 +188,15 @@ def test_client_disconnect_cancels_and_runner_recovers(base, runner):
             e.get("event") == "got" and e.get("cmd") == "cancel" and e.get("id") == rid for e in runner.events
         )
 
-    wait_until(cancel_arrived, "annulation du runner")
-    wait_until(lambda: runner.state == "ready", "runner ready apres annulation")
+    wait_until(cancel_arrived, "runner cancellation")
+    wait_until(lambda: runner.state == "ready", "runner ready after cancellation")
 
     status, _, raw = send(base, body(session_id=directive(n_tokens=2, token_text="ok")))
     assert status == 200
     assert json.loads(raw)["choices"][0]["message"]["content"] == "okok"
 
 
-# --- Fonctions pures : stream_chunks, sans serveur -----------------------------------------
+# --- Pure functions: stream_chunks, without a server ---------------------------------------
 
 
 def run(events, include_usage=False):
@@ -239,15 +239,15 @@ def test_chunks_usage_totals_and_empty_choices():
 
 
 def test_chunks_error_is_last():
-    out = run([tok("a"), {"event": "error", "id": "r", "error": "boom"}, tok("jamais")])
+    out = run([tok("a"), {"event": "error", "id": "r", "error": "boom"}, tok("never")])
     assert out[-1] == {"error": {"message": "boom", "type": "runner_error"}}
     assert all("error" not in c for c in out[:-1])
-    assert len(out) == 3  # role, token, erreur
+    assert len(out) == 3  # role, token, error
 
 
 def test_chunks_iterator_without_terminal_is_error():
     out = run([tok("a")])
-    assert out[-1] == {"error": {"message": "le runner n'a pas rendu de fin", "type": "runner_error"}}
+    assert out[-1] == {"error": {"message": "the runner did not return an end", "type": "runner_error"}}
     assert len(out) == 3
 
 
@@ -256,37 +256,37 @@ def test_chunks_empty_text_token_is_ignored():
     assert [c["choices"][0]["delta"] for c in out] == [{"role": "assistant", "content": ""}, {}]
 
 
-# --- Reflexion en streaming : fragments reasoning_content, HTTP sur le faux runner ----------------
+# --- Streaming reasoning: reasoning_content fragments, HTTP on the fake runner ----------------
 
-THINK_MODEL = "qwen3-test"  # hors table : le modele ecrit lui-meme <think>
+THINK_MODEL = "qwen3-test"  # not in table: the model writes <think> itself
 
 
 @pytest.fixture
 def think_base(runner, serve):
-    """Serveur dont le modele est `qwen3-test` : les balises <think> sont separees."""
+    """Server whose model is `qwen3-test`: the <think> tags are separated."""
     return serve(Engine(Config(), runner=runner, model_id=THINK_MODEL))
 
 
 def deltas(items: list) -> list[dict]:
-    """Les `delta` des fragments de texte : sans [DONE], sans le role initial ni le fragment final."""
+    """The `delta`s of the text fragments: without [DONE], without the initial role or the final fragment."""
     return [c["choices"][0]["delta"] for c in items[1:-2]]
 
 
 def test_reasoning_fragments_come_before_content(think_base):
-    texts = ["<think>", "rai", "sonnement</", "think>", "391"]
+    texts = ["<think>", "reaso", "ning</", "think>", "391"]
     items = stream(think_base, body(stream=True, session_id=directive(token_texts=texts)))
     assert items[-1] == "[DONE]"
     pieces = deltas(items)
     kinds = [next(iter(delta)) for delta in pieces]
     assert kinds == ["reasoning_content", "reasoning_content", "content"]
-    assert [delta["reasoning_content"] for delta in pieces[:-1]] == ["rai", "sonnement"]
+    assert [delta["reasoning_content"] for delta in pieces[:-1]] == ["reaso", "ning"]
     assert pieces[-1] == {"content": "391"}
     final = items[-2]["choices"][0]
     assert final == {"index": 0, "delta": {}, "finish_reason": "stop"}
 
 
 def test_tag_cut_between_tokens_is_never_visible(think_base):
-    texts = ["<thi", "nk>raison", "nement</th", "ink>réponse"]
+    texts = ["<thi", "nk>reason", "ing</th", "ink>answer"]
     items = stream(think_base, body(stream=True, session_id=directive(token_texts=texts)))
     assert items[-1] == "[DONE]"
     pieces = deltas(items)
@@ -295,23 +295,23 @@ def test_tag_cut_between_tokens_is_never_visible(think_base):
             assert "<" not in value and ">" not in value, value
     reasoning_text = "".join(d.get("reasoning_content", "") for d in pieces)
     content_text = "".join(d.get("content", "") for d in pieces)
-    assert (reasoning_text, content_text) == ("raisonnement", "réponse")
+    assert (reasoning_text, content_text) == ("reasoning", "answer")
 
 
 def test_plain_stream_has_no_reasoning_fragment(think_base):
-    items = stream(think_base, body(stream=True, session_id=directive(token_texts=["bon", "jour"])))
+    items = stream(think_base, body(stream=True, session_id=directive(token_texts=["hel", "lo"])))
     assert all("reasoning_content" not in d for d in deltas(items))
-    assert [d["content"] for d in deltas(items)] == ["bon", "jour"]
+    assert [d["content"] for d in deltas(items)] == ["hel", "lo"]
 
 
 def test_tool_call_after_reasoning_only(think_base):
-    calls = [{"id": "call_1", "type": "function", "function": {"name": "meteo", "arguments": "{}"}}]
-    sid = directive(token_texts=["<think>il faut la meteo</think>"], echo_tool_calls=calls)
+    calls = [{"id": "call_1", "type": "function", "function": {"name": "weather", "arguments": "{}"}}]
+    sid = directive(token_texts=["<think>need the weather</think>"], echo_tool_calls=calls)
     items = stream(think_base, body(stream=True, session_id=sid))
     assert items[-1] == "[DONE]"
     pieces = deltas(items)
     assert pieces == [
-        {"reasoning_content": "il faut la meteo"},
+        {"reasoning_content": "need the weather"},
         {"tool_calls": [{"index": 0, **calls[0]}]},
     ]
     assert items[-2]["choices"][0]["finish_reason"] == "tool_calls"
@@ -322,16 +322,16 @@ def progress(ntoks):
 
 
 def ticking(*times):
-    """Horloge qui rend `times` dans l'ordre, puis reste sur le dernier."""
+    """Clock that returns `times` in order, then stays on the last one."""
     left = list(times)
     return lambda: left.pop(0) if len(left) > 1 else left[0]
 
 
 def test_chunks_progress_keeps_the_stream_alive():
-    """Appel d'outil retenu par le runner : une reflexion vide par intervalle, pas un delta `{}`."""
+    """Tool call held back by the runner: an empty reasoning per interval, not a `{}` delta."""
     calls = [{"id": "c1", "type": "function", "function": {"name": "f", "arguments": "{}"}}]
     events = [progress(1), progress(2), progress(3), {"event": "done", "id": "r", "tool_calls": calls}]
-    # depart 0 ; progress a 1 s (trop tot), 2 s (fragment), 3 s (trop tot apres le fragment de 2 s)
+    # start 0; progress at 1 s (too early), 2 s (fragment), 3 s (too early after the 2 s fragment)
     out = list(stream_chunks("chatcmpl-x", "m", events, 42, False, None, ticking(0, 1, 2, 2, 3)))
     assert [c["choices"][0]["delta"] for c in out] == [
         {"role": "assistant", "content": ""},
@@ -362,7 +362,8 @@ def test_chunks_progress_is_silent_right_after_text():
 
 
 def test_chunks_tool_call_streamed_piece_by_piece():
-    """Les `tool_delta` du runner partent tels quels ; l'appel deja diffuse n'est pas renvoye a la fin."""
+    """The runner's `tool_delta` events go out as-is; the call already streamed is not sent again at the
+    end."""
     opening = {"index": 0, "id": "call_1", "type": "function", "function": {"name": "f", "arguments": '{"a'}}
     rest = {"index": 0, "function": {"arguments": '": 1}'}}
     whole = {"id": "call_1", "type": "function", "function": {"name": "f", "arguments": '{"a": 1}'}}

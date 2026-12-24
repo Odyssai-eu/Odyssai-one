@@ -27,13 +27,13 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Odyssai-one trouve les autres Mac de votre réseau local pour le mode replica et leur envoie les modèles.</string>
+	<string>Odyssai-one finds the other Macs on your local network for replica mode and sends them models.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_odyssai-one._tcp</string>
 	</array>
 	<key>NSHumanReadableCopyright</key>
-	<string>Odyssai-one, licence AGPL v3</string>
+	<string>Odyssai-one, AGPL v3 license</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.developer-tools</string>
 </dict>

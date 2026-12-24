@@ -56,9 +56,9 @@ def apply_mlx_patches() -> None:
     if _applied:
         return
     _applied = True
-    # En premier : corrige un trou de couverture des couches en pipeline
-    # (des couches n'etaient calculees par aucun rang). Doit preceder
-    # tout patch qui redefinit pipeline() pour un modele donne.
+    # First: fix a layer coverage gap in the pipeline
+    # (some layers were not computed by any rank). Must precede
+    # any patch that redefines pipeline() for a given model.
     apply_pipeline_split_fix()
     patch_yarn_rope()
     # opt_batch_gen (exo's GenerationBatch._step with top-k logprobs) is GONE
@@ -76,6 +76,6 @@ def apply_mlx_patches() -> None:
     apply_minimax_m3()
     apply_g9v3()
     apply_k2_horizon()
-    # apply_glm_dsa()  # DEBRANCHE 2026-08-29: venv glm_moe_dsa = PR#1410 head (coherent full/shared), le patch Option A (juin, GLM-5.2) mixait mal avec le snapshot -> 3 bugs multi-node. Re-brancher SEULEMENT si regression GLM-5.2.
+    # apply_glm_dsa()  # DISCONNECTED 2026-08-29: glm_moe_dsa venv = PR#1410 head (coherent full/shared), the Option A patch (June, GLM-5.2) mixed badly with the snapshot -> 3 multi-node bugs. RE-ENABLE ONLY if GLM-5.2 regresses.
     if apply_longcat2_pipeline is not None:
         apply_longcat2_pipeline()

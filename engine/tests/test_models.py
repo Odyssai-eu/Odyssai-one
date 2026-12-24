@@ -1,7 +1,7 @@
-"""Modeles locaux : scan du disque, taille, controle de RAM, et commandes HTTP qui s'y rattachent.
+"""Local models: disk scan, size, RAM check, and the HTTP commands attached to them.
 
-Arborescences factices dans `tmp_path`, faux runner comme dans `test_admin.py` (mode dans `mode.txt`).
-Aucun test ne lit le dossier de modeles de la machine ni ne charge un vrai modele.
+Fake directory trees in `tmp_path`, fake runner as in `test_admin.py` (mode in `mode.txt`).
+No test reads the machine's models folder or loads a real model.
 """
 
 import http.client
@@ -20,7 +20,7 @@ from one.supervisor import Runner
 
 FAKE = Path(__file__).resolve().parent / "fake_runner.py"
 TIMEOUT = 5
-MESSAGES = [{"role": "user", "content": "salut"}]
+MESSAGES = [{"role": "user", "content": "hello"}]
 CONFIG_TEXT = json.dumps({"model_type": "qwen3", "quantization": {"group_size": 64, "bits": 4}})
 BIG_RAM = 10**12
 
@@ -28,7 +28,7 @@ BIG_RAM = 10**12
 def model(
     folder: Path, weights: int = 100, config: str | None = CONFIG_TEXT, mode: str | None = None
 ) -> Path:
-    """Dossier de modele factice. `config=None` : pas de config.json. `mode` : ecrit mode.txt."""
+    """Fake model folder. `config=None`: no config.json. `mode`: writes mode.txt."""
     folder.mkdir(parents=True, exist_ok=True)
     if config is not None:
         (folder / "config.json").write_text(config, encoding="utf-8")
@@ -48,7 +48,7 @@ def factory(path: str) -> Runner:
 
 
 def call(base: str, method: str, path: str, payload=None) -> tuple[int, str, str]:
-    """Requete HTTP reelle, corps lu en entier. Rend (statut, type, corps)."""
+    """Real HTTP request, body read in full. Returns (status, type, body)."""
     parts = urlsplit(base)
     conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=TIMEOUT)
     try:
@@ -72,13 +72,13 @@ def state(base: str) -> dict:
 
 @pytest.fixture
 def ram():
-    """RAM simulee, modifiable par un test. Grande par defaut : tout modele tient."""
+    """Simulated RAM, modifiable by a test. Large by default: every model fits."""
     return {"bytes": BIG_RAM}
 
 
 @pytest.fixture
 def local(serve, tmp_path, ram):
-    """Serveur dont le dossier de modeles est `tmp_path/models` et qui charge les faux runners."""
+    """Server whose models folder is `tmp_path/models` and which loads the fake runners."""
     root = tmp_path / "models"
     engine = Engine(
         Config(models_dir=root),
@@ -103,13 +103,13 @@ def test_scan_finds_one_and_two_level_models_sorted_by_id(tmp_path):
 
 
 def test_dir_without_safetensors_is_ignored(tmp_path):
-    (tmp_path / "sans-poids").mkdir()
-    (tmp_path / "sans-poids" / "config.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "without-weights").mkdir()
+    (tmp_path / "without-weights" / "config.json").write_text("{}", encoding="utf-8")
     assert models.scan(tmp_path) == []
 
 
 def test_dir_without_config_is_ignored(tmp_path):
-    model(tmp_path / "sans-config", config=None)
+    model(tmp_path / "without-config", config=None)
     assert models.scan(tmp_path) == []
 
 
@@ -124,10 +124,10 @@ def test_hidden_dirs_and_files_are_ignored(tmp_path):
 
 
 def test_invalid_config_is_listed_with_none(tmp_path):
-    model(tmp_path / "casse", config="{pas du json")
-    model(tmp_path / "liste", config="[1, 2]")
+    model(tmp_path / "broken", config="{not json")
+    model(tmp_path / "list", config="[1, 2]")
     items = {item["id"]: item for item in models.scan(tmp_path)}
-    assert set(items) == {"casse", "liste"}
+    assert set(items) == {"broken", "list"}
     for item in items.values():
         assert (item["model_type"], item["quantization"]) == (None, None)
 
@@ -150,7 +150,7 @@ def test_path_is_absolute_and_resolved(tmp_path):
 
 
 def test_missing_models_dir_gives_empty_list(tmp_path):
-    assert models.scan(tmp_path / "absent") == []
+    assert models.scan(tmp_path / "missing") == []
 
 
 def test_model_does_not_recurse_into_a_model(tmp_path):
@@ -159,7 +159,7 @@ def test_model_does_not_recurse_into_a_model(tmp_path):
     assert [item["id"] for item in models.scan(tmp_path)] == ["outer"]
 
 
-# --- taille ----------------------------------------------------------------------------------
+# --- size -------------------------------------------------------------------------------------
 
 
 def test_size_is_exact_sum_including_subfolders_and_links(tmp_path):
@@ -304,7 +304,7 @@ def test_scan_ignores_partial_download_folders(tmp_path):
     assert [item["id"] for item in models.scan(tmp_path)] == ["acme/done"]
 
 
-# --- checkpoints compressed-tensors (format vLLM) : refus sur les familles stock ------------------
+# --- compressed-tensors checkpoints (vLLM format): refused for stock families ---------------------
 
 FP8 = {"quant_method": "compressed-tensors", "format": "float-quantized"}
 
@@ -333,7 +333,7 @@ def test_compressed_tensors_outside_the_list_is_accepted(tmp_path):
 @pytest.mark.parametrize(
     "quant",
     ["compressed-tensors", ["compressed-tensors"], 3, None],
-    ids=["texte", "liste", "entier", "absent"],
+    ids=["text", "list", "integer", "absent"],
 )
 def test_malformed_quantization_config_does_not_crash(tmp_path, quant):
     config = (
@@ -365,19 +365,17 @@ def test_load_of_compressed_tensors_is_422_and_changes_nothing(local):
 
 def test_local_list_shows_compressed_tensors_model(local):
     base, _, root = local
-    model(
-        root / "qwen3-fp8", config=json.dumps({"model_type": "qwen3", "quantization_config": "pas un dict"})
-    )
+    model(root / "qwen3-fp8", config=json.dumps({"model_type": "qwen3", "quantization_config": "not a dict"}))
     status, obj = js(base, "GET", "/admin/models/local")
     assert status == 200
     assert [item["id"] for item in obj["models"]] == ["qwen3-fp8"]
 
 
-# --- vision et brouillon MTP (modeles qui lisent les images, modeles qui sont leur propre brouillon) -----
+# --- vision and MTP draft (models that read images, models that are their own draft) --------------
 
 
-def _poids(folder: Path, config: dict | str | None, weights=("model.safetensors",)) -> Path:
-    """Dossier de modele minimal : `config.json` (objet, texte brut, ou absent) et poids."""
+def _weights(folder: Path, config: dict | str | None, weights=("model.safetensors",)) -> Path:
+    """Minimal model folder: `config.json` (object, raw text, or absent) and weights."""
     folder.mkdir(parents=True, exist_ok=True)
     if config is not None:
         text = config if isinstance(config, str) else json.dumps(config)
@@ -388,45 +386,45 @@ def _poids(folder: Path, config: dict | str | None, weights=("model.safetensors"
 
 
 def test_is_vision_true_only_for_a_vision_config_object(tmp_path):
-    assert models.is_vision(_poids(tmp_path / "vl", {"vision_config": {"depth": 2}})) is True
-    assert models.is_vision(_poids(tmp_path / "vide", {"vision_config": {}})) is True
-    assert models.is_vision(_poids(tmp_path / "faux", {"vision_config": "oui"})) is False
-    assert models.is_vision(_poids(tmp_path / "rien", {"model_type": "qwen3"})) is False
+    assert models.is_vision(_weights(tmp_path / "vl", {"vision_config": {"depth": 2}})) is True
+    assert models.is_vision(_weights(tmp_path / "empty", {"vision_config": {}})) is True
+    assert models.is_vision(_weights(tmp_path / "fake", {"vision_config": "yes"})) is False
+    assert models.is_vision(_weights(tmp_path / "rien", {"model_type": "qwen3"})) is False
     assert models.is_vision(tmp_path / "absent") is False
 
 
 def test_is_vision_never_raises_on_an_unreadable_config(tmp_path):
-    assert models.is_vision(_poids(tmp_path / "casse", "{pas du json")) is False
-    assert models.is_vision(_poids(tmp_path / "liste", "[1, 2]")) is False
+    assert models.is_vision(_weights(tmp_path / "broken", "{not json")) is False
+    assert models.is_vision(_weights(tmp_path / "list", "[1, 2]")) is False
 
 
 def test_scan_entry_carries_vision(tmp_path):
-    _poids(tmp_path / "vl", {"model_type": "qwen3_vl", "vision_config": {"depth": 2}})
-    _poids(tmp_path / "texte", {"model_type": "qwen3"})
+    _weights(tmp_path / "vl", {"model_type": "qwen3_vl", "vision_config": {"depth": 2}})
+    _weights(tmp_path / "text", {"model_type": "qwen3"})
     items = {item["id"]: item for item in models.scan(tmp_path)}
     assert items["vl"]["vision"] is True
-    assert items["texte"]["vision"] is False
+    assert items["text"]["vision"] is False
 
 
 def test_drafter_dir_is_the_model_itself_with_mtp_weights_and_config(tmp_path):
-    folder = _poids(
+    folder = _weights(
         tmp_path / "mtp", {"mtp_config": {"layers": 1}}, weights=("model.safetensors", "mtp.safetensors")
     )
     assert models.drafter_dir(folder) == folder
 
 
 def test_drafter_dir_needs_both_mtp_weights_and_mtp_config(tmp_path):
-    sans_poids = _poids(tmp_path / "sans_poids", {"mtp_config": {"layers": 1}})
-    sans_config = _poids(tmp_path / "sans_config", {"model_type": "qwen3"}, weights=("mtp.safetensors",))
-    mtp_texte = _poids(tmp_path / "mtp_texte", {"mtp_config": "oui"}, weights=("mtp.safetensors",))
-    assert models.drafter_dir(sans_poids) is None
-    assert models.drafter_dir(sans_config) is None
-    assert models.drafter_dir(mtp_texte) is None
+    without_weights = _weights(tmp_path / "sans_poids", {"mtp_config": {"layers": 1}})
+    without_config = _weights(tmp_path / "sans_config", {"model_type": "qwen3"}, weights=("mtp.safetensors",))
+    mtp_text = _weights(tmp_path / "mtp_text", {"mtp_config": "yes"}, weights=("mtp.safetensors",))
+    assert models.drafter_dir(without_weights) is None
+    assert models.drafter_dir(without_config) is None
+    assert models.drafter_dir(mtp_text) is None
 
 
 def test_drafter_subfolder_keeps_priority_over_mtp(tmp_path):
-    folder = _poids(tmp_path / "les_deux", {"mtp_config": {"layers": 1}}, weights=("mtp.safetensors",))
-    draft = _poids(folder / "drafter", {"model_type": "qwen3_mtp"}, weights=())
+    folder = _weights(tmp_path / "les_deux", {"mtp_config": {"layers": 1}}, weights=("mtp.safetensors",))
+    draft = _weights(folder / "drafter", {"model_type": "qwen3_mtp"}, weights=())
     assert models.drafter_dir(folder) == draft
     assert models.drafter_info(folder) == {"model_type": "qwen3_mtp"}
 
@@ -449,6 +447,6 @@ def test_mlx_lm_knows_reads_the_package_and_its_remapping(tmp_path):
     assert models.mlx_lm_knows(model("a", "qwen3"), package)
     assert models.mlx_lm_knows(model("b", "mistral"), package)
     assert not models.mlx_lm_knows(model("c", "qwen4_moe"), package)
-    # Sans model_type lisible, rien n'est presume.
+    # Without a readable model_type, nothing is assumed.
     (tmp_path / "d").mkdir()
     assert models.mlx_lm_knows(tmp_path / "d", package)

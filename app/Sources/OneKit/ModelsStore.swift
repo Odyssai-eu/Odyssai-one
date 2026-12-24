@@ -1,38 +1,38 @@
 import Foundation
 import Observation
 
-/// Ce qu'il faut confirmer ou afficher après une action sur un modèle.
+/// What must be confirmed or shown after an action on a model.
 public enum Prompt: Sendable, Equatable {
-    /// Réponse 428 : le modèle contient du code Python non approuvé.
+    /// 428 response: the model contains unapproved Python code.
     case approveCode(modelID: String, files: [String])
-    /// Réponse 422 `model_too_large`.
+    /// 422 `model_too_large` response.
     case tooLarge(modelID: String, sizeText: String, ramText: String)
-    /// Toute autre erreur : message du serveur, ou « Moteur injoignable ».
+    /// Any other error: server message, or "Engine unreachable".
     case error(String)
 }
 
-/// Fenêtre Modèles : modèles présents dans le dossier des modèles, chargement. Tient l'état et les actions ;
-/// `rows` est la présentation calculée par `ModelList`.
+/// Models window: models in the models folder, loading. Holds state and actions;
+/// `rows` is the presentation computed by `ModelList`.
 @MainActor
 @Observable
 public final class ModelsStore {
-    /// Texte de recherche ; `rows` le filtre.
+    /// Search text; `rows` filters on it.
     public var search = ""
 
     public private(set) var loadedModel: String?
-    /// Id du modèle d'embeddings chargé ; nil pendant son chargement, en erreur, ou sans modèle.
+    /// Id of the loaded embeddings model; nil while loading, on error, or with no model.
     public private(set) var loadedEmbeddings: String?
     public private(set) var local: [LocalModel] = []
-    /// Dossier des modèles, tel que `GET /admin/config` le rend (`models_dir`).
+    /// Models folder, as `GET /admin/config` returns it (`models_dir`).
     public private(set) var modelsDir: String?
     public private(set) var isUnreachable = false
     public private(set) var prompt: Prompt?
 
-    /// Modèles dont le code a été approuvé pendant cette session de fenêtre.
+    /// Models whose code was approved during this window session.
     @ObservationIgnored private var approvedCode: Set<String> = []
     @ObservationIgnored private let client: EngineClient
     @ObservationIgnored private let pollInterval: TimeInterval
-    /// Vrai entre `start()` et `stop()` : la fenêtre est ouverte.
+    /// True between `start()` and `stop()`: the window is open.
     @ObservationIgnored private var isOpen = false
     @ObservationIgnored private var loopTask: Task<Void, Never>?
     @ObservationIgnored private var loopID = UUID()
@@ -42,29 +42,29 @@ public final class ModelsStore {
         self.pollInterval = pollInterval
     }
 
-    /// Présentation des modèles selon la recherche et l'état.
+    /// Presentation of the models according to search and state.
     public var rows: [ModelRow] {
         ModelList.rows(local: local, loadedModel: loadedModel, loadedEmbeddings: loadedEmbeddings, search: search)
     }
 
-    // MARK: - Fenêtre
+    // MARK: - Window
 
-    /// La fenêtre s'ouvre : relecture immédiate, puis relecture périodique tant qu'elle reste ouverte.
+    /// The window opens: immediate refresh, then periodic refresh while it stays open.
     public func start() {
         isOpen = true
         ensureLoop()
     }
 
-    /// La fenêtre se ferme : la relecture périodique s'arrête.
+    /// The window closes: periodic refresh stops.
     public func stop() {
         isOpen = false
         loopTask?.cancel()
         loopTask = nil
     }
 
-    // MARK: - Lecture
+    // MARK: - Reading
 
-    /// Relit l'état, les modèles du dossier et le dossier lui-même.
+    /// Re-reads the state, the models in the folder and the folder itself.
     public func refresh() async {
         do {
             let state = try await client.state()
@@ -80,7 +80,7 @@ public final class ModelsStore {
 
     // MARK: - Actions
 
-    /// Charge un modèle. 428 ou 422 `model_too_large` ouvrent une confirmation ; le reste devient `.error`.
+    /// Loads a model. 428 or 422 `model_too_large` open a confirmation; the rest becomes `.error`.
     public func load(id: String, force: Bool = false, allowCode: Bool = false) async {
         do {
             _ = try await client.post("/admin/load", body: [
@@ -95,7 +95,7 @@ public final class ModelsStore {
         }
     }
 
-    /// Confirme la demande affichée : approbation du code, ou chargement forcé malgré la taille.
+    /// Confirms the displayed request: code approval, or forced load despite the size.
     public func confirmPrompt() async {
         guard let current = prompt else {
             return
@@ -112,14 +112,14 @@ public final class ModelsStore {
         }
     }
 
-    /// Ferme la demande affichée sans rien envoyer au serveur.
+    /// Closes the displayed prompt without sending anything to the server.
     public func dismissPrompt() {
         prompt = nil
     }
 
-    // MARK: - Relecture périodique
+    // MARK: - Periodic refresh
 
-    /// Une seule boucle à la fois ; elle s'arrête quand la fenêtre se ferme.
+    /// A single loop at a time; it stops when the window closes.
     private func ensureLoop() {
         guard loopTask == nil else {
             return
@@ -140,9 +140,9 @@ public final class ModelsStore {
         }
     }
 
-    // MARK: - Réponses
+    // MARK: - Responses
 
-    /// Une erreur de transport marque le moteur injoignable ; les autres erreurs laissent l'état tel quel.
+    /// A transport error marks the engine as unreachable; other errors leave the state as is.
     private func reportTransport(_ error: Error) {
         if error is URLError {
             isUnreachable = true
@@ -167,7 +167,7 @@ public final class ModelsStore {
         return .error(CommandCenter.message(for: error))
     }
 
-    /// Statut et détail d'une erreur HTTP du serveur ; `nil` pour une erreur de transport.
+    /// Status and detail of an HTTP error from the server; `nil` for a transport error.
     private func httpFailure(_ error: Error) -> (Int, ServerErrorBody.Detail?)? {
         guard let engineError = error as? EngineClientError,
               case .http(let status, _, _, let body) = engineError else {
@@ -176,7 +176,7 @@ public final class ModelsStore {
         return (status, ServerErrorBody.detail(in: body))
     }
 
-    // MARK: - Décodage
+    // MARK: - Decoding
 
     private func get<T: Decodable>(_ type: T.Type, _ path: String) async throws -> T {
         try JSONDecoder().decode(T.self, from: try await client.get(path))

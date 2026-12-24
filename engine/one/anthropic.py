@@ -1,7 +1,7 @@
-"""Messages Anthropic : requete Anthropic vers corps OpenAI, evenements du runner vers message Anthropic.
+"""Anthropic Messages: Anthropic request to OpenAI body, runner events to Anthropic message.
 
-Fonctions pures : aucun code HTTP, aucun acces au runner. `server.py` fait le lien.
-Le corps converti passe ensuite par `chat.build_runner_request`, comme une requete OpenAI.
+Pure functions: no HTTP code, no access to the runner. `server.py` does the wiring.
+The converted body then goes through `chat.build_runner_request`, like an OpenAI request.
 """
 
 from __future__ import annotations
@@ -37,27 +37,27 @@ def error_body(type_: str, message: str) -> dict:
 
 
 def failure_body(failure: RunnerFailure) -> dict:
-    """Corps Anthropic d'une erreur du runner : `invalid_request_error` si le moteur a refuse la requete."""
+    """Anthropic body of a runner error: `invalid_request_error` if the engine rejected the request."""
     return error_body("invalid_request_error" if failure.status == 400 else "api_error", str(failure))
 
 
 def sse(event: str, data: dict) -> bytes:
-    """Une trame SSE nommee : `event:` puis `data:` en JSON compact."""
+    """A named SSE frame: `event:` then `data:` as compact JSON."""
     payload = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
     return f"event: {event}\ndata: {payload}\n\n".encode()
 
 
-# --- requete : Anthropic vers OpenAI ----------------------------------------------------------
+# --- request: Anthropic to OpenAI --------------------------------------------------------------
 
 
 def to_chat_body(body: dict) -> dict:
-    """Corps OpenAI equivalent a une requete `/v1/messages`. Leve `BadRequest` si elle est invalide."""
+    """OpenAI body equivalent to a `/v1/messages` request. Raises `BadRequest` if it is invalid."""
     max_tokens = body.get("max_tokens")
     if not _is_int(max_tokens) or max_tokens <= 0:
-        raise BadRequest("max_tokens : un entier superieur a 0 est requis")
+        raise BadRequest("max_tokens: an integer greater than 0 is required")
     messages = body.get("messages")
     if not isinstance(messages, list) or not messages:
-        raise BadRequest("messages : une liste non vide est requise")
+        raise BadRequest("messages: a non-empty list is required")
 
     out: list[dict] = []
     system = _system(body.get("system"))
@@ -77,7 +77,7 @@ def to_chat_body(body: dict) -> dict:
     if "stop_sequences" in body:
         stop = body["stop_sequences"]
         if not isinstance(stop, list) or not all(isinstance(s, str) for s in stop):
-            raise BadRequest("stop_sequences : une liste de chaines attendue")
+            raise BadRequest("stop_sequences: a list of strings expected")
         chat["stop"] = stop
     return chat
 
@@ -93,30 +93,30 @@ def _system(system) -> str | None:
         return system
     if isinstance(system, list):
         return "\n\n".join(_text_block(block, "system") for block in system)
-    raise BadRequest("system : une chaine ou une liste de blocs texte attendue")
+    raise BadRequest("system: a string or a list of text blocks expected")
 
 
 def _text_block(block, where: str) -> str:
     if not isinstance(block, dict) or block.get("type") != "text" or not isinstance(block.get("text"), str):
-        raise BadRequest(f"{where} : un bloc texte attendu")
+        raise BadRequest(f"{where}: a text block expected")
     return block["text"]
 
 
 def _message(message) -> list[dict]:
-    """Messages OpenAI issus d'un message Anthropic : `tool` d'abord, puis le message lui-meme."""
+    """OpenAI messages from an Anthropic message: `tool` first, then the message itself."""
     if not isinstance(message, dict):
-        raise BadRequest("messages : chaque message doit etre un objet")
+        raise BadRequest("messages: each message must be an object")
     role = message.get("role")
     if role not in ("user", "assistant"):
-        raise BadRequest(f"role : user ou assistant attendu, recu {role!r}")
+        raise BadRequest(f"role: user or assistant expected, got {role!r}")
     content = message.get("content")
     if isinstance(content, str):
         return [{"role": role, "content": content}]
     if not isinstance(content, list):
-        raise BadRequest("content : une chaine ou une liste de blocs attendue")
+        raise BadRequest("content: a string or a list of blocks expected")
 
     texts: list[str] = []
-    parts: list[dict] = []  # texte et images d'un message user, dans l'ordre des blocs
+    parts: list[dict] = []  # text and images of a user message, in block order
     images = False
     tool_calls: list[dict] = []
     tool_results: list[dict] = []
@@ -133,9 +133,9 @@ def _message(message) -> list[dict]:
         elif kind == "tool_result" and role == "user":
             tool_results.append(_tool_result(block))
         elif kind in ("thinking", "redacted_thinking"):
-            continue  # reflexion d'un tour precedent : pas reenvoyee au modele
+            continue  # thinking from a previous turn: not sent back to the model
         else:
-            raise BadRequest(f"bloc de type non pris en charge dans un message {role} : {kind!r}")
+            raise BadRequest(f"unsupported block type in a {role} message: {kind!r}")
 
     if role == "assistant":
         assistant: dict = {"role": "assistant", "content": "\n\n".join(texts) if texts else None}
@@ -151,13 +151,14 @@ def _message(message) -> list[dict]:
 
 
 def _image(block: dict) -> dict:
-    """Bloc image Anthropic en source base64 : partie `image_url` en URI `data:`. Autre source refusee."""
+    """Anthropic image block with a base64 source: `image_url` part as a `data:` URI. Other sources
+    refused."""
     source = block.get("source")
     if not isinstance(source, dict) or source.get("type") != "base64":
-        raise BadRequest("image : seule une source base64 est acceptee")
+        raise BadRequest("image: only a base64 source is accepted")
     media, data = source.get("media_type"), source.get("data")
     if not isinstance(media, str) or not media or not isinstance(data, str) or not data:
-        raise BadRequest("image : media_type et data en chaines attendus")
+        raise BadRequest("image: media_type and data expected as strings")
     return {"type": "image_url", "image_url": {"url": f"data:{media};base64,{data}"}}
 
 
@@ -165,7 +166,7 @@ def _tool_use(block: dict) -> dict:
     name = block.get("name")
     call_id = block.get("id")
     if not isinstance(name, str) or not isinstance(call_id, str):
-        raise BadRequest("tool_use : id et name en chaines attendus")
+        raise BadRequest("tool_use: id and name expected as strings")
     arguments = json.dumps(block.get("input", {}), ensure_ascii=False)
     return {"id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}
 
@@ -173,7 +174,7 @@ def _tool_use(block: dict) -> dict:
 def _tool_result(block: dict) -> dict:
     call_id = block.get("tool_use_id")
     if not isinstance(call_id, str):
-        raise BadRequest("tool_result : tool_use_id en chaine attendu")
+        raise BadRequest("tool_result: tool_use_id expected as a string")
     content = block.get("content")
     if content is None:
         text = ""
@@ -182,17 +183,17 @@ def _tool_result(block: dict) -> dict:
     elif isinstance(content, list):
         text = "\n\n".join(_text_block(part, "tool_result") for part in content)
     else:
-        raise BadRequest("tool_result : content en chaine ou liste de blocs texte attendu")
+        raise BadRequest("tool_result: content expected as a string or a list of text blocks")
     return {"role": "tool", "tool_call_id": call_id, "content": text}
 
 
 def _tools(tools) -> list[dict]:
     if not isinstance(tools, list):
-        raise BadRequest("tools : une liste attendue")
+        raise BadRequest("tools: a list expected")
     out = []
     for tool in tools:
         if not isinstance(tool, dict) or not isinstance(tool.get("name"), str):
-            raise BadRequest("tools : chaque outil a un name en chaine")
+            raise BadRequest("tools: each tool has a name as a string")
         function = {
             "name": tool["name"],
             "description": tool.get("description", ""),
@@ -204,16 +205,16 @@ def _tools(tools) -> list[dict]:
 
 def _tool_choice(choice):
     if not isinstance(choice, dict):
-        raise BadRequest("tool_choice : un objet attendu")
+        raise BadRequest("tool_choice: an object is expected")
     kind = choice.get("type")
     if kind in TOOL_CHOICES:
         return TOOL_CHOICES[kind]
     if kind == "tool" and isinstance(choice.get("name"), str):
         return {"type": "function", "function": {"name": choice["name"]}}
-    raise BadRequest(f"tool_choice : type non pris en charge : {kind!r}")
+    raise BadRequest(f"tool_choice: unsupported type: {kind!r}")
 
 
-# --- reponse : evenements du runner vers message Anthropic -------------------------------------
+# --- response: runner events to Anthropic message ----------------------------------------------
 
 
 def stop_reason(done: dict) -> str:
@@ -225,8 +226,8 @@ def stop_reason(done: dict) -> str:
 
 
 def _usage(done: dict) -> dict:
-    """Forme Anthropic : `input_tokens` ne compte que la part du prompt preremplie, la part reprise du
-    cache du runner est dans `cache_read_input_tokens`."""
+    """Anthropic shape: `input_tokens` only counts the pre-filled part of the prompt; the part reused from
+    the runner cache is in `cache_read_input_tokens`."""
     prompt = done.get("prompt_tokens", 0) or 0
     cached = min(int(done.get("cached_tokens") or 0), prompt)
     return {
@@ -237,7 +238,7 @@ def _usage(done: dict) -> dict:
 
 
 def _input(arguments) -> dict:
-    """Arguments d'un tool call (chaine JSON) en objet. `{}` si ce n'est pas un objet JSON valide."""
+    """Arguments of a tool call (JSON string) as an object. `{}` if it is not a valid JSON object."""
     if isinstance(arguments, dict):
         return arguments
     try:
@@ -248,11 +249,11 @@ def _input(arguments) -> dict:
 
 
 def _pieces(events: Iterable[dict], splitter) -> Iterator[tuple[str, object]]:
-    """Rend ("reasoning" | "text", texte) dans l'ordre, puis ("done", evenement) ou ("error", message).
-    Un `progress` du runner (texte retenu, prefill) donne ("progress", None) ; un `tool_delta`, ("tool",
-    delta d'appel au format OpenAI).
+    """Yields ("reasoning" | "text", text) in order, then ("done", event) or ("error", message).
+    A runner `progress` (retained text, prefill) yields ("progress", None); a `tool_delta`, ("tool",
+    call delta in OpenAI format).
 
-    Une erreur du runner et une fin sans terminal finissent en ("error", RunnerFailure) ; rien ne leve ici.
+    A runner error and an end without a terminal event end in ("error", RunnerFailure); nothing raises here.
     """
     for event in events:
         kind = event.get("event")
@@ -273,7 +274,7 @@ def _pieces(events: Iterable[dict], splitter) -> Iterator[tuple[str, object]]:
             yield from _split_pieces(splitter.flush())
             yield "done", event
             return
-    yield "error", RunnerFailure("le runner n'a pas rendu de fin")
+    yield "error", RunnerFailure("the runner did not return an end")
 
 
 def _split_pieces(pair: tuple[str, str]) -> Iterator[tuple[str, str]]:
@@ -285,9 +286,9 @@ def _split_pieces(pair: tuple[str, str]) -> Iterator[tuple[str, str]]:
 
 
 def build_message(message_id: str, model: str | None, events: Iterable[dict], splitter) -> dict:
-    """Consomme les evenements jusqu'au terminal et rend un message Anthropic complet.
+    """Consumes the events up to the terminal one and returns a complete Anthropic message.
 
-    Leve `RunnerFailure` sur une erreur du runner ou une fin sans terminal.
+    Raises `RunnerFailure` on a runner error or an end without a terminal event.
     """
     reasoning_parts: list[str] = []
     text_parts: list[str] = []
@@ -303,7 +304,7 @@ def build_message(message_id: str, model: str | None, events: Iterable[dict], sp
             raise value
         else:
             done = value
-    assert done is not None  # _pieces finit toujours par done ou error
+    assert done is not None  # _pieces always ends with done or error
 
     content: list[dict] = []
     reasoning_text = "".join(reasoning_parts)
@@ -311,7 +312,7 @@ def build_message(message_id: str, model: str | None, events: Iterable[dict], sp
         content.append({"type": "thinking", "thinking": reasoning_text, "signature": ""})
     text = "".join(text_parts)
     tool_calls = done.get("tool_calls") or []
-    if text.strip() or (text and not tool_calls):  # pas de bloc de blancs devant un appel d'outil
+    if text.strip() or (text and not tool_calls):  # no whitespace block before a tool call
         content.append({"type": "text", "text": text})
     for call in tool_calls:
         function = call.get("function") or {}
@@ -336,15 +337,15 @@ def build_message(message_id: str, model: str | None, events: Iterable[dict], sp
 
 
 class _Blocks:
-    """Blocs de contenu d'un flux : un seul ouvert a la fois, indices croissants depuis 0."""
+    """Content blocks of a stream: only one open at a time, indices increasing from 0."""
 
     def __init__(self) -> None:
         self.next_index = 0
-        self.kind: str | None = None  # "thinking" | "text" | "tool:<index>" | None (aucun bloc ouvert)
+        self.kind: str | None = None  # "thinking" | "text" | "tool:<index>" | None (no open block)
         self.open_index = -1
 
     def switch(self, kind: str) -> Iterator[tuple[str, dict]]:
-        """Ouvre un bloc `kind` ; ferme d'abord le bloc ouvert, s'il n'est pas deja de ce type."""
+        """Opens a `kind` block; first closes the open block, if it is not already of this type."""
         if self.kind == kind:
             return
         yield from self.close()
@@ -358,8 +359,8 @@ class _Blocks:
         yield "content_block_start", {"type": "content_block_start", "index": index, "content_block": block}
 
     def tool(self, call: dict) -> Iterator[tuple[str, dict]]:
-        """Delta d'un appel d'outil en cours : ouvre son bloc `tool_use` a son premier delta, puis
-        envoie le fragment d'arguments."""
+        """Delta of a tool call in progress: opens its `tool_use` block on its first delta, then
+        sends the arguments fragment."""
         kind = f"tool:{call['index']}"
         function = call.get("function") or {}
         if self.kind != kind:
@@ -387,7 +388,7 @@ class _Blocks:
         self.kind, self.open_index = None, -1
 
     def whole_block(self, block: dict, delta: dict | None) -> Iterator[tuple[str, dict]]:
-        """Bloc entier (tool_use) : ferme le bloc ouvert, puis start, delta eventuel, stop."""
+        """Whole block (tool_use): closes the open block, then start, optional delta, stop."""
         yield from self.close()
         index = self.next_index
         self.next_index += 1
@@ -400,12 +401,12 @@ class _Blocks:
 def stream_events(
     message_id: str, model: str | None, events: Iterable[dict], splitter, clock=time.monotonic
 ) -> Iterator[tuple[str, dict]]:
-    """Couples (nom d'evenement, donnees) d'une reponse Anthropic en streaming, dans l'ordre du protocole.
+    """(event name, data) pairs of a streaming Anthropic response, in protocol order.
 
-    Un `progress` du runner donne un `ping`, au plus un par `chat.PROGRESS_CHUNK_S` sans texte.
+    A runner `progress` yields a `ping`, at most one per `chat.PROGRESS_CHUNK_S` without text.
 
-    Sur erreur du runner (ou fin sans terminal) : le bloc ouvert est ferme, puis un evenement `error`,
-    et le flux s'arrete sans `message_delta` ni `message_stop`.
+    On runner error (or end without terminal): the open block is closed, then an `error` event,
+    and the stream stops without `message_delta` or `message_stop`.
     """
     yield (
         "message_start",

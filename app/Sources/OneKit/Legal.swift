@@ -1,11 +1,11 @@
 import Foundation
 
-/// Licences et sources de l'app. Résolution pure : l'existence d'un fichier passe par `fileExists`, injecté pour les tests.
+/// App licenses and sources. Pure resolution: file existence goes through `fileExists`, injected for tests.
 public enum Legal {
-    /// Dépôt des sources d'Odyssai-one (licence AGPL v3 : le code source doit rester accessible).
+    /// Odyssai-one source repository (AGPL v3 license: the source code must remain accessible).
     public static let sourceURL = URL(string: "https://github.com/Odyssai-eu/Odyssai-one")!
 
-    /// `<resourceURL>/THIRD-PARTY-LICENSES.txt` s'il existe ; nil hors bundle ou quand le fichier manque.
+    /// `<resourceURL>/THIRD-PARTY-LICENSES.txt` if it exists; nil outside the bundle or when the file is missing.
     public static func licensesURL(resourceURL: URL?, fileExists: (String) -> Bool) -> URL? {
         guard let resourceURL else {
             return nil

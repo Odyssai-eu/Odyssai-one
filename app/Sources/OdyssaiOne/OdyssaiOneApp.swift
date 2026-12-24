@@ -25,11 +25,11 @@ struct OdyssaiOneApp: App {
     }
 }
 
-/// Pas de fenêtre principale ni d'icône de Dock : l'app vit uniquement dans la barre de menus.
+/// No main window and no Dock icon: the app lives only in the menu bar.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let engine = EngineHost()
-    /// Langue de l'interface : écrite dans `Copy` à chaque changement, lue par les deux fenêtres.
+    /// Interface language: written to `Copy` on every change, read by both windows.
     let language = LanguageStore(apply: { Copy.setLanguage($0) })
     private var signalSources: [DispatchSourceSignal] = []
 
@@ -39,14 +39,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         installSignalHandlers()
     }
 
-    /// Quitter passe par ici : le serveur s'arrête avant que l'app sorte. L'arrêt est bloquant : AppKit
-    /// attend une réponse dans une boucle imbriquée où une tâche `@MainActor` ne serait jamais exécutée.
+    /// Quitting goes through here: the server stops before the app exits. The stop is blocking: AppKit
+    /// waits for a reply in a nested loop where a `@MainActor` task would never run.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         engine.stopForQuit()
         return .terminateNow
     }
 
-    /// `pkill` et Ctrl-C n'empruntent pas `applicationShouldTerminate` : on les ramène au même chemin.
+    /// `pkill` and Ctrl-C do not go through `applicationShouldTerminate`: we route them to the same path.
     private func installSignalHandlers() {
         for signalNumber in [SIGTERM, SIGINT] {
             _ = signal(signalNumber, SIG_IGN)
@@ -62,27 +62,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-/// Propriétaire du processus serveur, observé par le menu. Garde aussi l'échec de résolution du moteur.
-/// Le tableau de bord (`dashboardModel`) n'existe que tant que le processus est `running`.
+/// Owner of the server process, observed by the menu. Also keeps the engine resolution failure.
+/// The dashboard (`dashboardModel`) only exists while the process is `running`.
 @MainActor
 @Observable
 final class EngineHost {
     private(set) var process: EngineProcess?
     private(set) var launchFailure: String?
     private(set) var dashboardModel: DashboardModel?
-    /// Commandes du menu : existent tant que le tableau de bord existe.
+    /// Menu commands: exist as long as the dashboard exists.
     private(set) var commands: CommandCenter?
-    /// Modèles (onglet du tableau de bord) : existe dès que le processus a été lancé (son port est alors connu).
+    /// Models (dashboard tab): exists as soon as the process has been launched (its port is then known).
     private(set) var models: ModelsStore?
-    /// État de la grappe : existe tant que le tableau de bord existe ; sondé seulement en mode replica.
+    /// Cluster state: exists as long as the dashboard exists; probed only in replica mode.
     private(set) var replicaStore: ReplicaStore?
-    /// Dernier échec du passage en mode replica, effacé après quelques secondes.
+    /// Last failure when switching to replica mode, cleared after a few seconds.
     private(set) var setupError: String?
-    /// Passage en mode replica en cours (les commandes du menu attendent).
+    /// Switching to replica mode in progress (menu commands wait).
     private(set) var isEnteringReplica = false
-    /// Réglages (lancement au démarrage, chargement, publication, clé) : existe tant que le processus existe.
+    /// Settings (launch at startup, loading, publishing, key): exist as long as the process exists.
     private(set) var settings: SettingsStore?
-    /// Fenêtre du tableau de bord ouverte : la grappe n'est sondée que dans ce cas.
+    /// Dashboard window open: the cluster is probed only in that case.
     @ObservationIgnored private(set) var isDashboardOpen = false
     @ObservationIgnored private var setupErrorTask: Task<Void, Never>?
 
@@ -127,7 +127,7 @@ final class EngineHost {
         engine.start()
     }
 
-    /// Relance le serveur. Sans processus (échec de résolution), retente la résolution.
+    /// Restarts the server. Without a process (resolution failure), retries resolution.
     func restart() {
         guard let process else {
             start()
@@ -136,8 +136,8 @@ final class EngineHost {
         Task { await process.restart() }
     }
 
-    /// Passe en mode replica : confirmation faite par l'utilisateur, puis séquence complète (clé, publication,
-    /// mode, redémarrage du moteur). Un échec s'affiche dans le menu.
+    /// Switches to replica mode: confirmation given by the user, then the full sequence (key, publication,
+    /// mode, engine restart). A failure is shown in the menu.
     func enterReplicaMode() {
         guard let process, !isEnteringReplica else {
             return
@@ -166,13 +166,13 @@ final class EngineHost {
         }
     }
 
-    /// La fenêtre du tableau de bord s'ouvre : ses stores démarrent, la grappe se sonde si le mode s'y prête.
+    /// The dashboard window opens: its stores start, the cluster is probed if the mode allows it.
     func dashboardDidAppear() {
         isDashboardOpen = true
         syncReplica()
     }
 
-    /// La fenêtre du tableau de bord se ferme : la grappe cesse d'être sondée.
+    /// The dashboard window closes: the cluster is no longer probed.
     func dashboardDidDisappear() {
         isDashboardOpen = false
         syncReplica()
@@ -197,7 +197,7 @@ final class EngineHost {
         return value
     }
 
-    /// Réagit à chaque changement d'état du processus, puis se réarme.
+    /// Reacts to each process state change, then re-arms itself.
     private func observeDashboard() {
         withObservationTracking {
             _ = state
@@ -209,7 +209,7 @@ final class EngineHost {
         }
     }
 
-    /// Sondage de la grappe : actif seulement quand le tableau de bord est ouvert et que le serveur est en mode replica.
+    /// Cluster probe: active only when the dashboard is open and the server is in replica mode.
     private func observeReplicaMode() {
         withObservationTracking {
             _ = dashboardModel?.dashboard.state?.mode
@@ -229,7 +229,7 @@ final class EngineHost {
         }
     }
 
-    /// Tableau de bord actif quand le processus tourne, arrêté dès qu'il ne tourne plus.
+    /// Dashboard active while the process is running, stopped as soon as it is no longer running.
     private func syncDashboard() {
         guard let process, process.state == .running else {
             dashboardModel?.stop()
@@ -245,7 +245,7 @@ final class EngineHost {
         let model = DashboardModel(client: EngineClient(baseURL: process.baseURL))
         model.start()
         dashboardModel = model
-        // Les commandes ont un délai plus long que les lectures d'état : un arrêt ou un déchargement peut prendre du temps.
+        // Commands have a longer timeout than state reads: a stop or unload can take a while.
         commands = CommandCenter(client: EngineClient(baseURL: process.baseURL, timeout: 10), dashboard: model)
         replicaStore = ReplicaStore(client: EngineClient(baseURL: process.baseURL, timeout: 10))
         syncReplica()

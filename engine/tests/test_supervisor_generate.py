@@ -1,4 +1,4 @@
-"""Generation du superviseur : file, serialisation, annulation, mort et arret du runner."""
+"""Supervisor generation: queue, serialization, cancellation, death and runner stop."""
 
 import sys
 import threading
@@ -32,14 +32,14 @@ def runners():
 
 
 def start_gen(runner, request):
-    """Appelle generate() dans un thread qui consomme l'iterateur. Rend un handle."""
+    """Calls generate() in a thread that consumes the iterator. Returns a handle."""
     box = {"events": [], "error": None}
 
     def run():
         try:
             for event in runner.generate(request):
                 box["events"].append(event)
-        except Exception as exc:  # remonte au test dans finish()
+        except Exception as exc:  # propagates to the test in finish()
             box["error"] = exc
 
     thread = threading.Thread(target=run, daemon=True)
@@ -48,11 +48,11 @@ def start_gen(runner, request):
 
 
 def finish(handle, timeout=TIMEOUT):
-    """Attend la fin de la requete ; un iterateur bloque fait echouer le test."""
+    """Waits for the request to finish; a blocked iterator fails the test."""
     thread, box = handle
     thread.join(timeout)
     if thread.is_alive():
-        pytest.fail(f"iterateur bloque plus de {timeout} s, recu jusqu'ici : {box['events']}")
+        pytest.fail(f"iterator blocked for more than {timeout} s, received so far: {box['events']}")
     if box["error"] is not None:
         raise box["error"]
     return box["events"]
@@ -64,7 +64,7 @@ def wait_for(predicate, what, timeout=TIMEOUT):
         if predicate():
             return
         time.sleep(0.01)
-    pytest.fail(f"{what} non atteint en {timeout} s")
+    pytest.fail(f"{what} not reached in {timeout} s")
 
 
 def has_event(runner, kind, rid):
@@ -72,7 +72,7 @@ def has_event(runner, kind, rid):
 
 
 def kinds(events):
-    """Types des evenements, sans la trace `got` du faux runner."""
+    """Event types, without the fake runner's `got` trace."""
     return [e["event"] for e in events if e["event"] != "got"]
 
 
@@ -96,10 +96,10 @@ def test_tokens_then_done(runners):
 def test_request_reaches_runner_and_tool_calls_come_back(runners):
     r = runners()
     r.start(timeout_s=10)
-    calls = [{"name": "meteo", "arguments": {"ville": "Lyon"}}]
+    calls = [{"name": "weather", "arguments": {"city": "Lyon"}}]
     request = {
         "id": "t",
-        "messages": [{"role": "user", "content": "salut"}],
+        "messages": [{"role": "user", "content": "hello"}],
         "tools": [],
         "max_tokens": 64,
         "temperature": 0.7,
@@ -117,9 +117,9 @@ def test_two_requests_from_two_threads_run_one_after_the_other(runners):
     r = runners()
     r.start(timeout_s=10)
     a = start_gen(r, {"id": "a", "n_tokens": 6, "delay": 0.1})
-    wait_for(lambda: has_event(r, "token", "a"), "premier token de a")
+    wait_for(lambda: has_event(r, "token", "a"), "first token of a")
     b = start_gen(r, {"id": "b", "n_tokens": 2, "delay": 0.02})
-    wait_for(lambda: r.queue_depth == 1, "b en file")
+    wait_for(lambda: r.queue_depth == 1, "b queued")
     assert r.state == "busy"
 
     ev_a = finish(a)
@@ -140,7 +140,7 @@ def test_cancel_active_request_gives_done_cancelled(runners):
     r = runners()
     r.start(timeout_s=10)
     a = start_gen(r, {"id": "a", "n_tokens": 50, "delay": 0.05})
-    wait_for(lambda: has_event(r, "token", "a"), "premier token de a")
+    wait_for(lambda: has_event(r, "token", "a"), "first token of a")
     r.cancel()
     events = finish(a)
     assert events[-1] == {"event": "done", "id": "a", "finish_reason": "cancelled"}
@@ -152,9 +152,9 @@ def test_cancel_queued_request_gives_single_done_cancelled(runners):
     r = runners()
     r.start(timeout_s=10)
     a = start_gen(r, {"id": "a", "n_tokens": 6, "delay": 0.1})
-    wait_for(lambda: has_event(r, "token", "a"), "premier token de a")
+    wait_for(lambda: has_event(r, "token", "a"), "first token of a")
     b = start_gen(r, {"id": "b", "n_tokens": 3})
-    wait_for(lambda: r.queue_depth == 1, "b en file")
+    wait_for(lambda: r.queue_depth == 1, "b queued")
 
     r.cancel("b")
     assert r.queue_depth == 0
@@ -169,9 +169,9 @@ def test_runner_death_fails_active_and_queued_then_restart(runners):
     r = runners()
     r.start(timeout_s=10)
     a = start_gen(r, {"id": "a", "n_tokens": 5, "delay": 0.5, "die_after": 1})
-    wait_for(lambda: has_event(r, "token", "a"), "premier token de a")
+    wait_for(lambda: has_event(r, "token", "a"), "first token of a")
     b = start_gen(r, {"id": "b", "n_tokens": 2})
-    wait_for(lambda: r.queue_depth == 1, "b en file avant la mort")
+    wait_for(lambda: r.queue_depth == 1, "b queued before death")
 
     ev_a = finish(a)
     ev_b = finish(b)
@@ -205,9 +205,9 @@ def test_stop_during_generation_fails_active_and_queued(runners):
     r = runners()
     r.start(timeout_s=10)
     a = start_gen(r, {"id": "a", "n_tokens": 50, "delay": 0.1})
-    wait_for(lambda: has_event(r, "token", "a"), "premier token de a")
+    wait_for(lambda: has_event(r, "token", "a"), "first token of a")
     b = start_gen(r, {"id": "b", "n_tokens": 2})
-    wait_for(lambda: r.queue_depth == 1, "b en file")
+    wait_for(lambda: r.queue_depth == 1, "b queued")
 
     r.stop(grace_s=5)
     ev_a = finish(a)

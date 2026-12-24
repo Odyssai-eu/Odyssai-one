@@ -2,16 +2,16 @@
 #
 # HunYuan-3 (Tencent) — `model_type: hy_v3`, arch `HYV3ForCausalLM`.
 #
-# Port mlx-lm pour OdyssAI-X. HYV3 = MoE DeepSeek-V3 (router sigmoid + biais
-# d'experts + expert partagé + first_k_dense_replace) GREFFÉ sur une attention
-# GQA standard avec qk_norm (style Qwen3) — PAS de MLA. Les poids du quant
-# InferencerLabs sont déjà au layout mlx-lm (switch_mlp fused, router.gate,
-# router.expert_bias, shared_mlp), donc aucun sanitize/stacking n'est requis.
+# mlx-lm port for OdyssAI-X. HYV3 = DeepSeek-V3 MoE (sigmoid router + expert
+# bias + shared expert + first_k_dense_replace) GRAFTED onto standard GQA
+# attention with qk_norm (Qwen3 style) — NO MLA. The InferencerLabs quant
+# weights are already in mlx-lm layout (switch_mlp fused, router.gate,
+# router.expert_bias, shared_mlp), so no sanitize/stacking is required.
 #
-# Déploiement : ce fichier va dans `mlx_lm/models/hy_v3.py` de chaque venv
-# mlx-cluster (synchro identique entre nodes). Le sharding distribué passe par
-# le `pipeline_auto_parallel` générique d'OdyssAI-X (slice `.layers`) — d'où une
-# boucle forward simple ici plutôt que le PipelineMixin de mlx-lm.
+# Deployment: this file goes into `mlx_lm/models/hy_v3.py` of each mlx-cluster
+# venv (identical sync across nodes). Distributed sharding goes through
+# OdyssAI-X's generic `pipeline_auto_parallel` (`.layers` slice) — hence a
+# simple forward loop here rather than mlx-lm's PipelineMixin.
 
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional
@@ -31,7 +31,7 @@ class ModelArgs(BaseModelArgs):
     model_type: str = "hy_v3"
     hidden_size: int = 4096
     intermediate_size: int = 13312          # dense MLP (layer 0)
-    moe_intermediate_size: int = 1536       # par-expert (routed + shared)
+    moe_intermediate_size: int = 1536       # per-expert (routed + shared)
     num_hidden_layers: int = 80
     num_attention_heads: int = 64
     num_key_value_heads: int = 8
@@ -50,19 +50,19 @@ class ModelArgs(BaseModelArgs):
     num_shared_experts: int = 1
     first_k_dense_replace: int = 1
     router_scaling_factor: float = 2.826
-    route_norm: bool = True                 # normalise les poids top-k
+    route_norm: bool = True                 # normalizes top-k weights
 
     def __post_init__(self):
-        # rope_theta peut être imbriqué dans rope_parameters (transformers 5.6).
+        # rope_theta may be nested inside rope_parameters (transformers 5.6).
         if self.rope_parameters:
             self.rope_theta = self.rope_parameters.get("rope_theta", self.rope_theta)
 
 
 @mx.compile
 def expert_select(gates, expert_bias, top_k, routed_scaling_factor, norm_topk_prob):
-    """Routing DeepSeek-V3 sans groupes : sigmoid → +biais → top-k → poids
-    originaux → (norm) → ×scaling. La sélection utilise les scores biaisés ;
-    la pondération utilise les scores sigmoïde non biaisés."""
+    """DeepSeek-V3 routing without groups: sigmoid → +bias → top-k → original
+    weights → (norm) → ×scaling. Selection uses the biased scores;
+    weighting uses the unbiased sigmoid scores."""
     scores = mx.sigmoid(gates.astype(mx.float32))
     orig = scores
     scores = scores + expert_bias
@@ -75,7 +75,7 @@ def expert_select(gates, expert_bias, top_k, routed_scaling_factor, norm_topk_pr
 
 
 class Attention(nn.Module):
-    """GQA + qk_norm (RMSNorm par head sur q et k), style Qwen3. Pas de MLA."""
+    """GQA + qk_norm (per-head RMSNorm on q and k), Qwen3 style. No MLA."""
 
     def __init__(self, args: ModelArgs):
         super().__init__()
@@ -124,7 +124,7 @@ class Attention(nn.Module):
 
 
 class MLP(nn.Module):
-    """SwiGLU dense — layer-0 et expert partagé."""
+    """SwiGLU dense — layer 0 and shared expert."""
 
     def __init__(self, dim, hidden_dim):
         super().__init__()
@@ -137,7 +137,7 @@ class MLP(nn.Module):
 
 
 class Router(nn.Module):
-    """gate quantisé (nn.Linear) + biais de correction d'experts (f32)."""
+    """quantized gate (nn.Linear) + expert correction bias (f32)."""
 
     def __init__(self, args: ModelArgs):
         super().__init__()
@@ -227,22 +227,22 @@ class Model(nn.Module):
         return self.lm_head(out)
 
     def sanitize(self, weights):
-        # Deux layouts possibles en entrée :
-        #  - quant InferencerLabs : déjà au layout final (switch_mlp fused,
-        #    router.gate, router.expert_bias, shared_mlp) → rien à mapper ;
-        #  - release HF brut tencent/Hy3 (2026-07) : experts PAR INDEX
-        #    (mlp.experts.E.{gate,up,down}_proj) + expert_bias directement sous
-        #    mlp → il faut stacker les 192 experts en switch_mlp (pattern
-        #    longcat2) et déplacer expert_bias sous router. Le reste
-        #    (router.gate, shared_mlp, attention GQA) matche déjà.
+        # Two possible input layouts:
+        #  - quant InferencerLabs: already in the final layout (switch_mlp fused,
+        #    router.gate, router.expert_bias, shared_mlp) → nothing to map;
+        #  - raw HF release tencent/Hy3 (2026-07): experts BY INDEX
+        #    (mlp.experts.E.{gate,up,down}_proj) + expert_bias directly under
+        #    mlp → must stack the 192 experts into switch_mlp (longcat2
+        #    pattern) and move expert_bias under router. The rest
+        #    (router.gate, shared_mlp, GQA attention) already matches.
         def _keep(k):
             if "rotary_emb.inv_freq" in k or ".mtp" in k or "nextn" in k:
                 return False
             if k.startswith("model.mtp"):
                 return False
-            # Release HF 2026-07 : la tête MTP est nommée model.layers.80.*
-            # (eh_proj/enorm/hnorm…) au-delà du trunk 0..79 — on la droppe
-            # comme longcat2 droppe ses layers hors num_layers.
+            # HF release 2026-07: the MTP head is named model.layers.80.*
+            # (eh_proj/enorm/hnorm…) beyond the 0..79 trunk — we drop it
+            # like longcat2 drops its layers beyond num_layers.
             parts = k.split(".")
             if (len(parts) >= 3 and parts[1] == "layers" and parts[2].isdigit()
                     and int(parts[2]) >= self.args.num_hidden_layers):
@@ -252,13 +252,13 @@ class Model(nn.Module):
         weights = {k: v for k, v in weights.items() if _keep(k)}
 
         if not any(".mlp.experts." in k for k in weights):
-            return weights  # layout final (InferencerLabs) — inchangé
+            return weights  # final layout (InferencerLabs) — unchanged
 
         n_experts = self.args.num_experts
         for l in range(self.args.num_hidden_layers):
             prefix = f"model.layers.{l}.mlp"
             if f"{prefix}.experts.0.gate_proj.weight" not in weights:
-                continue  # layer dense (layer 0)
+                continue  # dense layer (layer 0)
             for m in ("gate_proj", "up_proj", "down_proj"):
                 to_join = [
                     weights.pop(f"{prefix}.experts.{e}.{m}.weight")
@@ -272,7 +272,7 @@ class Model(nn.Module):
 
     @property
     def cast_predicate(self):
-        # Garder le biais d'experts en float32 (pas de cast vers le dtype modèle).
+        # Keep the experts bias in float32 (no cast to the model dtype).
         def predicate(k):
             return "expert_bias" not in k
 
@@ -283,8 +283,8 @@ class Model(nn.Module):
         return self.model.layers
 
     def shard(self, group: Optional[mx.distributed.Group] = None):
-        """Tensor-parallel optionnel (non requis pour le pipeline OdyssAI-X).
-        Shard les têtes d'attention + les projections MLP/MoE par node."""
+        """Optional tensor-parallel (not required for the OdyssAI-X pipeline).
+        Shard the attention heads + the MLP/MoE projections per node."""
         group = group or mx.distributed.init()
         N = group.size()
         for layer in self.model.layers:

@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// Réponse de `GET` et `POST /admin/api-key`. `api_key` est nul quand aucune clé n'existe.
+/// Response of `GET` and `POST /admin/api-key`. `api_key` is nil when no key exists.
 struct APIKeyResponse: Decodable {
     let apiKey: String?
 
@@ -15,29 +15,29 @@ struct APIKeyResponse: Decodable {
     }
 }
 
-/// Réglages du menu : lancement au démarrage du Mac (système), rechargement du dernier modèle, publication sur le
-/// réseau et clé d'API (serveur). Les valeurs publiées sont celles du serveur ou du système, jamais une copie
-/// optimiste. Les actions ne relisent pas l'état : c'est l'appelant qui appelle `refresh()`.
+/// Menu settings: launch at Mac startup (system), reload the last model, publish on the
+/// network and API key (server). Published values are those of the server or the system, never an optimistic
+/// copy. Actions do not re-read state: the caller calls `refresh()`.
 @MainActor
 @Observable
 public final class SettingsStore {
-    /// Statut du lancement au démarrage, lu auprès du système.
+    /// Launch at login status, read from the system.
     public private(set) var launchAtLogin: LoginItemStatus
-    /// Rechargement du dernier modèle au lancement du serveur. Vrai par défaut, comme côté serveur.
+    /// Reload the last model when the server starts. True by default, as on the server side.
     public private(set) var autoload = true
-    /// Lot continu : le runner de conversation sert plusieurs requêtes à la fois. Faux par défaut.
+    /// Continuous batching: the chat runner serves several requests at once. False by default.
     public private(set) var batch = false
-    /// Le serveur écoute sur le réseau local (effectif après redémarrage).
+    /// The server listens on the local network (effective after restart).
     public private(set) var published = false
-    /// Dossier des modèles, chemin absolu, tel que le serveur le rend.
+    /// Models folder, absolute path, as returned by the server.
     public private(set) var modelsDir: String?
-    /// Clé d'API en clair ; ne doit jamais être écrite dans un log.
+    /// API key in plain text; must never be written to a log.
     public private(set) var apiKey: String?
-    /// Un changement de configuration attend un redémarrage du moteur.
+    /// A configuration change is waiting for an engine restart.
     public private(set) var needsRestart = false
-    /// Message de la dernière action échouée ; effacé après `errorDuration`.
+    /// Message of the last failed action; cleared after `errorDuration`.
     public private(set) var lastError: String?
-    /// Le serveur ne répond pas à la dernière lecture.
+    /// The server does not respond to the last read.
     public private(set) var isUnreachable = false
 
     @ObservationIgnored private let client: EngineClient
@@ -59,10 +59,10 @@ public final class SettingsStore {
         launchAtLogin = loginItem.status()
     }
 
-    // MARK: - Lecture
+    // MARK: - Read
 
-    /// Relit la configuration, la clé, l'état du serveur et le statut système. Un serveur injoignable ne change
-    /// que `isUnreachable` : les valeurs affichées restent celles de la dernière lecture réussie.
+    /// Re-reads the configuration, the key, the server state and the system status. An unreachable server only changes
+    /// `isUnreachable`: the displayed values remain those of the last successful read.
     public func refresh() async {
         launchAtLogin = loginItem.status()
         do {
@@ -83,7 +83,7 @@ public final class SettingsStore {
 
     // MARK: - Actions
 
-    /// Enregistre ou retire le lancement au démarrage, puis relit le statut du système (pas d'optimisme).
+    /// Registers or removes launch at login, then re-reads the system status (no optimism).
     public func setLaunchAtLogin(_ enabled: Bool) {
         do {
             try loginItem.setEnabled(enabled)
@@ -102,7 +102,7 @@ public final class SettingsStore {
         }
     }
 
-    /// Change le lot continu. Le serveur refuse (409) tant qu'un modèle est chargé : le message est affiché.
+    /// Change continuous batching. The server refuses (409) while a model is loaded: the message is displayed.
     public func setBatch(_ enabled: Bool) async {
         do {
             let config = try await post(EngineConfig.self, "/admin/config", body: ["batch": enabled])
@@ -112,8 +112,8 @@ public final class SettingsStore {
         }
     }
 
-    /// Change le dossier des modèles. Effet immédiat, sans redémarrage. En cas de refus, la valeur ne change pas
-    /// et le message du serveur est affiché.
+    /// Change the models folder. Takes effect immediately, without a restart. On refusal, the value does not change
+    /// and the server message is displayed.
     public func setModelsDir(_ path: String) async {
         do {
             let config = try await post(EngineConfig.self, "/admin/config", body: ["models_dir": path])
@@ -123,7 +123,7 @@ public final class SettingsStore {
         }
     }
 
-    /// Publie ou retire la publication. La clé d'API n'est pas requise : rien d'autre n'est envoyé.
+    /// Publishes or unpublishes. The API key is not required: nothing else is sent.
     public func setPublished(_ enabled: Bool) async {
         do {
             let config = try await post(EngineConfig.self, "/admin/config", body: ["publish": enabled])
@@ -134,8 +134,8 @@ public final class SettingsStore {
         }
     }
 
-    /// Enregistre une clé d'API collée par l'utilisateur. Le texte est rogné de ses espaces de bord ; un texte vide
-    /// n'est pas envoyé. La valeur rognée devient `apiKey`. En cas d'erreur, rien ne change.
+    /// Saves an API key pasted by the user. The text is trimmed of surrounding whitespace; empty text
+    /// is not sent. The trimmed value becomes `apiKey`. On error, nothing changes.
     public func setApiKey(_ key: String) async {
         let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
@@ -150,7 +150,7 @@ public final class SettingsStore {
         }
     }
 
-    /// Efface la clé d'API. Le serveur ne contrôle plus `/v1/*` tant qu'aucune clé n'existe.
+    /// Clears the API key. The server no longer checks `/v1/*` as long as no key exists.
     public func clearApiKey() async {
         do {
             _ = try await post(EngineConfig.self, "/admin/config", body: ["api_key": NSNull()])
@@ -160,7 +160,7 @@ public final class SettingsStore {
         }
     }
 
-    /// Tire une nouvelle clé d'API ; l'ancienne cesse de fonctionner aussitôt.
+    /// Generates a new API key; the old one stops working immediately.
     public func renewApiKey() async {
         do {
             apiKey = try await post(APIKeyResponse.self, "/admin/api-key", body: [:]).apiKey
@@ -169,7 +169,7 @@ public final class SettingsStore {
         }
     }
 
-    /// Redémarre le moteur, attend qu'il réponde, puis relit l'état (le drapeau de redémarrage retombe).
+    /// Restarts the engine, waits for it to respond, then re-reads the state (the restart flag clears).
     public func restartEngine() async {
         await restart()
         try? await ReplicaSetup.waitForHealth(client: client, timeout: .seconds(15))
@@ -186,13 +186,13 @@ public final class SettingsStore {
         try JSONDecoder().decode(T.self, from: try await client.post(path, body: body))
     }
 
-    // MARK: - Erreurs
+    // MARK: - Errors
 
     private func showError(_ error: Error) {
         showMessage(redact(CommandCenter.message(for: error)))
     }
 
-    /// Un message ne doit jamais contenir la clé en clair.
+    /// A message must never contain the key in plain text.
     private func redact(_ message: String) -> String {
         guard let key = apiKey, !key.isEmpty else {
             return message

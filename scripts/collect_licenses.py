@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Ecrit THIRD-PARTY-LICENSES.txt : les licences des composants tiers embarques dans l'app.
+"""Writes THIRD-PARTY-LICENSES.txt: the licenses of third-party components bundled in the app.
 
-    collect_licenses.py --site-packages <dossier> [--site-packages <dossier2> ...]
-        --vendor <engine/vendor> [--python-license <LICENSE du Python embarque>]
-        --output <fichier>
+    collect_licenses.py --site-packages <folder> [--site-packages <folder2> ...]
+        --vendor <engine/vendor> [--python-license <LICENSE of the embedded Python>]
+        --output <file>
 
-Bibliotheque standard seulement. Code de sortie 0 ; 2 si un dossier ou fichier donne n'existe pas.
-Sortie deterministe : deux executions sur les memes entrees donnent le meme fichier.
+Standard library only. Exit code 0; 2 if a given folder or file does not exist.
+Deterministic output: two runs on the same inputs produce the same file.
 """
 
 from __future__ import annotations
@@ -20,24 +20,24 @@ from email.message import Message
 from pathlib import Path
 
 LICENSE_PREFIXES = ("LICENSE", "LICENCE", "COPYING", "NOTICE", "AUTHORS")
-UNDECLARED = "licence non déclarée"
+UNDECLARED = "undeclared license"
 RULE = "=" * 78
 
 PREAMBLE = """\
-Odyssai-one : licences des composants tiers
+Odyssai-one: third-party component licenses
 ===========================================
 
-Ce fichier reprend les licences des logiciels tiers embarques dans l'app Odyssai-one
-(Python, mlx, mlx-lm, mlx-vlm, transformers et leurs dependances, modules vendorises).
+This file reproduces the licenses of third-party software bundled in the Odyssai-one app
+(Python, mlx, mlx-lm, mlx-vlm, transformers and their dependencies, vendored modules).
 
-Odyssai-one lui-meme est distribue sous la licence GNU AGPL v3 : voir le fichier LICENSE.
-Les sources et le fichier NOTICE accompagnent l'app.
+Odyssai-one itself is distributed under the GNU AGPL v3 license: see the LICENSE file.
+The sources and the NOTICE file accompany the app.
 """
 
 
 @dataclass(frozen=True)
 class Dist:
-    """Une distribution installee : nom, version, fichiers de licence trouves, licence declaree."""
+    """An installed distribution: name, version, license files found, declared license."""
 
     name: str
     version: str
@@ -58,7 +58,7 @@ def normalize(name: str) -> str:
 
 
 def dist_license_files(dist_info: Path) -> list[Path]:
-    """Fichiers de licence a la racine du .dist-info, et sous licenses/ (recursivement)."""
+    """License files at the root of the .dist-info, and under licenses/ (recursively)."""
     found = [p for p in dist_info.iterdir() if is_license_file(p)]
     licenses_dir = dist_info / "licenses"
     if licenses_dir.is_dir():
@@ -91,7 +91,7 @@ def read_dist(dist_info: Path) -> Dist:
 
 
 def collect_dists(site_packages: list[Path]) -> list[Dist]:
-    """Une entree par (nom, version) : un doublon entre dossiers n'est liste qu'une fois."""
+    """One entry per (name, version): a duplicate across folders is listed only once."""
     seen: dict[tuple[str, str], Dist] = {}
     for folder in site_packages:
         for dist_info in sorted(folder.glob("*.dist-info")):
@@ -114,39 +114,37 @@ def section(title: str) -> str:
 def render(dists: list[Dist], vendored: list[tuple[str, str]], python_license: str | None) -> str:
     parts = [PREAMBLE, section("Python")]
     if python_license is None:
-        parts.append("Texte de licence du Python embarque non fourni.\n")
+        parts.append("License text for the bundled Python not provided.\n")
     else:
-        parts.append("Python embarque (CPython 3.12).\n\n" + python_license.rstrip() + "\n")
+        parts.append("Bundled Python (CPython 3.12).\n\n" + python_license.rstrip() + "\n")
 
-    parts.append(section("Distributions Python"))
+    parts.append(section("Python distributions"))
     for dist in dists:
         parts.append(f"--- {dist.name} {dist.version} ---\n\n")
         if dist.license_files:
             for rel, text in dist.license_files:
-                parts.append(f"[fichier : {rel}]\n\n{text.rstrip()}\n\n")
+                parts.append(f"[file: {rel}]\n\n{text.rstrip()}\n\n")
         else:
-            parts.append(
-                f"Licence declaree : {dist.declared}\n(aucun fichier de licence dans la distribution)\n\n"
-            )
+            parts.append(f"Declared license: {dist.declared}\n(no license file in the distribution)\n\n")
 
-    parts.append(section("Modules vendorises"))
+    parts.append(section("Vendored modules"))
     for rel, text in vendored:
         parts.append(f"### {rel}\n\n{text.rstrip()}\n\n")
     if not vendored:
-        parts.append("Aucun fichier de licence sous engine/vendor.\n\n")
+        parts.append("No license files under engine/vendor.\n\n")
 
     without = [d for d in dists if not d.license_files]
-    parts.append(section("Recapitulatif"))
-    parts.append(f"Distributions Python : {len(dists)}\n")
-    parts.append(f"Sans fichier de licence : {len(without)}\n")
+    parts.append(section("Summary"))
+    parts.append(f"Python distributions: {len(dists)}\n")
+    parts.append(f"Without license file: {len(without)}\n")
     for dist in without:
         parts.append(f"  - {dist.name} {dist.version} ({dist.declared})\n")
-    parts.append(f"Fichiers de licence vendorises : {len(vendored)}\n")
+    parts.append(f"Vendored license files: {len(vendored)}\n")
     return "".join(parts)
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Ecrit THIRD-PARTY-LICENSES.txt.")
+    parser = argparse.ArgumentParser(description="Writes THIRD-PARTY-LICENSES.txt.")
     parser.add_argument("--site-packages", action="append", default=[], type=Path, metavar="DOSSIER")
     parser.add_argument("--vendor", required=True, type=Path)
     parser.add_argument("--python-license", type=Path)
@@ -158,14 +156,14 @@ def main(argv: list[str] | None = None) -> int:
         missing.append(args.python_license)
     if missing:
         for path in missing:
-            print(f"introuvable : {path}", file=sys.stderr)
+            print(f"not found: {path}", file=sys.stderr)
         return 2
 
     dists = collect_dists(args.site_packages)
     vendored = collect_vendored(args.vendor)
     python_license = read_text(args.python_license) if args.python_license is not None else None
     args.output.write_text(render(dists, vendored, python_license), encoding="utf-8")
-    print(f"ecrit : {args.output} ({len(dists)} distributions, {len(vendored)} fichiers vendorises)")
+    print(f"wrote: {args.output} ({len(dists)} distributions, {len(vendored)} vendored files)")
     return 0
 
 

@@ -4,9 +4,9 @@ import OneKit
 import OneUI
 import SwiftUI
 
-/// Écrit un PNG par scénario, en clair puis en sombre (suffixe `-dark`). Sort 0 si tout s'écrit, 1 sinon.
-/// Le rendu passe par une vraie vue AppKit (`NSHostingView`) dans une fenêtre hors écran : les contrôles
-/// natifs (sélecteur segmenté, boutons bordés) et les zones défilantes sont donc dessinés comme à l'écran.
+/// Writes one PNG per scenario, in light then dark mode (suffix `-dark`). Exits 0 if all are written, 1 otherwise.
+/// Rendering goes through a real AppKit view (`NSHostingView`) in an off-screen window: native controls
+/// (segmented control, bordered buttons) and scroll areas are therefore drawn as they appear on screen.
 @main
 enum OneSnapshot {
     @MainActor
@@ -14,15 +14,15 @@ enum OneSnapshot {
         _ = NSApplication.shared
         NSApplication.shared.setActivationPolicy(.accessory)
 
-        // Langue des textes : fr par défaut ; `en` pour les captures anglaises (à écrire dans un autre dossier).
+        // Text language: fr by default; `en` for English captures (to be written to another folder).
         guard CommandLine.arguments.count == 2 || CommandLine.arguments.count == 3 else {
-            fail("usage : OneSnapshot <dossier de sortie> [fr|en]")
+            fail("usage: OneSnapshot <output folder> [fr|en]")
         }
         if CommandLine.arguments.count == 3 {
             switch CommandLine.arguments[2] {
             case "fr": Copy.setLanguage(.fr)
             case "en": Copy.setLanguage(.en)
-            default: fail("langue inconnue : \(CommandLine.arguments[2]) (fr ou en)")
+            default: fail("unknown language: \(CommandLine.arguments[2]) (fr or en)")
             }
         }
         let directory = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
@@ -37,12 +37,12 @@ enum OneSnapshot {
                 }
             }
         } catch {
-            fail("échec du rendu : \(error)")
+            fail("render failed: \(error)")
         }
         exit(0)
     }
 
-    /// Rend une vue dans une fenêtre hors écran, à sa largeur, et écrit le PNG. La hauteur vient de la mise en page.
+    /// Renders a view in an off-screen window, at its width, and writes the PNG. The height comes from the layout.
     @MainActor
     private static func render(_ snapshot: Snapshot, dark: Bool, to url: URL) throws {
         let appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
@@ -50,12 +50,12 @@ enum OneSnapshot {
             .background(Color(nsColor: .windowBackgroundColor))
             .environment(\.colorScheme, dark ? .dark : .light)
 
-        // Hauteur fixe (fenêtres) ou calculée par la mise en page (menus, feuilles).
+        // Fixed height (windows) or computed by the layout (menus, sheets).
         let fixedHeight = snapshot.height
         let host = NSHostingView(rootView: view)
         host.frame = NSRect(x: 0, y: 0, width: snapshot.width, height: fixedHeight ?? 100)
 
-        // Fenêtre sans bordure, hors écran, jamais active : elle sert seulement à faire tourner la mise en page.
+        // Borderless, off-screen, never active window: it only serves to run the layout.
         let window = NSWindow(
             contentRect: host.frame,
             styleMask: [.borderless],
@@ -78,11 +78,11 @@ enum OneSnapshot {
         window.orderBack(nil)
 
         host.layoutSubtreeIfNeeded()
-        // Laisse tourner la boucle d'événements : SwiftUI finalise la mise en page et les contrôles natifs.
+        // Let the event loop run: SwiftUI finalizes the layout and native controls.
         RunLoop.main.run(until: Date().addingTimeInterval(0.2))
         host.layoutSubtreeIfNeeded()
-        // Une mesure faite pendant la mise en page (préférences de hauteur) peut changer la hauteur : on recale.
-        // Sans hauteur fixe seulement : une fenêtre garde sa taille de référence.
+        // A measurement made during layout (height preferences) may change the height: we adjust.
+        // Only without a fixed height: a window keeps its reference size.
         let settled = fixedHeight == nil ? ceil(host.fittingSize.height) : height
         if settled > 0, settled != height {
             window.setContentSize(NSSize(width: snapshot.width, height: settled))

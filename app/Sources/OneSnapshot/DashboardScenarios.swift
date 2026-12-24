@@ -4,13 +4,13 @@ import OneKit
 import OneUI
 import SwiftUI
 
-/// Captures du tableau de bord : une fenêtre de 960 x 640 par onglet. Les onglets Modèles, Grappe et Réglages
-/// ont leurs fichiers ; ici, la vue d'ensemble et le fabricant commun `snapshot`.
+/// Dashboard snapshots: a 960 x 640 window per tab. The Models, Cluster and Settings tabs
+/// have their own files; here, the overview and the shared `snapshot` builder.
 @MainActor
 enum DashboardScenarios {
     static let size = CGSize(width: 960, height: 640)
 
-    /// Icône de l'app pour les captures : le PNG du dépôt (assets/AppIcon-1024.png), à défaut l'icône d'AppKit.
+    /// App icon for snapshots: the repo PNG (assets/AppIcon-1024.png), falling back to the AppKit icon.
     static let appIcon: Image = {
         var root = URL(fileURLWithPath: #filePath)
         for _ in 0..<4 {
@@ -23,7 +23,7 @@ enum DashboardScenarios {
         return Image(nsImage: NSApplication.shared.applicationIconImage)
     }()
 
-    /// Une capture du tableau de bord à sa taille de référence, sur l'onglet `section`, avec les valeurs passées.
+    /// A dashboard snapshot at its reference size, on the `section` tab, with the given values.
     static func snapshot(
         _ name: String,
         section: DashboardSection,
@@ -47,7 +47,7 @@ enum DashboardScenarios {
                     engine: engine,
                     dashboard: dashboard,
                     events: events,
-                    version: "0.1.0 (1)",
+                    version: "0.1.3 (72)",
                     appIcon: appIcon,
                     models: models,
                     replica: replica,
@@ -57,7 +57,7 @@ enum DashboardScenarios {
                     licensesAvailable: licensesAvailable
                 )
                 .frame(width: size.width, height: size.height)
-                // Une capture hors écran n'est jamais la fenêtre active : sans cela la barre laterale se dessine grisée.
+                // An offscreen snapshot is never the active window: without this the sidebar is drawn greyed out.
                 .environment(\.controlActiveState, .active)
             ),
             height: size.height
@@ -76,22 +76,46 @@ enum DashboardScenarios {
             Scenario.event(2, "start"),
             Scenario.event(1, "done", ["tokens": .number(96), "tps": .number(30.8), "finish_reason": .string("stop")]),
         ]),
+        // Four Macs serving Neutrino-2: the credit required by its license is next to the model.
+        snapshot("dashboard-overview-neutrino", section: .overview, dashboard: Dashboard(
+            state: Scenario.state(
+                runner: "busy",
+                mode: "replica",
+                model: Scenario.neutrino,
+                tps: 70.3,
+                targets: [
+                    ServerState.Target(name: "local", queue: 1, served: 12),
+                    ServerState.Target(name: "mini-2", queue: 1, served: 11),
+                    ServerState.Target(name: "mini-3", queue: 1, served: 11),
+                    ServerState.Target(name: "mini-4", queue: 1, served: 10),
+                ],
+                activity: .init(active: 1, decodeTokens: 412, tps: 70.3),
+                drafterKind: "eagle3",
+                attribution: Scenario.neutrinoCredit
+            ),
+            memory: Scenario.memory(used: 9.8, total: 16)
+        ), events: [
+            Scenario.event(4, "request", ["id": .string("req-44")]),
+            Scenario.event(3, "done", ["tokens": .number(900), "tps": .number(70.3), "finish_reason": .string("stop")]),
+            Scenario.event(2, "request", ["id": .string("req-43")]),
+            Scenario.event(1, "loaded", ["model": .string(Scenario.neutrino)]),
+        ]),
         snapshot("dashboard-overview-error", section: .overview, dashboard: Dashboard(
             state: Scenario.state(
                 runner: "error",
                 model: Scenario.qwen,
-                error: "Le runner s'est arrêté pendant le chargement de Qwen3-4B.\n"
-                    + "Mémoire insuffisante pour les poids : 48 Go requis, 32 Go disponibles."
+                error: "The runner stopped while loading Qwen3-4B.\n"
+                    + "Insufficient memory for the weights: 48 GB required, 32 GB available."
             ),
             memory: Scenario.memory(used: 30.1, total: 32)
         ), events: [
-            Scenario.event(3, "error", ["message": .string("chargement interrompu")]),
+            Scenario.event(3, "error", ["message": .string("load interrupted")]),
             Scenario.event(2, "load", ["model": .string(Scenario.qwen)]),
         ]),
         snapshot("dashboard-overview-failed", section: .overview, dashboard: nil, engine: .failed(
             "OSError: [Errno 48] Address already in use: port 8686"
         )),
-        // Activité en direct : une génération avec une file, sur un master qui répartit vers une replica.
+        // Live activity: a generation with a queue, on a master dispatching to a replica.
         snapshot("dashboard-overview-activity", section: .overview, dashboard: Dashboard(
             state: Scenario.state(
                 runner: "busy",
@@ -108,7 +132,7 @@ enum DashboardScenarios {
             Scenario.event(2, "request", ["id": .string("req-44")]),
             Scenario.event(1, "loaded", ["model": .string(Scenario.qwen)]),
         ]),
-        // Préremplissage seul : aucune génération encore, le débit reste celui de la dernière requête.
+        // Prefill only: no generation yet, throughput stays that of the last request.
         snapshot("dashboard-overview-activity-prefill", section: .overview, dashboard: Dashboard(
             state: Scenario.state(
                 runner: "busy",
@@ -118,7 +142,7 @@ enum DashboardScenarios {
             ),
             memory: Scenario.memory(used: 18.2, total: 32)
         )),
-        // Modèle d'embeddings prêt à côté du chat, avec deux requêtes en cours.
+        // Embeddings model ready alongside chat, with two requests in progress.
         snapshot("dashboard-overview-embeddings", section: .overview, dashboard: Dashboard(
             state: Scenario.state(
                 runner: "ready",
@@ -131,7 +155,7 @@ enum DashboardScenarios {
             Scenario.event(2, "loaded", ["model": .string(Scenario.embedder)]),
             Scenario.event(1, "load", ["model": .string(Scenario.embedder)]),
         ]),
-        // Largeur minimale de la fenêtre : les tuiles passent sur deux rangées.
+        // Minimum window width: the tiles wrap onto two rows.
         snapshot("dashboard-overview-narrow", section: .overview, dashboard: Dashboard(
             state: Scenario.state(runner: "ready", model: Scenario.qwen, tps: 31.5),
             memory: Scenario.memory(used: 18.2, total: 32)

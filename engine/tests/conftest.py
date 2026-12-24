@@ -1,4 +1,4 @@
-"""Fixtures partagees des tests de chat : un vrai Runner sur le faux runner, et un serveur HTTP."""
+"""Shared fixtures for the chat tests: a real Runner on the fake runner, and an HTTP server."""
 
 import os
 import signal
@@ -23,7 +23,7 @@ TIMEOUT = 5
 
 @pytest.fixture
 def runner():
-    """Un vrai Runner lance sur le faux runner en mode gen, pret a generer."""
+    """A real Runner started on the fake runner in gen mode, ready to generate."""
     made = Runner([sys.executable, str(FAKE), "gen"], {"MLX_WORLD_SIZE": "1"})
     made.start(timeout_s=10)
     yield made
@@ -31,14 +31,14 @@ def runner():
 
 
 class FakeSplash:
-    """Le vrai `runner_splash.py` devant un faux `splash serve`, que le test peut tuer."""
+    """The real `runner_splash.py` in front of a fake `splash serve`, which the test can kill."""
 
     def __init__(self, folder: Path):
         folder.mkdir()
         self._pids = folder / "pids"
         self._folder = folder
         self.launcher = folder / "splash"
-        # Comme le vrai lanceur : un script sh qui laisse la place au serveur par `exec`.
+        # Like the real launcher: an sh script that hands over to the server via `exec`.
         self.launcher.write_text(
             f'#!/bin/sh\nexec "{sys.executable}" "{FAKE_SPLASH}" "$@"\n', encoding="utf-8"
         )
@@ -50,12 +50,12 @@ class FakeSplash:
         return Runner(command, {**env, "FAKE_SPLASH_PIDS": str(self._pids)})
 
     def pids(self) -> tuple[int, int]:
-        """Pids du serveur Splash et de son moteur natif."""
+        """Pids of the Splash server and its native engine."""
         server, native = self._pids.read_text(encoding="utf-8").split()
         return int(server), int(native)
 
     def kill(self) -> None:
-        """Tue le serveur Splash comme le fait macOS quand la memoire manque."""
+        """Kills the Splash server the way macOS does when memory runs out."""
         os.kill(self.pids()[0], signal.SIGKILL)
 
 
@@ -66,7 +66,7 @@ def fake_splash(tmp_path):
 
 @pytest.fixture
 def serve():
-    """Lance un serveur sur un Engine et rend son URL de base. Arret propre a la fin du test."""
+    """Starts a server on an Engine and returns its base URL. Clean shutdown at the end of the test."""
     started = []
 
     def start(engine: Engine) -> str:
@@ -85,15 +85,16 @@ def serve():
 
 @pytest.fixture
 def base(runner, serve):
-    """URL d'un serveur dont le modele charge est le faux runner."""
+    """URL of a server whose loaded model is the fake runner."""
     return serve(Engine(Config(), runner=runner, model_id=MODEL_ID))
 
 
 @pytest.fixture
 def node(tmp_path):
-    """Lance un serveur : `node(name, role=..., cluster_secret=..., api_key=..., runner_factory=...)`.
+    """Starts a server: `node(name, role=..., cluster_secret=..., api_key=..., runner_factory=...)`.
 
-    Rend (engine, base). `node.stop(base)` arrete ce serveur en cours de test ; les autres le sont a la fin.
+    Returns (engine, base). `node.stop(base)` stops this server during the test; the others are stopped at the
+    end.
     """
     made: dict[str, tuple] = {}
 
@@ -128,11 +129,11 @@ def node(tmp_path):
 
 @pytest.fixture(autouse=True)
 def no_network(monkeypatch):
-    """Aucune requete reseau pendant les tests.
+    """No network requests during tests.
 
-    Toute requete `urlopen` vers une adresse hors boucle locale est refusee et notee ; le test echoue a la
-    fin. Le proxy HTTPS pointe sur un port ferme, pour les sous-processus (ils heritent de l'environnement) :
-    aucune connexion externe possible.
+    Any `urlopen` request to an address outside loopback is refused and recorded; the test fails at the
+    end. The HTTPS proxy points to a closed port, for subprocesses (they inherit the environment):
+    no external connection possible.
     """
     attempts: list[str] = []
     real_urlopen = urllib.request.urlopen
@@ -142,10 +143,10 @@ def no_network(monkeypatch):
         if urlsplit(url).hostname in ("127.0.0.1", "localhost"):
             return real_urlopen(req, *args, **kwargs)
         attempts.append(url)
-        raise OSError("requete reseau interdite pendant les tests")
+        raise OSError("network request forbidden during tests")
 
     monkeypatch.setattr(urllib.request, "urlopen", guarded)
     monkeypatch.setenv("https_proxy", "http://127.0.0.1:9")
     monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:9")
     yield attempts
-    assert not attempts, f"requete reseau non attendue : {attempts}"
+    assert not attempts, f"unexpected network request: {attempts}"

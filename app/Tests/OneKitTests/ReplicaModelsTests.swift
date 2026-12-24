@@ -6,9 +6,9 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
     try JSONDecoder().decode(T.self, from: Data(json.utf8))
 }
 
-@Suite("Modèles de grappe : décodage des réponses réelles")
+@Suite("Cluster models: decoding real responses")
 struct ReplicaModelsTests {
-    @Test("GET /admin/peers : un pair, txt en chaînes")
+    @Test("GET /admin/peers: one peer, txt as strings")
     func peers() throws {
         let page = try decode(PeersPage.self, """
         {"peers":[{"name":"mini-salon","host":"mini-salon.local","port":8686,
@@ -19,7 +19,7 @@ struct ReplicaModelsTests {
         #expect(page.peers[0].role == "master")
     }
 
-    @Test("pair : clés inconnues ignorées, valeur non textuelle de txt écartée sans perdre les autres")
+    @Test("peer: unknown keys ignored, non-textual txt value dropped without losing the others")
     func peerTolerant() throws {
         let peer = try decode(Peer.self, """
         {"name":"mac-bureau","host":"mac-bureau.local","port":8686,"extra":{"x":1},
@@ -30,7 +30,7 @@ struct ReplicaModelsTests {
         #expect(peer.txt == ["role": "replica"])
     }
 
-    @Test("GET /admin/replicas : prêt, en synchro, en erreur, injoignable, avec null et clés en plus")
+    @Test("GET /admin/replicas: ready, syncing, error, unreachable, with nulls and extra keys")
     func replicas() throws {
         let page = try decode(ReplicasPage.self, """
         {"replicas":[
@@ -62,7 +62,7 @@ struct ReplicaModelsTests {
         #expect(page.replicas[3].status == "unreachable")
     }
 
-    @Test("un replica mal formé est écarté, les autres sont gardés")
+    @Test("a malformed replica is dropped, the others are kept")
     func malformedReplicaSkipped() throws {
         let page = try decode(ReplicasPage.self, """
         {"replicas":[{"name":"ok-1","phase":"ready"},{"name":42,"phase":"ready"},{"name":"ok-2"}]}
@@ -70,13 +70,13 @@ struct ReplicaModelsTests {
         #expect(page.replicas.map(\.name) == ["ok-1", "ok-2"])
     }
 
-    @Test("POST /admin/cluster/pairing-code : code et expires_at")
+    @Test("POST /admin/cluster/pairing-code: code and expires_at")
     func pairingCode() throws {
         let code = try decode(PairingCode.self, #"{"code":"12345678","expires_at":1795820600.0}"#)
         #expect(code == PairingCode(code: "12345678", expiresAt: 1795820600.0))
     }
 
-    @Test("GET /admin/config : sous-ensemble utile, le reste ignoré")
+    @Test("GET /admin/config: useful subset, the rest ignored")
     func config() throws {
         let config = try decode(EngineConfig.self, """
         {"mode":"replica","host":"0.0.0.0","port":8686,"autoload":false,"model":null,
@@ -86,21 +86,21 @@ struct ReplicaModelsTests {
                                        apiKeySet: true, published: true))
     }
 
-    @Test("config vide : valeurs par défaut sûres (non publié, sans clé)")
+    @Test("empty config: safe defaults (not published, no key)")
     func configDefaults() throws {
         let config = try decode(EngineConfig.self, "{}")
         #expect(config == EngineConfig(mode: "normal", host: "127.0.0.1", port: 8686, autoload: false,
                                        apiKeySet: false, published: false))
     }
 
-    @Test("POST /admin/cluster/join : joined et cluster")
+    @Test("POST /admin/cluster/join: joined and cluster")
     func joinResult() throws {
         let result = try decode(JoinResult.self, #"{"joined":true,"cluster":"1a2b3c4d"}"#)
         #expect(result.joined)
         #expect(result.cluster == "1a2b3c4d")
     }
 
-    @Test("ReplicaStatus : statut et erreur de l'état par défaut quand les champs manquent")
+    @Test("ReplicaStatus: status and error of the default state when fields are missing")
     func replicaDefaults() throws {
         let replica = try decode(ReplicaStatus.self, #"{"name":"x"}"#)
         #expect(replica.status == "ok")

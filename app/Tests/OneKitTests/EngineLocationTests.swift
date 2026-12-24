@@ -15,7 +15,7 @@ struct EngineLocationTests {
         return { known.contains($0) }
     }
 
-    @Test("mode bundle, sans second interpréteur")
+    @Test("bundle mode, without a second interpreter")
     func bundleMode() {
         let result = EngineLocation.resolve(
             resourceURL: resources,
@@ -23,7 +23,7 @@ struct EngineLocationTests {
             fileExists: existing(bundlePath("python/bin/python3.12"), bundlePath("engine"))
         )
         guard case .success(let location) = result else {
-            Issue.record("succès attendu, reçu \(result)")
+            Issue.record("expected success, got \(result)")
             return
         }
         #expect(location.python.path == bundlePath("python/bin/python3.12"))
@@ -31,7 +31,7 @@ struct EngineLocationTests {
         #expect(location.mlxvlmPython == nil)
     }
 
-    @Test("mode bundle avec python-mlxvlm présent")
+    @Test("bundle mode with python-mlxvlm present")
     func bundleModeWithMlxvlm() {
         let result = EngineLocation.resolve(
             resourceURL: resources,
@@ -43,13 +43,13 @@ struct EngineLocationTests {
             )
         )
         guard case .success(let location) = result else {
-            Issue.record("succès attendu, reçu \(result)")
+            Issue.record("expected success, got \(result)")
             return
         }
         #expect(location.mlxvlmPython?.path == bundlePath("python-mlxvlm/bin/python3.12"))
     }
 
-    @Test("resourceURL nil : passe par les variables")
+    @Test("resourceURL nil: falls back to the variables")
     func nilResourceURLUsesEnvironment() {
         let result = EngineLocation.resolve(
             resourceURL: nil,
@@ -60,7 +60,7 @@ struct EngineLocationTests {
             fileExists: existing("/opt/py/bin/python", "/opt/engine")
         )
         guard case .success(let location) = result else {
-            Issue.record("succès attendu, reçu \(result)")
+            Issue.record("expected success, got \(result)")
             return
         }
         #expect(location.python.path == "/opt/py/bin/python")
@@ -68,7 +68,7 @@ struct EngineLocationTests {
         #expect(location.mlxvlmPython == nil)
     }
 
-    @Test("variables valides, avec second interpréteur")
+    @Test("valid variables, with a second interpreter")
     func validEnvironment() {
         let result = EngineLocation.resolve(
             resourceURL: nil,
@@ -80,13 +80,13 @@ struct EngineLocationTests {
             fileExists: existing("/opt/py", "/opt/engine", "/opt/mlx")
         )
         guard case .success(let location) = result else {
-            Issue.record("succès attendu, reçu \(result)")
+            Issue.record("expected success, got \(result)")
             return
         }
         #expect(location.mlxvlmPython?.path == "/opt/mlx")
     }
 
-    @Test("ODYSSAI_ONE_PYTHON absente")
+    @Test("ODYSSAI_ONE_PYTHON missing")
     func missingPythonVariable() {
         let result = EngineLocation.resolve(
             resourceURL: nil,
@@ -96,7 +96,7 @@ struct EngineLocationTests {
         #expect(result == .failure(.missing("ODYSSAI_ONE_PYTHON")))
     }
 
-    @Test("ODYSSAI_ONE_PYTHON vide traitée comme absente")
+    @Test("ODYSSAI_ONE_PYTHON empty treated as missing")
     func emptyPythonVariable() {
         let result = EngineLocation.resolve(
             resourceURL: nil,
@@ -106,7 +106,7 @@ struct EngineLocationTests {
         #expect(result == .failure(.missing("ODYSSAI_ONE_PYTHON")))
     }
 
-    @Test("chemin de l'interpréteur inexistant")
+    @Test("nonexistent interpreter path")
     func missingPythonPath() {
         let result = EngineLocation.resolve(
             resourceURL: nil,
@@ -116,7 +116,7 @@ struct EngineLocationTests {
         #expect(result == .failure(.missing("/opt/py")))
     }
 
-    @Test("ODYSSAI_ONE_PYTHON_MLXVLM inexistante : nil, pas une erreur")
+    @Test("ODYSSAI_ONE_PYTHON_MLXVLM missing: nil, not an error")
     func missingMlxvlmIsOptional() {
         let result = EngineLocation.resolve(
             resourceURL: nil,
@@ -128,7 +128,7 @@ struct EngineLocationTests {
             fileExists: existing("/opt/py", "/opt/engine")
         )
         guard case .success(let location) = result else {
-            Issue.record("succès attendu, reçu \(result)")
+            Issue.record("expected success, got \(result)")
             return
         }
         #expect(location.mlxvlmPython == nil)

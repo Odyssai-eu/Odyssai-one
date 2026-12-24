@@ -1,8 +1,8 @@
-"""Synchronisation cote master : manifeste, choix du fichier servi, plages, routes signees.
+"""Master-side sync: manifest, choice of served file, ranges, signed routes.
 
-Les unitaires travaillent sur des modeles factices dans `tmp_path`. Le bout en bout relie un vrai serveur
-sur 127.0.0.1 (fixture `node` de conftest) et signe les requetes avec `cluster_auth.signed_request`.
-Aucun test ne contacte Internet. Chaque requete HTTP a un delai de 5 s.
+Unit tests work on fake models in `tmp_path`. The end-to-end test connects a real server
+on 127.0.0.1 (the `node` fixture from conftest) and signs requests with `cluster_auth.signed_request`.
+No test contacts the Internet. Every HTTP request has a 5 s timeout.
 """
 
 import hashlib
@@ -24,10 +24,10 @@ OTHER = "c3" * 32
 TIMEOUT = 5
 MANIFEST = sync_master.MANIFEST_NAME
 CONFIG = b'{"model_type": "demo"}'
-WEIGHTS = bytes(range(256)) * 4  # 1024 octets
-SUB = b"sub-file-content"  # 16 octets
-BIG = (bytes(range(256)) * 12289)[: 3 * 1024 * 1024 + 5]  # plusieurs blocs de 1 Mio
-HUGE = bytes(range(256)) * (32 * 4096)  # 32 Mio : assez pour bloquer l'envoi si le client part
+WEIGHTS = bytes(range(256)) * 4  # 1024 bytes
+SUB = b"sub-file-content"  # 16 bytes
+BIG = (bytes(range(256)) * 12289)[: 3 * 1024 * 1024 + 5]  # several 1 MiB blocks
+HUGE = bytes(range(256)) * (32 * 4096)  # 32 MiB: enough to block the send if the client leaves
 SECRET_TEXT = b"TOP-SECRET-CONTENT"
 LEAK_TEXT = b"LEAK-CONTENT"
 
@@ -73,7 +73,7 @@ def error_type(body: bytes) -> str:
 
 @pytest.fixture
 def hashes(monkeypatch):
-    """Liste des chemins passes a `models.sha256_file` : un élément par hachage réel."""
+    """List of paths passed to `models.sha256_file`: one element per actual hash."""
     seen: list[Path] = []
     real = models.sha256_file
 
@@ -87,26 +87,26 @@ def hashes(monkeypatch):
 
 @pytest.fixture
 def master(node):
-    """Serveur master avec deux modeles (`demo`, `big`), un lien HF, un lien de dossier sortant, un secret."""
+    """Master server with two models (`demo`, `big`), an HF link, an outgoing folder link, a secret."""
     engine, base = node("master", role="master", cluster_secret=SECRET)
     models_dir = engine.config.models_dir
     demo = make_model(models_dir, "demo")
     make_model(models_dir, "big", weights=BIG)
     write(demo / ".DS_Store", b"finder")
     write(demo / ".odyssai-one-origin.json", b"{}")
-    # Forme du cache Hugging Face : le poids est un lien vers un blob hors du modele.
+    # Hugging Face cache shape: the weight is a link to a blob outside the model.
     write(models_dir.parent / "blobs" / "abc", b"HF-BLOB")
     os.symlink(models_dir.parent / "blobs" / "abc", demo / "hf.bin")
-    # Lien de dossier sortant : son contenu ne doit jamais sortir.
+    # Outgoing folder link: its content must never leave.
     outside = models_dir.parent / "outside"
     write(outside / "leak.txt", LEAK_TEXT)
     os.symlink(outside, demo / "linkdir")
-    # Fichier secret, hors du modele et hors du dossier des modeles.
+    # Secret file, outside the model and outside the models folder.
     write(models_dir.parent / "secret.txt", SECRET_TEXT)
     return base, models_dir
 
 
-# --- unitaires : model_files ------------------------------------------------------------------------
+# --- unit tests: model_files ------------------------------------------------------------------------
 
 
 def test_model_files_is_sorted_and_skips_internal_and_hidden_entries(tmp_path):
@@ -121,7 +121,7 @@ def test_model_files_is_sorted_and_skips_internal_and_hidden_entries(tmp_path):
 
 
 def test_file_symlink_to_a_blob_outside_the_model_is_listed(tmp_path):
-    # Forme du cache Hugging Face : snap/rev/model.safetensors -> ../../blobs/abc (tmp/blobs/abc).
+    # Hugging Face cache layout: snap/rev/model.safetensors -> ../../blobs/abc (tmp/blobs/abc).
     write(tmp_path / "blobs" / "abc", b"BLOB")
     snap = tmp_path / "snap" / "rev"
     write(snap / "config.json", CONFIG)
@@ -151,7 +151,7 @@ def test_directory_loop_inside_the_model_terminates(tmp_path):
     assert sync_master.model_files(model) == ["config.json", "model.safetensors", "sub/file.bin"]
 
 
-# --- unitaires : manifest ---------------------------------------------------------------------------
+# --- unit tests: manifest ---------------------------------------------------------------------------
 
 
 def test_manifest_gives_sizes_hashes_and_total(tmp_path):
@@ -208,7 +208,7 @@ def test_deleted_file_leaves_the_manifest_and_the_cache(tmp_path):
 
 def test_corrupt_cache_is_ignored(tmp_path, hashes):
     model = make_model(tmp_path / "models")
-    write(model / MANIFEST, b"{pas du json")
+    write(model / MANIFEST, b"{not json")
     doc = sync_master.manifest("demo", model)
     assert len(hashes) == 3
     assert doc["files"][0]["sha256"] == hashlib.sha256(CONFIG).hexdigest()
@@ -244,7 +244,7 @@ def test_simultaneous_manifests_hash_each_file_once(tmp_path, hashes):
     assert len(hashes) == 3
 
 
-# --- unitaires : safe_file --------------------------------------------------------------------------
+# --- unit tests: safe_file --------------------------------------------------------------------------
 
 
 def test_safe_file_serves_a_listed_file(tmp_path):
@@ -267,7 +267,7 @@ def test_safe_file_refuses_an_excluded_file_that_exists(tmp_path):
     assert sync_master.safe_file(model, MANIFEST) is None
 
 
-# --- unitaires : parse_range ------------------------------------------------------------------------
+# --- unit tests: parse_range ------------------------------------------------------------------------
 
 
 def test_parse_range_forms():
@@ -287,7 +287,7 @@ def test_parse_range_on_an_empty_file():
     assert sync_master.parse_range("bytes=1-", 0) == "invalid"
 
 
-# --- HTTP : manifeste -------------------------------------------------------------------------------
+# --- HTTP: manifest ---------------------------------------------------------------------------------
 
 
 def test_manifest_route_is_signed_and_matches_the_files(master):
@@ -386,7 +386,7 @@ def test_range_beyond_the_size_is_416(master):
 )
 def test_traversal_and_excluded_paths_are_400_and_leak_nothing(master, path):
     base, _ = master
-    get(base, "/cluster/model/manifest?id=demo")  # cree le fichier de cache, pour le cas exclu
+    get(base, "/cluster/model/manifest?id=demo")  # creates the cache file, for the excluded case
     status, _, body = get(base, f"/cluster/model/file?id=demo&{path}")
     assert status == 400
     assert error_type(body) == "bad_path"
@@ -413,7 +413,7 @@ def test_client_leaving_mid_download_leaves_the_server_usable(node):
     try:
         sock.sendall("\r\n".join(head).encode("ascii"))
         assert b"200 OK" in sock.recv(4096)
-        # Fermeture brutale (RST) pendant l'envoi : le serveur doit encaisser sans trace.
+        # Abrupt close (RST) during the send: the server must absorb it without a trace.
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
     finally:
         sock.close()

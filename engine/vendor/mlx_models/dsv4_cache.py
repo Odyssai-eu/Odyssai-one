@@ -1,7 +1,7 @@
-"""PoolingCache extrait du fork ivan-mlx-lm (branche ds4) pour DeepSeek V4.
+"""PoolingCache extracted from the ivan-mlx-lm fork (ds4 branch) for DeepSeek V4.
 
-Stock mlx-lm 0.31.3 ne l embarque pas; le reste de cache.py est identique
-au stock, donc on n importe que la base privee.
+Stock mlx-lm 0.31.3 does not include it; the rest of cache.py is identical
+to stock, so we only import the private base.
 """
 import mlx.core as mx
 

@@ -15,9 +15,9 @@ private func board(_ embeddings: ServerState.Embeddings?) -> Dashboard {
     )
 }
 
-@Suite("Embeddings : décodage du bloc de /admin/state")
+@Suite("Embeddings: decoding the /admin/state block")
 struct EmbeddingsDecodingTests {
-    @Test("bloc présent : tous les champs")
+    @Test("block present: all fields")
     func present() throws {
         let state = try decodeState("""
         {"runner": "ready", "embeddings": {"model": "\(embedder)", "state": "ready", "error": null, "active": 2}}
@@ -25,23 +25,23 @@ struct EmbeddingsDecodingTests {
         #expect(state.embeddings == ServerState.Embeddings(model: embedder, state: "ready", error: nil, active: 2))
     }
 
-    @Test("bloc absent : pas d'embeddings")
+    @Test("block absent: no embeddings")
     func absent() throws {
         #expect(try decodeState(#"{"runner": "ready"}"#).embeddings == nil)
     }
 
-    @Test("bloc null : pas d'embeddings")
+    @Test("null block: no embeddings")
     func null() throws {
         #expect(try decodeState(#"{"runner": "ready", "embeddings": null}"#).embeddings == nil)
     }
 
-    @Test("champs manquants : valeurs par défaut, le reste est lu")
+    @Test("missing fields: default values, the rest is read")
     func partial() throws {
         let state = try decodeState(#"{"embeddings": {"model": "\#(embedder)"}}"#)
         #expect(state.embeddings == ServerState.Embeddings(model: embedder, state: "absent", error: nil, active: 0))
     }
 
-    @Test("erreur de chargement : message lu, modèle nul")
+    @Test("load error: message read, model nil")
     func failed() throws {
         let state = try decodeState(#"{"embeddings": {"model": null, "state": "error", "error": "pooling absent", "active": 0}}"#)
         #expect(state.embeddings?.state == "error")
@@ -49,14 +49,14 @@ struct EmbeddingsDecodingTests {
         #expect(state.embeddings?.loadedModel == nil)
     }
 
-    @Test("bloc d'une forme inconnue : absent, l'état reste lisible")
+    @Test("block of unknown shape: absent, state stays readable")
     func malformed() throws {
         let state = try decodeState(#"{"runner": "ready", "embeddings": "n'importe quoi"}"#)
         #expect(state.runner == "ready")
         #expect(state.embeddings == nil)
     }
 
-    @Test("loadedModel : nil pendant le chargement et en erreur, le modèle sinon")
+    @Test("loadedModel: nil while loading and on error, the model otherwise")
     func loadedModel() {
         #expect(ServerState.Embeddings(model: embedder, state: "loading").loadedModel == nil)
         #expect(ServerState.Embeddings(model: embedder, state: "error").loadedModel == nil)
@@ -65,9 +65,9 @@ struct EmbeddingsDecodingTests {
     }
 }
 
-@Suite("Embeddings : genre des modèles locaux")
+@Suite("Embeddings: kind of local models")
 struct LocalModelKindTests {
-    @Test("kind lu quand il est là, nil sinon et pour null")
+    @Test("kind read when present, nil otherwise and for null")
     func kind() throws {
         let emb = try JSONDecoder().decode(LocalModel.self, from: Data(#"{"id": "a", "kind": "embeddings"}"#.utf8))
         #expect(emb.kind == "embeddings")
@@ -78,11 +78,11 @@ struct LocalModelKindTests {
     }
 }
 
-@Suite("Embeddings : textes du tableau de bord")
+@Suite("Embeddings: dashboard texts")
 struct EmbeddingsDashboardTests {
     private let readyEmbedder = ServerState.Embeddings(model: embedder, state: "ready", error: nil, active: 2)
 
-    @Test("sans bloc : rien à afficher, pas de déchargement")
+    @Test("no block: nothing to show, no unload")
     func absent() {
         let dashboard = board(nil)
         #expect(dashboard.embeddings == nil)
@@ -90,7 +90,7 @@ struct EmbeddingsDashboardTests {
         #expect(!dashboard.canUnloadEmbeddings)
     }
 
-    @Test("prêt : nom, état, requêtes, résumé, déchargement permis, fr et en")
+    @Test("ready: name, state, requests, summary, unload allowed, fr and en")
     func ready() {
         let dashboard = board(readyEmbedder)
         #expect(dashboard.embeddingsName == embedder)
@@ -103,7 +103,7 @@ struct EmbeddingsDashboardTests {
         #expect(Copy.$pinnedLanguage.withValue(.en) { dashboard.embeddingsSummaryText } == "\(embedder) · Ready")
     }
 
-    @Test("chargement : état Chargement, déchargement interdit")
+    @Test("loading: Loading state, unload forbidden")
     func loading() {
         let dashboard = board(.init(model: embedder, state: "loading", active: 0))
         #expect(dashboard.embeddingsStateText == "Chargement…")
@@ -111,7 +111,7 @@ struct EmbeddingsDashboardTests {
         #expect(!dashboard.canUnloadEmbeddings)
     }
 
-    @Test("erreur : état Erreur, message, déchargement permis pour effacer l'erreur")
+    @Test("error: Error state, message, unload allowed to clear the error")
     func failed() {
         let dashboard = board(.init(model: nil, state: "error", error: "pooling absent"))
         #expect(dashboard.embeddingsName == "—")
@@ -121,7 +121,7 @@ struct EmbeddingsDashboardTests {
         #expect(Copy.$pinnedLanguage.withValue(.en) { dashboard.embeddingsStateText } == "Error")
     }
 
-    @Test("état inconnu : libellé « État inconnu », fr et en")
+    @Test("unknown state: label 'Unknown state', fr and en")
     func unknown() {
         let dashboard = board(.init(model: embedder, state: "stopping"))
         #expect(dashboard.embeddingsStateText == "État inconnu")
@@ -129,13 +129,13 @@ struct EmbeddingsDashboardTests {
     }
 }
 
-@Suite("Embeddings : lignes des modèles")
+@Suite("Embeddings: model rows")
 struct EmbeddingsRowTests {
     private func model(_ id: String, kind: String?) -> LocalModel {
         LocalModel(id: id, path: "/m/\(id)", sizeBytes: 1_000_000_000, modelType: "bert", kind: kind)
     }
 
-    @Test("l'embedder chargé est une ligne chargée, un chat du même nom ne l'est pas")
+    @Test("the loaded embedder is a loaded row, a chat with the same name is not")
     func loadedEmbedderRule() throws {
         let rows = ModelList.rows(
             local: [model(embedder, kind: "embeddings"), model("qwen", kind: nil)],
@@ -150,7 +150,7 @@ struct EmbeddingsRowTests {
         #expect(!(try #require(rows.first { $0.id == "qwen" })).isEmbeddings)
     }
 
-    @Test("un modèle d'embeddings non chargé reste installé, même si le chat tourne")
+    @Test("an unloaded embeddings model stays installed, even if the chat is running")
     func notLoaded() throws {
         let rows = ModelList.rows(
             local: [model(embedder, kind: "embeddings")],
@@ -160,7 +160,7 @@ struct EmbeddingsRowTests {
         #expect(try #require(rows.first).status == .installed)
     }
 
-    @Test("un chat dont l'id est celui de l'embedder n'est pas chargé par la règle des embeddings")
+    @Test("a chat whose id is the embedder's is not loaded by the embeddings rule")
     func chatNotLoadedByEmbedderId() throws {
         let rows = ModelList.rows(
             local: [model(embedder, kind: nil)],

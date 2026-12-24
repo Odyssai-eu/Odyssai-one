@@ -1,4 +1,4 @@
-"""Tests statiques du build d'app : scripts/build_app.sh et son gabarit Info.plist. Aucun build reel ici."""
+"""Static tests for the app build: scripts/build_app.sh and its Info.plist template. No real build here."""
 
 import plistlib
 import re
@@ -36,7 +36,7 @@ def test_script_syntax_is_valid():
 
 
 def test_dry_run_names_fourteen_steps_in_order_and_writes_nothing(tmp_path):
-    """Copie minimale du depot dans tmp_path : le dry-run ne doit ni creer dist/ ni toucher .build-number."""
+    """Minimal copy of the repo in tmp_path: the dry-run must neither create dist/ nor touch .build-number."""
     (tmp_path / "scripts").mkdir()
     shutil.copy(SCRIPT, tmp_path / "scripts" / "build_app.sh")
     shutil.copy(TEMPLATE, tmp_path / "scripts" / "Info.plist.template")
@@ -84,7 +84,7 @@ def test_template_is_a_plist_once_tokens_are_replaced():
 def test_dry_run_announces_the_app_icon_copy():
     result = subprocess.run(["bash", str(SCRIPT), "--dry-run"], cwd=ROOT, capture_output=True, text=True)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "cp assets/AppIcon.icns vers Contents/Resources/AppIcon.icns" in result.stdout
+    assert "cp assets/AppIcon.icns to Contents/Resources/AppIcon.icns" in result.stdout
 
 
 def test_script_copies_the_app_icon_into_resources():
@@ -114,8 +114,8 @@ def test_licenses_are_collected_before_signing_and_copied_to_resources():
     text = SCRIPT.read_text(encoding="utf-8")
     assert "scripts/collect_licenses.py" in text
     assert "THIRD-PARTY-LICENSES.txt" in text
-    licenses_at = text.index('step 9 "Licences tierces')
-    signing_at = text.index('step 11 "Signature')
+    licenses_at = text.index('step 9 "Third-party licenses')
+    signing_at = text.index('step 11 "Signing')
     assert licenses_at < signing_at
     assert '"$ROOT/LICENSE" "$ROOT/NOTICE"' in text
 
@@ -145,7 +145,7 @@ MLXVLM_UNUSED_NAMES = [
 def _unused_table_lines():
     text = SCRIPT.read_text(encoding="utf-8")
     match = re.search(r"^MLXVLM_UNUSED=\(\n(.*?)^\)", text, re.MULTILINE | re.DOTALL)
-    assert match, "MLXVLM_UNUSED introuvable"
+    assert match, "MLXVLM_UNUSED not found"
     return match.group(1).splitlines()
 
 
@@ -154,16 +154,16 @@ def test_unused_table_lists_exactly_the_four_distributions_with_comments():
     names = []
     for line in lines:
         m = re.match(r'^\s*"([^"]+)"\s*#\s*(.+?)\s*$', line)
-        assert m, f"ligne du tableau sans commentaire : {line!r}"
+        assert m, f"table line without comment: {line!r}"
         names.append(m.group(1))
-        assert m.group(2).strip(), f"commentaire vide : {line!r}"
+        assert m.group(2).strip(), f"empty comment: {line!r}"
     assert names == MLXVLM_UNUSED_NAMES
 
 
 def test_pins_table_lists_the_six_second_python_pins_in_order():
     text = SCRIPT.read_text(encoding="utf-8")
     match = re.search(r"^MLXVLM_PINS=\(\n(.*?)^\)", text, re.MULTILINE | re.DOTALL)
-    assert match, "MLXVLM_PINS introuvable"
+    assert match, "MLXVLM_PINS not found"
     names = re.findall(r'"([^"]+)"', match.group(1))
     assert names == MLXVLM_PINS_NAMES
 
@@ -171,16 +171,16 @@ def test_pins_table_lists_the_six_second_python_pins_in_order():
 def test_second_python_import_check_covers_serving_modules():
     text = SCRIPT.read_text(encoding="utf-8")
     lines = [line for line in text.splitlines() if re.search(r'^\s*check_import "\$PY_VLM/', line)]
-    assert len(lines) == 1, "une seule verification d'import pour PY_VLM attendue"
+    assert len(lines) == 1, "exactly one import check for PY_VLM expected"
     for module in ("mlx_vlm.server.cli", "mlx_lm", "mlx_audio", "mlx_embeddings"):
-        assert module in lines[0], f"{module} absent de la verification d'import de PY_VLM"
-    # Les deux runners du second Python sont executes tels qu'embarques, et le pooling par configuration
-    # (absent de mlx-embeddings 0.1.0) est importe.
+        assert module in lines[0], f"{module} missing from the PY_VLM import check"
+    # Both runners of the second Python are executed as embedded, and pooling by configuration
+    # (absent from mlx-embeddings 0.1.0) is imported.
     for needle in ("engine/vlm/runner_vlm.py", "engine/vlm/runner_embed.py", "mlx_embeddings.models.pooling"):
-        assert needle in lines[0], f"{needle} absent de la verification d'import de PY_VLM"
-    # Les deux familles qui fixent le commit de mlx-vlm : sans elles Inkling 2 mini ou Qwen4 ne charge pas.
+        assert needle in lines[0], f"{needle} missing from the PY_VLM import check"
+    # The two families that pin the mlx-vlm commit: without them Inkling 2 mini or Qwen4 does not load.
     for family in ("mlx_vlm.models.inkling2", "mlx_vlm.models.qwen4_moe"):
-        assert family in lines[0], f"{family} absent de la verification d'import de PY_VLM"
+        assert family in lines[0], f"{family} missing from the PY_VLM import check"
 
 
 def test_mlxvlm_patches_are_applied_strictly_to_the_second_python_only():
@@ -228,7 +228,7 @@ def test_dry_run_skip_mlxvlm_announces_no_uninstall():
 def test_uninstall_targets_py_vlm_never_py_main():
     text = SCRIPT.read_text(encoding="utf-8")
     lines = [line for line in text.splitlines() if re.search(r"^\s*run uv pip uninstall\b", line)]
-    assert lines, "pas d'appel réel uv pip uninstall dans le script"
+    assert lines, "no real uv pip uninstall call in the script"
     for line in lines:
         assert "$PY_VLM" in line
         assert "$PY_MAIN" not in line
@@ -246,4 +246,4 @@ def test_bundle_carries_the_vlm_runner_and_the_second_python_loads_it():
         "mlx_vlm.prompt_utils",
         "mlx_vlm.tools",
     ):
-        assert module in lines[0], f"{module} absent de la verification d'import de PY_VLM"
+        assert module in lines[0], f"{module} missing from the PY_VLM import check"

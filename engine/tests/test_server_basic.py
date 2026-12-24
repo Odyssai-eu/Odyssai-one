@@ -24,7 +24,7 @@ TIMEOUT = 5
 
 
 def _fake_runner() -> SimpleNamespace:
-    """Runner factice : les champs que l'Engine lit, sans processus."""
+    """Fake runner: the fields the Engine reads, without a process."""
     return SimpleNamespace(state="ready", queue_depth=2, last_tps=41.5, batch=False)
 
 
@@ -67,7 +67,7 @@ def test_health(start_server):
 
 
 def test_status_without_model(start_server):
-    """`/v1/status` : l'etat utile a un tableau de bord distant, sans grappe ni adresse."""
+    """`/v1/status`: the state useful to a remote dashboard, without cluster or address."""
     base = start_server(Engine(Config()))
     status, body = _json(base + "/v1/status")
     assert status == 200
@@ -132,12 +132,13 @@ def test_admin_state_without_runner(start_server):
         "role": "replica",
         "targets": [],
         "drafter": None,
+        "attribution": None,
         "embeddings": None,
         "batch": False,
         "activity": {"active": 0, "waiting": 0, "prefill": None, "decode_tokens": 0, "tps": None},
     }
     status, state = _json(base + "/admin/state")
-    # restart_required et endpoint : couverts dans test_auth.py.
+    # restart_required and endpoint: covered in test_auth.py.
     state.pop("restart_required")
     state.pop("endpoint")
     assert (status, state) == (200, expected)
@@ -163,12 +164,13 @@ def test_admin_state_with_runner_and_error(start_server):
         "role": "replica",
         "targets": [],
         "drafter": None,
+        "attribution": None,
         "embeddings": None,
         "batch": False,
         "activity": {"active": 0, "waiting": 0, "prefill": None, "decode_tokens": 0, "tps": None},
     }
     status, state = _json(base + "/admin/state")
-    # restart_required et endpoint : couverts dans test_auth.py.
+    # restart_required and endpoint: covered in test_auth.py.
     state.pop("restart_required")
     state.pop("endpoint")
     assert (status, state) == (200, expected)
@@ -187,7 +189,7 @@ def test_unknown_route_is_404(start_server, method, body):
 
 def test_post_invalid_json_is_400(start_server):
     base = start_server(Engine(Config()))
-    status, payload = _json(base + "/v1/models", "POST", b"{pas du json")
+    status, payload = _json(base + "/v1/models", "POST", b"{not json")
     assert status == 400
     assert payload["error"]["type"] == "invalid_request_error"
 
@@ -233,7 +235,7 @@ def test_main_serves_health_until_terminated(tmp_path):
             if proc.poll() is not None:
                 pytest.fail(f"main a quitte (code {proc.returncode}) :\n{_read(log_path)}")
             if time.monotonic() >= deadline:
-                pytest.fail(f"pas de /health dans les 5 s :\n{_read(log_path)}")
+                pytest.fail(f"no /health within 5 s:\n{_read(log_path)}")
             try:
                 result = _json(f"http://127.0.0.1:{port}/health")
             except OSError:
@@ -245,7 +247,7 @@ def test_main_serves_health_until_terminated(tmp_path):
 
 
 def test_the_listening_loop_never_launches_a_connection_thread_itself(serve, monkeypatch):
-    """Lancer un thread rend la main : fait dans la boucle d'ecoute, la file du systeme deborde (#57)."""
+    """Starting a thread returns immediately: done in the listening loop, the system queue overflows (#57)."""
     callers = []
     launch = socketserver.ThreadingMixIn.process_request
 
@@ -262,7 +264,7 @@ def test_the_listening_loop_never_launches_a_connection_thread_itself(serve, mon
 
 
 def test_sixty_connections_open_at_once_are_all_served(serve):
-    """Bien au-dela de la file par defaut de la bibliotheque (5) : aucune connexion refusee ni muette."""
+    """Well beyond the library's default queue (5): no connection refused or silent."""
     port = urlsplit(serve(Engine(Config()))).port
     socks = [socket.create_connection(("127.0.0.1", port), timeout=TIMEOUT) for _ in range(60)]
     try:

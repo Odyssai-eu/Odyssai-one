@@ -18,9 +18,9 @@ private func publishOK() -> ReplicaTestServer.Route {
 }
 
 @MainActor
-@Suite("Passage en mode replica : séquence", .serialized)
+@Suite("Entering replica mode: sequence", .serialized)
 struct ReplicaSetupTests {
-    @Test("sans publication : publication, mode, puis un seul redémarrage, sans créer de clé")
+    @Test("without publishing: publish, mode, then a single restart, without creating a key")
     func fullSequence() async throws {
         let server = try await ReplicaTestServer.start(routes: [
             "GET /admin/config": config(apiKeySet: false, published: false),
@@ -46,7 +46,7 @@ struct ReplicaSetupTests {
         #expect(restarts == 1)
     }
 
-    @Test("publié sans clé : seulement le mode, aucune clé créée, pas de redémarrage")
+    @Test("published without a key: mode only, no key created, no restart")
     func publishedWithoutKey() async throws {
         let server = try await ReplicaTestServer.start(routes: [
             "GET /admin/config": config(apiKeySet: false, published: true),
@@ -63,7 +63,7 @@ struct ReplicaSetupTests {
         #expect(restarts == 0)
     }
 
-    @Test("déjà publié avec clé : seulement le mode, pas de redémarrage")
+    @Test("already published with a key: mode only, no restart")
     func alreadyPublished() async throws {
         let server = try await ReplicaTestServer.start(routes: [
             "GET /admin/config": config(apiKeySet: true, published: true),
@@ -80,11 +80,11 @@ struct ReplicaSetupTests {
         #expect(restarts == 0)
     }
 
-    @Test("le mode refuse (409) : erreur remontée, pas de redémarrage si rien n'a changé")
+    @Test("mode refused (409): error surfaced, no restart if nothing changed")
     func modeRefused() async throws {
         let server = try await ReplicaTestServer.start(routes: [
             "GET /admin/config": config(apiKeySet: true, published: true),
-            "POST /admin/mode": .init(status: 409, body: ["error": ["type": "busy", "message": "Un modèle est chargé."]]),
+            "POST /admin/mode": .init(status: 409, body: ["error": ["type": "busy", "message": "A model is loaded."]]),
         ])
         defer { server.stop() }
         var restarts = 0
@@ -93,23 +93,23 @@ struct ReplicaSetupTests {
             try await ReplicaSetup.enterReplicaMode(client: EngineClient(baseURL: server.baseURL, timeout: 2)) {
                 restarts += 1
             }
-            Issue.record("une erreur était attendue")
+            Issue.record("an error was expected")
         } catch let error as EngineClientError {
             guard case .http(let status, _, let message, _) = error else {
-                Issue.record("EngineClientError.http attendu")
+                Issue.record("EngineClientError.http expected")
                 return
             }
             #expect(status == 409)
-            #expect(message == "Un modèle est chargé.")
+            #expect(message == "A model is loaded.")
         }
         #expect(restarts == 0)
     }
 
-    @Test("échec de la publication : le mode n'est pas envoyé")
+    @Test("publish failure: mode is not sent")
     func publishFailureStopsSequence() async throws {
         let server = try await ReplicaTestServer.start(routes: [
             "GET /admin/config": config(apiKeySet: true, published: false),
-            "POST /admin/config": .init(status: 400, body: ["error": ["type": "invalid_request_error", "message": "clé d'API requise"]]),
+            "POST /admin/config": .init(status: 400, body: ["error": ["type": "invalid_request_error", "message": "API key required"]]),
             "POST /admin/mode": modeOK(),
         ])
         defer { server.stop() }
@@ -119,10 +119,10 @@ struct ReplicaSetupTests {
             try await ReplicaSetup.enterReplicaMode(client: EngineClient(baseURL: server.baseURL, timeout: 2)) {
                 restarts += 1
             }
-            Issue.record("une erreur était attendue")
+            Issue.record("an error was expected")
         } catch let error as EngineClientError {
             guard case .http(let status, _, _, _) = error else {
-                Issue.record("EngineClientError.http attendu")
+                Issue.record("EngineClientError.http expected")
                 return
             }
             #expect(status == 400)
@@ -132,7 +132,7 @@ struct ReplicaSetupTests {
         #expect(restarts == 0)
     }
 
-    @Test("moteur qui ne répond plus après redémarrage : engineDidNotRestart")
+    @Test("engine no longer responding after restart: engineDidNotRestart")
     func healthTimeout() async throws {
         let server = try await ReplicaTestServer.start(routes: [
             "GET /admin/config": config(apiKeySet: false, published: false),
@@ -149,7 +149,7 @@ struct ReplicaSetupTests {
                 restart: { restarts += 1 },
                 healthTimeout: .milliseconds(300)
             )
-            Issue.record("une erreur était attendue")
+            Issue.record("an error was expected")
         } catch let error as ReplicaSetupError {
             #expect(error == .engineDidNotRestart)
         }

@@ -1,16 +1,17 @@
 #!/usr/bin/env python3
-"""Faux `dns-sd` pour les tests de `one.discovery`. Lance-le par un script `#!/bin/sh` qui fait `exec`.
+"""Fake `dns-sd` for the `one.discovery` tests. Launch it via a `#!/bin/sh` script that does `exec`.
 
-Variable d'environnement `FAKE_DNS_SD_DIR` : dossier d'etat, ou tout est ecrit.
-  -R <nom> <type> <domaine> <port> <txt...> : ecrit `announce.json` (pid et arguments), puis dort.
-  -B <type> <domaine>                         : emet les lignes d'en-tete reelles, puis rejoue
-                                                `browse.txt` (directive `sleep <s>` possible) et suit
-                                                le fichier : les lignes ajoutees pendant l'execution
-                                                sont emises.
-  -L <nom> <type> <domaine>                   : emet `resolve-<nom nettoye>.txt` s'il existe, puis le suit
-                                                comme `browse.txt` : les lignes ajoutees pendant l'execution
-                                                sont emises. Ne se termine pas : il tourne jusqu'a sa mort.
-Chaque invocation cree `pids/<R|B|L>-<pid>`, pour que les tests verifient qu'aucun processus ne survit.
+Environment variable `FAKE_DNS_SD_DIR`: state folder, where everything is written.
+  -R <name> <type> <domain> <port> <txt...> : writes `announce.json` (pid and arguments), then sleeps.
+  -B <type> <domain>                         : emits the real header lines, then replays
+                                                `browse.txt` (a `sleep <s>` directive is possible) and follows
+                                                the file: lines added during execution
+                                                are emitted.
+  -L <name> <type> <domain>                   : emits `resolve-<sanitized name>.txt` if it exists, then
+  follows it
+                                                like `browse.txt`: lines added during execution
+                                                are emitted. Does not terminate: it runs until it is killed.
+Each invocation creates `pids/<R|B|L>-<pid>`, so that tests can check that no process survives.
 """
 
 import json
@@ -33,12 +34,12 @@ def state_dir() -> Path:
 
 
 def resolve_file_name(name: str) -> str:
-    """Fichier de resolution d'un nom : caracteres hors `[A-Za-z0-9_-]` remplaces par `_`."""
+    """Resolution file for a name: characters outside `[A-Za-z0-9_-]` replaced by `_`."""
     return "resolve-" + re.sub(r"[^A-Za-z0-9_-]", "_", name) + ".txt"
 
 
 def note_pid(kind: str) -> None:
-    """Cree `pids/<genre>-<pid>` : le genre est dans le nom, donc rien a lire pendant une ecriture."""
+    """Creates `pids/<kind>-<pid>`: the kind is in the name, so nothing to read during a write."""
     folder = state_dir() / "pids"
     folder.mkdir(parents=True, exist_ok=True)
     (folder / f"{kind}-{os.getpid()}").touch()
@@ -87,7 +88,7 @@ def emit_browse_line(line: str) -> None:
 
 
 def run_resolve(name: str) -> None:
-    """Suit le fichier de resolution : son contenu existant puis tout ce qui y est ajoute, sans fin."""
+    """Follows the resolution file: its existing content then everything added to it, endlessly."""
     note_pid("L")
     path = state_dir() / resolve_file_name(name)
     position = 0

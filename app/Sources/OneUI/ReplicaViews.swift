@@ -1,11 +1,11 @@
 import OneKit
 import SwiftUI
 
-/// Valeurs affichées par le bloc « Grappe ». Aucune référence à un objet observable : la vue ne lit que ceci.
+/// Values displayed by the "Cluster" block. No reference to an observable object: the view only reads this.
 public struct ReplicaPanel: Sendable, Equatable {
     /// `master` ou `replica`.
     public var role: String
-    /// Étiquette de la grappe ; vide si non appairé.
+    /// Cluster label; empty if not paired.
     public var cluster: String
     public var rows: [ReplicaRow]
     public var masters: [Peer]
@@ -13,11 +13,11 @@ public struct ReplicaPanel: Sendable, Equatable {
     public var syncText: String?
     public var lastError: String?
     public var needsRestart: Bool
-    /// Vrai tant qu'un modèle est chargé : le rôle ne se change pas.
+    /// True while a model is loaded: the role cannot be changed.
     public var roleLocked: Bool
-    /// Code saisi au départ (valeur d'exemple pour les captures).
+    /// Code entered initially (sample value for screenshots).
     public var draftCode: String
-    /// Nom du master sélectionné au départ.
+    /// Name of the master selected initially.
     public var selectedMaster: String?
 
     public init(
@@ -47,7 +47,7 @@ public struct ReplicaPanel: Sendable, Equatable {
     }
 }
 
-/// Contenu de la confirmation de passage en mode replica, tel qu'une alerte native le présente.
+/// Content of the confirmation for switching to replica mode, as a native alert presents it.
 public struct ReplicaConfirmView: View {
     public let onCancel: () -> Void
     public let onActivate: () -> Void
@@ -95,7 +95,7 @@ extension ReplicaRow.Tone {
     }
 }
 
-/// Contenu de l'onglet « Grappe », visible seulement en mode replica.
+/// Content of the "Cluster" tab, visible only in replica mode.
 struct ReplicaSection: View {
     let panel: ReplicaPanel
     let onRole: (String) -> Void
@@ -220,7 +220,7 @@ struct ReplicaSection: View {
         }
     }
 
-    // MARK: - Replica non appairé
+    // MARK: - Unpaired replica
 
     private var selectedPeer: Peer? {
         panel.masters.first { $0.name == selectedMaster }
@@ -262,7 +262,7 @@ struct ReplicaSection: View {
         }
     }
 
-    // MARK: - Replica appairé
+    // MARK: - Paired replica
 
     private var pairedContent: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -287,7 +287,7 @@ struct ReplicaSection: View {
     }
 }
 
-/// Bandeau orange « Redémarrage du moteur nécessaire » avec son bouton. Partagé par la grappe et les réglages.
+/// Orange banner "Engine restart required" with its button. Shared by the cluster and the settings.
 struct RestartBanner: View {
     let action: () -> Void
 
@@ -307,7 +307,7 @@ struct RestartBanner: View {
     }
 }
 
-/// Une ligne de replica : pastille, nom, statut, barre fine pendant la synchronisation, détail.
+/// A replica row: dot, name, status, thin bar during sync, detail.
 struct ReplicaRowView: View {
     let row: ReplicaRow
 

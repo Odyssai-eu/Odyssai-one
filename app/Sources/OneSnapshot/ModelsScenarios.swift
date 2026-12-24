@@ -3,8 +3,8 @@ import OneKit
 import OneUI
 import SwiftUI
 
-/// Captures de l'onglet Modèles (dans le tableau de bord) et des feuilles de confirmation.
-/// Les lignes passent par `ModelList.rows`, comme à l'exécution.
+/// Captures of the Models tab (in the dashboard) and of the confirmation sheets.
+/// Rows go through `ModelList.rows`, as at runtime.
 @MainActor
 enum ModelsScenarios {
     private static let qwen4 = "mlx-community/Qwen3-4B-4bit"

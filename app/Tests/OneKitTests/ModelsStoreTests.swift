@@ -2,9 +2,9 @@ import Foundation
 import Testing
 import OneKit
 
-/// Faux serveur scriptable : un python3 qui sert les routes décrites dans `script.json` (relu à chaque requête)
-/// et journalise chaque requête dans `requests.jsonl`. Le port est choisi par le système et écrit dans `port`.
-/// Le répertoire (`odyssai-one-tests-…`) est sur la ligne de commande : un oubli se voit avec `pgrep -f`.
+/// Scriptable fake server: a python3 that serves the routes described in `script.json` (re-read on each request)
+/// and logs each request to `requests.jsonl`. The port is chosen by the system and written to `port`.
+/// The directory (`odyssai-one-tests-…`) is on the command line: a leak shows up with `pgrep -f`.
 private final class ModelsTestServer {
     static let script = #"""
     import http.server, json, os, sys, urllib.parse
@@ -55,7 +55,7 @@ private final class ModelsTestServer {
     server.serve_forever()
     """#
 
-    /// Une requête reçue : méthode, chemin, corps JSON (vide si absent).
+    /// A received request: method, path, JSON body (empty if absent).
     struct Recorded {
         let method: String
         let path: String
@@ -115,13 +115,13 @@ private final class ModelsTestServer {
         return server
     }
 
-    /// Route `"POST /admin/load"` : statut et corps de la prochaine réponse (effectifs à la requête suivante).
+    /// Route `"POST /admin/load"`: status and body of the next response (effective on the following request).
     func set(_ route: String, status: Int = 200, _ body: [String: Any]) throws {
         routes[route] = ["status": status, "body": body]
         try writeScript()
     }
 
-    /// Toutes les requêtes reçues, dans l'ordre.
+    /// All received requests, in order.
     func requests() -> [Recorded] {
         guard let text = try? String(contentsOf: directory.appendingPathComponent("requests.jsonl"), encoding: .utf8) else {
             return []
@@ -142,7 +142,7 @@ private final class ModelsTestServer {
         requests().filter { $0.method == "POST" && $0.path == path }
     }
 
-    /// Arrêt immédiat (SIGKILL : le serveur de test n'a rien à sauver) et suppression de son répertoire.
+    /// Immediate stop (SIGKILL: the test server has nothing to save) and removal of its directory.
     func stop() {
         if let process, process.isRunning {
             kill(process.processIdentifier, SIGKILL)
@@ -171,7 +171,7 @@ private func localDict(_ id: String) -> [String: Any] {
     ]
 }
 
-/// Sous-ensemble utile de `GET /admin/config`, avec le dossier des modèles.
+/// Useful subset of `GET /admin/config`, with the models folder.
 private func configDict(modelsDir: String?) -> [String: Any] {
     [
         "mode": "normal", "host": "127.0.0.1", "port": 8686, "autoload": true, "model": NSNull(),
@@ -189,7 +189,7 @@ private func errorDict(_ type: String, _ message: String, _ extra: [String: Any]
 }
 
 @MainActor
-@Suite("ModelsStore contre un serveur local scriptable", .serialized)
+@Suite("ModelsStore against a scriptable local server", .serialized)
 struct ModelsStoreTests {
     private func waitUntil(timeout: Duration = .seconds(5), _ condition: () -> Bool) async -> Bool {
         let deadline = ContinuousClock.now + timeout
@@ -209,7 +209,7 @@ struct ModelsStoreTests {
     private let qwen = "mlx-community/Qwen3-4B-4bit"
     private let big = "mlx-community/Llama-3.3-70B-4bit"
 
-    @Test("refresh peuple les lignes à partir du dossier")
+    @Test("refresh populates rows from the folder")
     func refreshPopulatesRows() async throws {
         let server = try await ModelsTestServer.start()
         defer { server.stop() }
@@ -223,7 +223,7 @@ struct ModelsStoreTests {
         #expect(store.isUnreachable == false)
     }
 
-    @Test("refresh retient l'embedder chargé et marque sa ligne comme chargée")
+    @Test("refresh keeps the loaded embedder and marks its row as loaded")
     func refreshKeepsLoadedEmbedder() async throws {
         let server = try await ModelsTestServer.start()
         defer { server.stop() }
@@ -245,7 +245,7 @@ struct ModelsStoreTests {
         #expect(store.rows.first?.isEmbeddings == true)
     }
 
-    @Test("refresh lit models_dir dans GET /admin/config à chaque passage")
+    @Test("refresh reads models_dir in GET /admin/config on every pass")
     func refreshReadsModelsDir() async throws {
         let server = try await ModelsTestServer.start()
         defer { server.stop() }
@@ -259,7 +259,7 @@ struct ModelsStoreTests {
         #expect(store.modelsDir == "/Volumes/Externe/modeles")
     }
 
-    @Test("fenêtre ouverte : un modèle posé dans le dossier apparaît sans relancer l'app")
+    @Test("window open: a model placed in the folder appears without restarting the app")
     func periodicRefreshSeesNewModel() async throws {
         let server = try await ModelsTestServer.start()
         defer { server.stop() }
@@ -275,7 +275,7 @@ struct ModelsStoreTests {
         #expect(appeared)
     }
 
-    @Test("fenêtre fermée : la relecture périodique s'arrête")
+    @Test("window closed: periodic re-reading stops")
     func stopEndsPolling() async throws {
         let server = try await ModelsTestServer.start()
         defer { server.stop() }
@@ -291,7 +291,7 @@ struct ModelsStoreTests {
         #expect(server.requests().count == afterStop)
     }
 
-    @Test("load : 202, pas de confirmation, corps force et allow_code à false")
+    @Test("load: 202, no confirmation, body force and allow_code set to false")
     func loadAccepted() async throws {
         let server = try await ModelsTestServer.start()
         defer { server.stop() }
@@ -308,12 +308,12 @@ struct ModelsStoreTests {
         #expect(posts.last?.body["allow_code"] as? Bool == false)
     }
 
-    @Test("428 : approveCode avec les fichiers ; confirmer relance avec allow_code true")
+    @Test("428: approveCode with the files; confirm retries with allow_code true")
     func approveCodeThenConfirm() async throws {
         let server = try await ModelsTestServer.start()
         defer { server.stop() }
         try server.set("POST /admin/load", status: 428, errorDict(
-            "untrusted_model_code", "Ce modèle contient du code.", ["files": ["tokenizer.py", "sub/mod.py", "config.py"]]
+            "untrusted_model_code", "This model contains code.", ["files": ["tokenizer.py", "sub/mod.py", "config.py"]]
         ))
         let store = makeStore(server)
 
@@ -329,12 +329,12 @@ struct ModelsStoreTests {
         #expect(store.prompt == nil)
     }
 
-    @Test("422 model_too_large : tooLarge avec tailles ; confirmer relance avec force true")
+    @Test("422 model_too_large: tooLarge with sizes; confirm retries with force true")
     func tooLargeThenConfirm() async throws {
         let server = try await ModelsTestServer.start()
         defer { server.stop() }
         try server.set("POST /admin/load", status: 422, errorDict(
-            "model_too_large", "Modèle trop gros.", ["size_bytes": 64_000_000_000, "ram_bytes": 34_359_738_368]
+            "model_too_large", "Model too large.", ["size_bytes": 64_000_000_000, "ram_bytes": 34_359_738_368]
         ))
         let store = makeStore(server)
 
@@ -349,7 +349,7 @@ struct ModelsStoreTests {
         #expect(last?.body["allow_code"] as? Bool == false)
     }
 
-    @Test("428 puis 422 : la seconde relance porte allow_code true ET force true")
+    @Test("428 then 422: the second retry carries allow_code true AND force true")
     func codeThenTooLarge() async throws {
         let server = try await ModelsTestServer.start()
         defer { server.stop() }
@@ -360,7 +360,7 @@ struct ModelsStoreTests {
         #expect(store.prompt == .approveCode(modelID: big, files: ["a.py"]))
 
         try server.set("POST /admin/load", status: 422, errorDict(
-            "model_too_large", "Trop gros.", ["size_bytes": 64_000_000_000, "ram_bytes": 34_359_738_368]
+            "model_too_large", "Too large.", ["size_bytes": 64_000_000_000, "ram_bytes": 34_359_738_368]
         ))
         await store.confirmPrompt()
         #expect(store.prompt == .tooLarge(modelID: big, sizeText: "64,0 Go", ramText: "32,0 Go"))
@@ -373,7 +373,7 @@ struct ModelsStoreTests {
         #expect(last?.body["force"] as? Bool == true)
     }
 
-    @Test("dismissPrompt efface la demande sans rien envoyer au serveur")
+    @Test("dismissPrompt clears the request without sending anything to the server")
     func dismissSendsNothing() async throws {
         let server = try await ModelsTestServer.start()
         defer { server.stop() }
@@ -388,19 +388,19 @@ struct ModelsStoreTests {
         #expect(server.requests().count == before)
     }
 
-    @Test("409 busy : erreur avec le message du serveur")
+    @Test("409 busy: error with the server message")
     func busyShowsServerMessage() async throws {
         let server = try await ModelsTestServer.start()
         defer { server.stop() }
-        try server.set("POST /admin/load", status: 409, errorDict("busy", "Un chargement est déjà en cours."))
+        try server.set("POST /admin/load", status: 409, errorDict("busy", "A load is already in progress."))
         let store = makeStore(server)
 
         await store.load(id: qwen)
 
-        #expect(store.prompt == .error("Un chargement est déjà en cours."))
+        #expect(store.prompt == .error("A load is already in progress."))
     }
 
-    @Test("serveur absent : isUnreachable")
+    @Test("server absent: isUnreachable")
     func unreachableServer() async throws {
         let server = try await ModelsTestServer.start()
         let store = makeStore(server)

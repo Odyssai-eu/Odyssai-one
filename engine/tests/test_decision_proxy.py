@@ -1,8 +1,8 @@
-"""Relais des routes de decision : `POST /v1/systemone` et `POST /v1/evaluate` vers le serveur de decision.
+"""Relay of the decision routes: `POST /v1/systemone` and `POST /v1/evaluate` to the decision server.
 
-Le serveur Odyssai-one est reel (127.0.0.1, port libre) ; le serveur de decision est le faux
-`fake_decision_serve.py`, lance par un vrai `DecisionServer`. Aucun modele n'est charge. Chaque requete HTTP
-a un delai de 10 s, chaque attente est bornee, et chaque test arrete ses processus.
+The Odyssai-one server is real (127.0.0.1, free port); the decision server is the fake
+`fake_decision_serve.py`, launched by a real `DecisionServer`. No model is loaded. Each HTTP request
+has a 10 s timeout, each wait is bounded, and each test stops its processes.
 """
 
 import http.client
@@ -22,8 +22,8 @@ from one.decision import DecisionServer
 TESTS = Path(__file__).resolve().parent
 FAKE_DECISION = TESTS / "fake_decision_serve.py"
 TIMEOUT = 10
-KEY = "cle-de-test-0123456789"
-MESSAGES = [{"role": "user", "content": "salut"}]
+KEY = "test-key-0123456789"
+MESSAGES = [{"role": "user", "content": "hello"}]
 MAX_BODY = 8 * 1024 * 1024
 
 
@@ -36,7 +36,7 @@ def free_port() -> int:
 def send(
     base: str, method: str, path: str, body: bytes | None = None, headers=None
 ) -> tuple[int, str, bytes]:
-    """Une requete HTTP brute : (statut, Content-Type, corps octet pour octet)."""
+    """A raw HTTP request: (status, Content-Type, body byte for byte)."""
     parts = urlsplit(base)
     conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=TIMEOUT)
     try:
@@ -57,7 +57,7 @@ def js(base: str, method: str, path: str, payload=None) -> tuple[int, dict]:
 
 
 def events(base: str, *kinds: str) -> list[dict]:
-    """Evenements du journal, filtres par genre, dans l'ordre."""
+    """Journal events, filtered by kind, in order."""
     listed = js(base, "GET", "/admin/activity")[1]["events"]
     return [event for event in listed if event["kind"] in kinds]
 
@@ -68,11 +68,11 @@ def wait_until(predicate, what: str) -> None:
         if predicate():
             return
         time.sleep(0.01)
-    raise AssertionError(f"{what} non atteint en {TIMEOUT} s")
+    raise AssertionError(f"{what} not reached in {TIMEOUT} s")
 
 
 def start_decision(tmp_path: Path, name: str = "dec-x") -> DecisionServer:
-    """Serveur de decision pret, sur le faux. Arrete par `Engine.shutdown`."""
+    """Decision server ready, on the fake. Stopped by `Engine.shutdown`."""
     folder = tmp_path / name
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "mode.txt").write_text("ok", encoding="utf-8")
@@ -83,7 +83,7 @@ def start_decision(tmp_path: Path, name: str = "dec-x") -> DecisionServer:
 
 @pytest.fixture
 def build(serve):
-    """`build(mode=..., runner=..., model_id=..., **config)` : (engine, base). Arret des Engine a la fin."""
+    """`build(mode=..., runner=..., model_id=..., **config)`: (engine, base). Engines stopped at the end."""
     engines: list[Engine] = []
 
     def make(mode: str = "decision", runner=None, model_id: str | None = None, **config):
@@ -98,7 +98,7 @@ def build(serve):
 
 @pytest.fixture
 def ready(build, tmp_path):
-    """Engine en mode decision, serveur de decision pret. Rend (engine, base)."""
+    """Engine in decision mode, decision server ready. Returns (engine, base)."""
 
     def make(**config):
         return build(runner=start_decision(tmp_path), model_id="dec-x", **config)
@@ -106,7 +106,7 @@ def ready(build, tmp_path):
     return make
 
 
-# --- relais ----------------------------------------------------------------------------------
+# --- relay ----------------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("path", ["/v1/systemone", "/v1/evaluate"])
@@ -117,7 +117,7 @@ def test_relay_copies_status_type_and_body_byte_for_byte(ready, path):
     relayed = send(base, "POST", path, raw)
     assert relayed == direct
     assert relayed[0] == 200 and relayed[1].startswith("application/json")
-    # Le faux rend le corps qu'il a recu : il doit etre exactement celui envoye.
+    # The fake returns the body it received: it must be exactly the one sent.
     assert json.loads(relayed[2])["echo_raw"] == raw.decode("utf-8")
 
 
@@ -141,13 +141,13 @@ def test_dead_decision_server_with_ready_state_is_502(build, tmp_path):
     srv._proc.kill()
     srv._proc.wait(timeout=TIMEOUT)
     for thread in srv._threads:
-        thread.join(timeout=TIMEOUT)  # la surveillance a pu passer l'etat a `error` : on rejoue la fenetre
-    srv.state = "ready"  # etat encore `ready` alors que le processus est mort
+        thread.join(timeout=TIMEOUT)  # the monitor may have set the state to `error`: we replay the window
+    srv.state = "ready"  # state still `ready` while the process is dead
     status, obj = js(base, "POST", "/v1/systemone", {"q": 1})
     assert (status, obj["error"]["type"]) == (502, "decision_unreachable")
 
 
-# --- hors mode decision, mode decision sans modele --------------------------------------------
+# --- outside decision mode, decision mode without model ---------------------------------------
 
 
 @pytest.mark.parametrize("path", ["/v1/systemone", "/v1/evaluate"])
@@ -185,7 +185,7 @@ def test_decision_mode_without_model_refuses_messages_in_anthropic_format(build)
     assert "/v1/systemone" in obj["error"]["message"]
 
 
-# --- arret et demarrage ----------------------------------------------------------------------
+# --- stop and start --------------------------------------------------------------------------
 
 
 def test_stop_refuses_then_start_serves_again(ready):
@@ -198,7 +198,7 @@ def test_stop_refuses_then_start_serves_again(ready):
     assert status == 200
 
 
-# --- cle d'API ---------------------------------------------------------------------------------
+# --- API key ------------------------------------------------------------------------------------
 
 
 def test_api_key_applies_to_decision_routes(ready):
@@ -213,12 +213,12 @@ def test_api_key_applies_to_decision_routes(ready):
     assert header[0] == 200
 
 
-# --- corps et methode ----------------------------------------------------------------------------
+# --- body and method ----------------------------------------------------------------------------
 
 
 def test_invalid_json_is_400_and_never_reaches_the_decision_server(ready):
     engine, base = ready()
-    status, _, raw = send(base, "POST", "/v1/systemone", b"{pas du json")
+    status, _, raw = send(base, "POST", "/v1/systemone", b"{not json")
     assert status == 400
     assert json.loads(raw)["error"]["type"] == "invalid_request_error"
     assert events(base, "request") == []
@@ -240,7 +240,7 @@ def test_get_on_a_decision_route_is_404(ready):
     assert json.loads(raw)["error"]["type"] == "not_found"
 
 
-# --- journal et file --------------------------------------------------------------------------------
+# --- journal and queue --------------------------------------------------------------------------
 
 
 def test_journal_request_then_done_with_same_id_path_and_status(ready):
@@ -277,7 +277,7 @@ def test_queue_counts_a_slow_relayed_call(ready):
     )
     worker.start()
     try:
-        wait_until(lambda: js(base, "GET", "/admin/state")[1]["queue"] == 1, "file a 1")
+        wait_until(lambda: js(base, "GET", "/admin/state")[1]["queue"] == 1, "queue at 1")
     finally:
         worker.join(TIMEOUT)
     assert result == [200]

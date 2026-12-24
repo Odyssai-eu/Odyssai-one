@@ -3,8 +3,8 @@ import OneKit
 import OneUI
 import SwiftUI
 
-/// Une capture : son nom de fichier, sa largeur, et la vue rendue telle quelle. `height` fixe la hauteur
-/// (fenêtres) ; sans elle, la hauteur vient de la mise en page (menus).
+/// A snapshot: its file name, its width, and the view rendered as is. `height` sets the height
+/// (windows); without it, the height comes from the layout (menus).
 @MainActor
 struct Snapshot {
     let name: String
@@ -12,24 +12,24 @@ struct Snapshot {
     let view: AnyView
     var height: CGFloat? = nil
 
-    /// Toutes les captures : le menu, le tableau de bord (un fichier par onglet), puis les feuilles.
+    /// All snapshots: the menu, the dashboard (one file per tab), then the sheets.
     static let all: [Snapshot] = Scenario.all.map { $0.snapshot } + DashboardScenarios.all + ModelsScenarios.all
         + ReplicaScenarios.all + SettingsScenarios.all
 }
 
-/// Un scénario de menu : tout ce que le menu reçoit en paramètres, en dur, avec des valeurs d'exemple réalistes.
+/// A menu scenario: everything the menu receives as parameters, hard-coded, with realistic sample values.
 struct Scenario {
     let name: String
     let engine: EngineState
     let dashboard: Dashboard?
 
-    /// Le menu rendu avec ce scénario, à sa largeur (320 points).
+    /// The menu rendered with this scenario, at its width (320 points).
     @MainActor
     var snapshot: Snapshot {
         Snapshot(name: name, width: 320, view: AnyView(MenuView(
             engine: engine,
             dashboard: dashboard,
-            version: "0.1.0 (1)",
+            version: "0.1.3 (72)",
             onOpenDashboard: {},
             onRestart: {},
             onQuit: {}
@@ -40,7 +40,7 @@ struct Scenario {
 
     private static let base: TimeInterval = 1_795_820_000
 
-    /// Événement d'activité d'exemple, numéroté `seq` ; partagé avec les captures du tableau de bord.
+    /// Sample activity event, numbered `seq`; shared with the dashboard snapshots.
     static func event(_ seq: Int, _ kind: String, _ detail: [String: DetailValue] = [:]) -> ActivityEvent {
         ActivityEvent(seq: seq, ts: base + Double(seq) * 37, kind: kind, detail: detail)
     }
@@ -56,7 +56,9 @@ struct Scenario {
         endpoint: String? = "http://127.0.0.1:8686/v1",
         targets: [ServerState.Target] = [],
         activity: ServerState.Activity = .rest,
-        embeddings: ServerState.Embeddings? = nil
+        embeddings: ServerState.Embeddings? = nil,
+        drafterKind: String? = nil,
+        attribution: String? = nil
     ) -> ServerState {
         ServerState(
             version: "1.0.0",
@@ -73,7 +75,9 @@ struct Scenario {
             role: mode,
             targets: targets,
             activity: activity,
-            embeddings: embeddings
+            embeddings: embeddings,
+            drafterKind: drafterKind,
+            attribution: attribution
         )
     }
 
@@ -82,6 +86,8 @@ struct Scenario {
     }
 
     static let qwen = "mlx-community/Qwen3-4B-4bit"
+    static let neutrino = "FermionResearch/Neutrino-2"
+    static let neutrinoCredit = "Powered by Neutrino, Fermion Research"
     static let embedder = "anfedoro/bge-m3-mlx-fp16"
 
     static let all: [Scenario] = [
@@ -95,6 +101,17 @@ struct Scenario {
             engine: .running,
             dashboard: Dashboard(state: state(), memory: memory(used: 9.6, total: 32))
         ),
+        // A model whose license requires a credit: it is shown under the drafter line.
+        Scenario(
+            name: "menu-neutrino",
+            engine: .running,
+            dashboard: Dashboard(
+                state: state(
+                    runner: "ready", model: neutrino, tps: 70.3, drafterKind: "eagle3", attribution: neutrinoCredit
+                ),
+                memory: memory(used: 9.8, total: 16)
+            )
+        ),
         Scenario(
             name: "menu-ready",
             engine: .running,
@@ -103,7 +120,7 @@ struct Scenario {
                 memory: memory(used: 18.2, total: 32)
             )
         ),
-        // Un modèle de chat et un modèle d'embeddings prêt, avec deux requêtes d'embeddings en cours.
+        // A chat model and an embeddings model ready, with two embeddings requests in progress.
         Scenario(
             name: "menu-embeddings",
             engine: .running,
@@ -124,14 +141,14 @@ struct Scenario {
                 state: state(
                     runner: "error",
                     model: qwen,
-                    error: "Le runner s'est arrêté pendant le chargement de Qwen3-4B.\n"
-                        + "Mémoire insuffisante pour les poids : 48 Go requis, 32 Go disponibles.\n"
-                        + "Déchargez les autres modèles puis relancez le chargement."
+                    error: "The runner stopped while loading Qwen3-4B.\n"
+                        + "Insufficient memory for the weights: 48 GB required, 32 GB available.\n"
+                        + "Unload the other models then restart the load."
                 ),
                 memory: memory(used: 30.1, total: 32)
             )
         ),
-        // Activité en direct : un préremplissage seul, une génération avec une file, un lot de trois requêtes.
+        // Live activity: a prefill alone, a generation with a queue, a batch of three requests.
         Scenario(
             name: "menu-activity-prefill",
             engine: .running,

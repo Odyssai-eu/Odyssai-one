@@ -1,10 +1,10 @@
-"""Cote master de la synchronisation : manifeste d'un modele local et choix du fichier a servir.
+"""Master side of synchronization: manifest of a local model and choice of the file to serve.
 
-Un replica recoit le modele du master (tous les modeles ne viennent pas de Hugging Face). Ce module decrit
-un modele par ses fichiers et leurs empreintes sha256, et dit quel fichier servir pour un chemin demande.
-Bibliotheque standard seule. Aucun reseau ici : les routes sont dans `server.py`.
+A replica receives the model from the master (not all models come from Hugging Face). This module describes
+a model by its files and their sha256 fingerprints, and says which file to serve for a requested path.
+Standard library only. No network here: the routes are in `server.py`.
 
-Regle unique : on ne sert que ce que le manifeste liste.
+Single rule: we only serve what the manifest lists.
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from typing import Literal
 from one import models
 
 MANIFEST_NAME = ".odyssai-one-manifest.json"
-# Noms exclus partout dans le dossier d'un modele, fichiers comme dossiers.
+# Names excluded everywhere in a model's folder, both files and folders.
 EXCLUDED_PREFIX = ".odyssai-one-"
 EXCLUDED_NAMES = frozenset({".DS_Store", ".git", ".cache"})
 _RANGE_RE = re.compile(r"bytes=([0-9]+)-")
@@ -32,11 +32,11 @@ def _excluded(name: str) -> bool:
 
 
 def model_files(model_dir: Path) -> list[str]:
-    """Chemins relatifs (avec `/`) des fichiers servables du modele, tries.
+    """Relative paths (with `/`) of the model's servable files, sorted.
 
-    Un lien vers un fichier est listé si sa cible existe, où qu'elle soit (cache Hugging Face : les
-    poids sont des liens vers `blobs/`). Un lien vers un dossier n'est suivi que s'il reste dans le
-    modele ; un lien cassé est ignoré. Les dossiers suivis ne reviennent jamais sur un ancêtre.
+    A link to a file is listed if its target exists, wherever it is (Hugging Face cache: the
+    weights are links to `blobs/`). A link to a folder is only followed if it stays inside the
+    model; a broken link is ignored. Followed folders never loop back to an ancestor.
     """
     root = Path(model_dir)
     base = os.path.realpath(root)
@@ -70,11 +70,11 @@ def model_files(model_dir: Path) -> list[str]:
 
 
 def manifest(model_id: str, model_dir: Path) -> dict:
-    """Manifeste du modele : `{"id", "files": [{"path", "size", "sha256"}], "total_bytes"}`.
+    """Model manifest: `{"id", "files": [{"path", "size", "sha256"}], "total_bytes"}`.
 
-    Les empreintes sont gardees dans `MANIFEST_NAME`, a la racine du modele. Un fichier dont la taille
-    et `mtime_ns` n'ont pas bouge n'est pas relu. Le cache n'est reecrit que s'il a change ; un cache
-    illisible est ignore. Un verrou par dossier : deux demandes simultanees ne hachent pas deux fois.
+    Fingerprints are kept in `MANIFEST_NAME`, at the root of the model. A file whose size
+    and `mtime_ns` have not changed is not re-read. The cache is only rewritten if it changed; an
+    unreadable cache is ignored. One lock per folder: two simultaneous requests do not hash twice.
     """
     root = Path(model_dir)
     with _lock_for(root):
@@ -85,7 +85,7 @@ def manifest(model_id: str, model_dir: Path) -> dict:
         for rel in model_files(root):
             path = root / rel
             try:
-                # Stat avant le hachage : si le fichier change pendant la lecture, le cache le redemande.
+                # Stat before hashing: if the file changes during reading, the cache asks for it again.
                 stat = path.stat()
             except OSError:
                 continue
@@ -104,7 +104,7 @@ def manifest(model_id: str, model_dir: Path) -> dict:
 
 
 def safe_file(model_dir: Path, rel: str) -> Path | None:
-    """Le fichier a servir pour `rel`, ou None. Seul ce que `model_files` liste est servi."""
+    """The file to serve for `rel`, or None. Only what `model_files` lists is served."""
     if not rel or rel.startswith("/") or "\\" in rel:
         return None
     if any(segment in ("", "..") for segment in rel.split("/")):
@@ -115,10 +115,10 @@ def safe_file(model_dir: Path, rel: str) -> Path | None:
 
 
 def parse_range(header: str | None, size: int) -> tuple[int, int] | None | Literal["invalid"]:
-    """Plage demandee par `Range`. Seule la forme `bytes=N-` est comprise.
+    """Range requested by `Range`. Only the `bytes=N-` form is understood.
 
-    Rend `(N, size-1)`, ou None sans plage (en-tete absent, ou fichier vide demande depuis 0).
-    Rend "invalid" si la forme est autre, si N n'est pas un entier positif, ou si N >= size.
+    Returns `(N, size-1)`, or None without a range (header absent, or empty file requested from 0).
+    Returns "invalid" if the form is different, if N is not a positive integer, or if N >= size.
     """
     if not header:
         return None
@@ -133,7 +133,7 @@ def parse_range(header: str | None, size: int) -> tuple[int, int] | None | Liter
     return (start, size - 1)
 
 
-# --- cache des empreintes ------------------------------------------------------------------------------
+# --- fingerprint cache ---------------------------------------------------------------------------------
 
 _locks_guard = threading.Lock()
 _locks: dict[str, threading.Lock] = {}
@@ -146,7 +146,7 @@ def _lock_for(model_dir: Path) -> threading.Lock:
 
 
 def _read_cache(model_dir: Path) -> dict | None:
-    """Contenu JSON du cache, tel quel. None s'il est absent, illisible ou pas un objet."""
+    """JSON content of the cache, as is. None if absent, unreadable or not an object."""
     try:
         data = json.loads((model_dir / MANIFEST_NAME).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -171,7 +171,7 @@ def _cached_entries(raw: dict | None) -> dict[str, dict]:
 
 
 def _write_cache(model_dir: Path, files: dict[str, dict]) -> None:
-    """Ecriture atomique (fichier temporaire puis renommage). Un echec d'ecriture ne fait rien d'autre."""
+    """Atomic write (temporary file then rename). A write failure does nothing else."""
     try:
         fd, tmp = tempfile.mkstemp(dir=model_dir, prefix=".odyssai-one-manifest-", suffix=".tmp")
     except OSError:

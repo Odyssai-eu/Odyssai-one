@@ -23,22 +23,22 @@ private func row(_ id: String, in result: [ModelRow]) throws -> ModelRow {
     try #require(result.first { $0.id == id })
 }
 
-@Suite("ModelList : présentation, filtre, tri")
+@Suite("ModelList: presentation, filter, sort")
 struct ModelListTests {
-    @Test("une ligne par modèle du dossier, nommée par son id, installée")
+    @Test("one row per model in the folder, named by its id, installed")
     func oneRowPerLocalModel() throws {
         let result = rows(local: [local("a/qwen")])
         #expect(result.map(\.id) == ["a/qwen"])
         #expect(try row("a/qwen", in: result).status == .installed)
     }
 
-    @Test("aucun modèle dans le dossier : aucune ligne")
+    @Test("no model in the folder: no rows")
     func emptyFolder() {
         #expect(rows(local: []).isEmpty)
         #expect(rows(local: [], loaded: "absent").isEmpty)
     }
 
-    @Test("statut chargé : c'est le modèle courant ; un modèle chargé hors du dossier n'apparaît pas")
+    @Test("loaded status: it is the current model; a model loaded outside the folder does not appear")
     func loadedStatus() throws {
         let result = rows(local: [local("a"), local("b")], loaded: "a")
         #expect(try row("a", in: result).status == .loaded)
@@ -46,20 +46,20 @@ struct ModelListTests {
         #expect(rows(local: [local("a")], loaded: "elsewhere").map(\.status) == [.installed])
     }
 
-    @Test("le modèle chargé passe en tête, même s'il vient après par le nom")
+    @Test("the loaded model goes first, even if it comes later by name")
     func loadedFirst() {
         let result = rows(local: [local("zzz"), local("aaa")], loaded: "zzz")
         #expect(result.map(\.id) == ["zzz", "aaa"])
     }
 
-    @Test("ordre : chargé d'abord, puis par id sans tenir compte de la casse")
+    @Test("order: loaded first, then by id ignoring case")
     func fullOrder() {
         let result = rows(
             local: [local("bravo"), local("Alpha"), local("loaded-id"), local("delta"), local("Charlie")],
             loaded: "loaded-id"
         )
         #expect(result.map(\.id) == [
-            "loaded-id",   // chargé
+            "loaded-id",   // loaded
             "Alpha",
             "bravo",
             "Charlie",
@@ -67,7 +67,7 @@ struct ModelListTests {
         ])
     }
 
-    @Test("recherche : sous-chaîne sans tenir compte de la casse, ni des accents, sur l'id")
+    @Test("search: case- and accent-insensitive substring on the id")
     func search() {
         let models = [local("org/Qwén-4B"), local("org/llama")]
         #expect(rows(local: models, search: "QWEN").map(\.id) == ["org/Qwén-4B"])
@@ -78,7 +78,7 @@ struct ModelListTests {
         #expect(rows(local: models, search: "absent").isEmpty)
     }
 
-    @Test("needsCodeApproval : code personnalisé non approuvé seulement")
+    @Test("needsCodeApproval: unapproved custom code only")
     func codeApproval() throws {
         let result = rows(local: [
             local("custom-untrusted", custom: true, trusted: false),
@@ -90,14 +90,14 @@ struct ModelListTests {
         #expect(try row("plain", in: result).needsCodeApproval == false)
     }
 
-    @Test("taille : celle du dossier ; « — » si absente")
+    @Test("size: the folder's; '—' if missing")
     func sizeText() throws {
         let result = rows(local: [local("a", size: 2_400_000_000), local("b", size: nil)])
         #expect(try row("a", in: result).sizeText == "2,4 Go")
         #expect(try row("b", in: result).sizeText == "—")
     }
 
-    @Test("détail : modèle et bits, parties absentes omises")
+    @Test("detail: model and bits, missing parts omitted")
     func detailText() throws {
         let result = rows(local: [
             local("full", type: "qwen3", bits: 4),
@@ -110,9 +110,9 @@ struct ModelListTests {
     }
 }
 
-@Suite("ModelList : formats de taille")
+@Suite("ModelList: size formats")
 struct ModelListSizeTests {
-    @Test("sizeText : absent, nul, négatif, Mo, Go")
+    @Test("sizeText: missing, zero, negative, MB, GB")
     func sizeText() {
         #expect(ModelList.sizeText(nil) == "—")
         #expect(ModelList.sizeText(0) == "—")
@@ -122,7 +122,7 @@ struct ModelListSizeTests {
         #expect(ModelList.sizeText(64_000_000_000) == "64,0 Go")
     }
 
-    @Test("ramText : gibioctets, comme le tableau de bord")
+    @Test("ramText: gibibytes, like the dashboard")
     func ramText() {
         #expect(ModelList.ramText(34_359_738_368) == "32,0 Go")
         #expect(ModelList.ramText(nil) == "—")

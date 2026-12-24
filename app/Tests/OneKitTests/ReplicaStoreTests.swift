@@ -40,9 +40,9 @@ private var masterPeerJSON: [String: Any] {
 }
 
 @MainActor
-@Suite("ReplicaStore contre un faux serveur de grappe", .serialized)
+@Suite("ReplicaStore against a fake cluster server", .serialized)
 struct ReplicaStoreTests {
-    @Test("en master : replicas en lignes, code d'appairage")
+    @Test("as master: replica rows, pairing code")
     func masterRowsAndPairing() async throws {
         let server = try await ReplicaTestServer.start(routes: [
             "GET /admin/state": replicaState(role: "master", cluster: "1a2b3c4d"),
@@ -64,7 +64,7 @@ struct ReplicaStoreTests {
         #expect(store.pairing == PairingCode(code: "12345678", expiresAt: 1795820600.0))
     }
 
-    @Test("en replica non appairé : masters ne garde que les pairs role master")
+    @Test("as unpaired replica: masters keeps only peers with role master")
     func masterListOnlyMasters() async throws {
         let server = try await ReplicaTestServer.start(routes: [
             "GET /admin/state": replicaState(role: "replica"),
@@ -84,7 +84,7 @@ struct ReplicaStoreTests {
         #expect(store.rows.isEmpty)
     }
 
-    @Test("join envoie le master host:port et le code normalisé")
+    @Test("join sends the master host:port and the normalized code")
     func joinSendsNormalizedCode() async throws {
         let server = try await ReplicaTestServer.start(routes: [
             "GET /admin/state": replicaState(role: "replica"),
@@ -103,7 +103,7 @@ struct ReplicaStoreTests {
         #expect(store.lastError == nil)
     }
 
-    @Test("code invalide : erreur affichée, aucune requête d'appairage")
+    @Test("invalid code: error shown, no pairing request")
     func invalidCodeNoRequest() async throws {
         let server = try await ReplicaTestServer.start(routes: [
             "GET /admin/state": replicaState(role: "replica"),
@@ -118,12 +118,12 @@ struct ReplicaStoreTests {
         #expect(!server.requests().contains { $0.path == "/admin/cluster/join" })
     }
 
-    @Test("502 du master : lastError reprend le message du serveur")
+    @Test("master 502: lastError carries the server message")
     func joinFailureShowsServerMessage() async throws {
         let server = try await ReplicaTestServer.start(routes: [
             "GET /admin/state": replicaState(role: "replica"),
             "POST /admin/cluster/join": .init(status: 502, body: [
-                "error": ["type": "join_failed", "message": "Le master a refusé le code."],
+                "error": ["type": "join_failed", "message": "The master rejected the code."],
             ]),
         ])
         defer { server.stop() }
@@ -132,10 +132,10 @@ struct ReplicaStoreTests {
 
         await store.join(master: master, code: "12345678")
 
-        #expect(store.lastError == "Le master a refusé le code.")
+        #expect(store.lastError == "The master rejected the code.")
     }
 
-    @Test("le message d'erreur disparaît après le délai injecté")
+    @Test("the error message disappears after the injected delay")
     func errorClearsAfterDelay() async throws {
         let server = try await ReplicaTestServer.start(routes: [
             "GET /admin/state": replicaState(role: "replica"),
@@ -148,7 +148,7 @@ struct ReplicaStoreTests {
         #expect(await waitUntil { store.lastError == nil })
     }
 
-    @Test("leave : appel du serveur, puis cluster vide")
+    @Test("leave: server call, then empty cluster")
     func leave() async throws {
         let server = try await ReplicaTestServer.start(routes: [
             "GET /admin/state": replicaState(role: "replica", cluster: "1a2b3c4d"),
@@ -170,7 +170,7 @@ struct ReplicaStoreTests {
         #expect(store.cluster == "")
     }
 
-    @Test("setRole envoie le rôle et l'adopte")
+    @Test("setRole sends the role and adopts it")
     func setRole() async throws {
         let server = try await ReplicaTestServer.start(routes: [
             "GET /admin/state": replicaState(role: "replica"),
@@ -181,7 +181,7 @@ struct ReplicaStoreTests {
         await store.refresh()
         #expect(store.role == "replica")
 
-        // Une fois le rôle changé, le serveur le rapporte dans son état.
+        // Once the role changes, the server reports it in its state.
         try server.setRoutes([
             "GET /admin/state": replicaState(role: "master"),
             "POST /admin/role": .init(status: 200, body: ["role": "master"]),
@@ -193,7 +193,7 @@ struct ReplicaStoreTests {
         #expect(store.role == "master")
     }
 
-    @Test("syncText : transfert en cours d'après /admin/downloads")
+    @Test("syncText: transfer in progress from /admin/downloads")
     func syncTextFromDownloads() async throws {
         let server = try await ReplicaTestServer.start(routes: [
             "GET /admin/state": replicaState(role: "replica", cluster: "1a2b3c4d"),
@@ -209,7 +209,7 @@ struct ReplicaStoreTests {
         #expect(await waitUntil { store.syncText == "Synchronisation 42 %" })
     }
 
-    @Test("pas de sondage hors replica : une seule lecture d'état, puis plus rien")
+    @Test("no polling outside replica: a single state read, then nothing more")
     func noPollingOutsideReplica() async throws {
         let server = try await ReplicaTestServer.start(routes: [
             "GET /admin/state": replicaState(mode: "normal", role: ""),
@@ -227,7 +227,7 @@ struct ReplicaStoreTests {
         #expect(paths == ["/admin/state"])
     }
 
-    @Test("needsRestart suit restart_required")
+    @Test("needsRestart follows restart_required")
     func needsRestartFollowsState() async throws {
         let server = try await ReplicaTestServer.start(routes: [
             "GET /admin/state": replicaState(role: "master", cluster: "1a2b3c4d", restartRequired: false),

@@ -1,4 +1,4 @@
-"""Superviseur du runner : lancement, attente de `ready`, file de generation, arret."""
+"""Runner supervisor: launch, wait for `ready`, generation queue, stop."""
 
 from __future__ import annotations
 
@@ -16,51 +16,51 @@ from pathlib import Path
 from one.neutrino import NEUTRINO_SLOTS
 
 DEFAULT_RUNNER = Path(__file__).resolve().parents[1] / "vendor" / "runner.py"
-# Runner mlx-vlm : lance par l'interpreteur qui porte mlx-vlm, pour un modele qui a un drafter.
+# mlx-vlm runner: launched by the interpreter that carries mlx-vlm, for a model that has a drafter.
 VLM_RUNNER = Path(__file__).resolve().parents[1] / "vlm" / "runner_vlm.py"
-# Runner d'embeddings : meme interpreteur que le drafter (mlx-vlm), mlx-embeddings importe par lui.
+# Embeddings runner: same interpreter as the drafter (mlx-vlm), mlx-embeddings imported by it.
 EMBED_RUNNER = Path(__file__).resolve().parents[1] / "vlm" / "runner_embed.py"
-# Runner Splash : meme Python que le serveur (bibliotheque standard seule), pilote `splash serve`.
+# Splash runner: same Python as the server (standard library only), drives `splash serve`.
 SPLASH_RUNNER = Path(__file__).resolve().parent / "runner_splash.py"
-# Runner Neutrino-2 : meme Python que le serveur, pilote `fermion serve neutrino-2` (une requete a la fois).
+# Neutrino-2 runner: same Python as the server, drives `fermion serve neutrino-2` (one request at a time).
 NEUTRINO_RUNNER = Path(__file__).resolve().parent / "runner_neutrino.py"
 STDERR_TAIL = 20
-# Delai court accorde aux fils lecteurs pour finir (EOF) avant de fermer les tubes restants.
+# Short delay granted to reader threads to finish (EOF) before closing the remaining pipes.
 STOP_GRACE_S = 2
-# Delai accorde a un processus apres SIGKILL. Au-dela, il est bloque dans le noyau (vu le 2026-12-11 :
-# runner en etat `E` apres un travail Metal qui ne se terminait pas) : on le signale, on ne l'attend pas.
+# Delay granted to a process after SIGKILL. Beyond that, it is stuck in the kernel (seen 2026-12-11:
+# runner in state `E` after a Metal job that never finished): we report it, we do not wait for it.
 KILL_WAIT_S = 10
 TERMINAL_EVENTS = ("done", "error")
-# Nombre de generations menees de front par le runner en mode lot (continuous batching).
+# Number of generations run concurrently by the runner in batch mode (continuous batching).
 BATCH_SIZE = 8
-# Fenetre glissante du debit instantane (activite) : jetons generes sur les 2 dernieres secondes.
-FENETRE_DEBIT_S = 2.0
+# Sliding window of instantaneous throughput (activity): tokens generated over the last 2 seconds.
+THROUGHPUT_WINDOW_S = 2.0
 
 
 class RunnerError(Exception):
-    """Le runner est mort avant `ready`, ou n'a pas repondu dans le delai."""
+    """The runner died before `ready`, or did not respond within the timeout."""
 
 
 def unkillable_message(pid: int) -> str:
     return (
-        f"le processus {pid} ne meurt pas apres SIGKILL (bloque dans le noyau, "
-        "souvent un travail GPU qui ne se termine pas) : redemarrer le Mac"
+        f"process {pid} does not die after SIGKILL (stuck in the kernel, "
+        "often a GPU job that never finishes): restart the Mac"
     )
 
 
 def runner_command(
     python: str, model_path: str | Path, batch: bool = False
 ) -> tuple[list[str], dict[str, str]]:
-    """Commande et environnement du runner reel, en single-node. `batch` : mode lot du runner."""
+    """Command and environment of the real runner, single-node. `batch`: runner batch mode."""
     env = {
-        "MLX_WORLD_SIZE": "1",  # sans cette valeur le runner part en distribue
+        "MLX_WORLD_SIZE": "1",  # without this value the runner starts in distributed mode
         "MLX_RANK": "0",
         "RUNNER_MODEL": str(Path(model_path).expanduser().resolve()),
         "RUNNER_MODE": "tensor",
         "RUNNER_BATCH": "1" if batch else "0",
         "RUNNER_BATCH_SIZE": str(BATCH_SIZE),
         "HF_HUB_OFFLINE": "1",
-        # Sans elle le debit par requete est divise par deux (mesure 2026-12-11, LFM3 8 bits en lot).
+        # Without it the per-request throughput is halved (measured 2026-12-11, LFM3 8-bit in batch).
         "MLX_METAL_FAST_SYNCH": "1",
     }
     return [str(python), str(DEFAULT_RUNNER)], env
@@ -69,13 +69,14 @@ def runner_command(
 def drafter_runner_command(
     python: str, model_path: str | Path, draft_path: str | Path | None = None
 ) -> tuple[list[str], dict[str, str]]:
-    """Commande et environnement du runner mlx-vlm (`VLM_RUNNER`), avec ou sans drafter.
+    """Command and environment of the mlx-vlm runner (`VLM_RUNNER`), with or without a drafter.
 
-    `draft_path` : dossier du drafter speculatif, ou None pour un modele sans brouillon (modele vision
-    seul). Sans brouillon, `RUNNER_DRAFT_MODEL` n'est pas posee.
+    `draft_path`: speculative drafter folder, or None for a model without a draft (vision model
+    only). Without a draft, `RUNNER_DRAFT_MODEL` is not set.
 
-    Pas de `MLX_METAL_FAST_SYNCH` ici : avec elle la generation speculative se fige dans `mx.async_eval`
-    (mesure sur Mac mini M4, mlx 0.32.3 : 4 blocages sur 8, 0 sur 8 sans ; voir ml-explore/mlx#3830, #3142).
+    No `MLX_METAL_FAST_SYNCH` here: with it speculative generation freezes in `mx.async_eval`
+    (measured on Mac mini M4, mlx 0.32.3: 4 hangs out of 8, 0 out of 8 without; see ml-explore/mlx#3830,
+    #3142).
     """
     env = {
         "RUNNER_MODEL": str(Path(model_path).expanduser().resolve()),
@@ -87,7 +88,7 @@ def drafter_runner_command(
 
 
 def embed_runner_command(python: str, model_path: str | Path) -> tuple[list[str], dict[str, str]]:
-    """Commande et environnement du runner d'embeddings, avec le dossier du modele d'embeddings."""
+    """Command and environment of the embeddings runner, with the embeddings model folder."""
     env = {
         "RUNNER_MODEL": str(Path(model_path).expanduser().resolve()),
         "HF_HUB_OFFLINE": "1",
@@ -96,7 +97,7 @@ def embed_runner_command(python: str, model_path: str | Path) -> tuple[list[str]
 
 
 def _runner_pythonpath() -> str:
-    """PYTHONPATH d'un runner qui importe le paquet `one` (dossier `engine/` en tete)."""
+    """PYTHONPATH of a runner that imports the `one` package (`engine/` folder first)."""
     engine_root = str(Path(__file__).resolve().parents[1])
     existing_pp = os.environ.get("PYTHONPATH", "")
     return f"{engine_root}{os.pathsep}{existing_pp}" if existing_pp else engine_root
@@ -112,10 +113,10 @@ def splash_runner_command(
     cache_size: str = "16G",
     slots: int = 4,
 ) -> tuple[list[str], dict[str, str]]:
-    """Commande et environnement du runner Splash (`SPLASH_RUNNER`), avec cache SSD et concurrence.
+    """Command and environment for the Splash runner (`SPLASH_RUNNER`), with SSD cache and concurrency.
 
-    `draft_path` est None pour un modele du Hub (recette `splash.json`) : Splash prend le brouillon de sa
-    famille.
+    `draft_path` is None for a Hub model (recipe `splash.json`): Splash takes the draft of its
+    family.
     """
     env = {
         "RUNNER_MODEL": str(Path(model_path).expanduser().resolve()),
@@ -142,9 +143,9 @@ def neutrino_runner_command(
     draft: str | Path | None,
     home: str | Path,
 ) -> tuple[list[str], dict[str, str]]:
-    """Commande et environnement du runner Neutrino-2 (`NEUTRINO_RUNNER`), avec le lanceur `fermion`.
+    """Command and environment for the Neutrino-2 runner (`NEUTRINO_RUNNER`), with the `fermion` launcher.
 
-    `draft` est None pour un modele sans brouillon : fermion tourne alors avec `--no-spec`.
+    `draft` is None for a model without a draft: fermion then runs with `--no-spec`.
     """
     env = {
         "RUNNER_MODEL": str(Path(model_path).expanduser().resolve()),
@@ -161,8 +162,8 @@ def neutrino_runner_command(
     return [str(python), str(NEUTRINO_RUNNER)], env
 
 
-def _fermer(tube) -> None:
-    """Ferme un tube de sous-processus. Sans effet s'il est absent, deja ferme ou casse."""
+def _close(tube) -> None:
+    """Closes a subprocess tube. No-op if it is absent, already closed or broken."""
     if tube is None:
         return
     try:
@@ -172,7 +173,7 @@ def _fermer(tube) -> None:
 
 
 def _iter_queue(q: queue.Queue[dict]) -> Iterator[dict]:
-    """Rend les evenements d'une requete jusqu'a son terminal, terminal inclus."""
+    """Yields the events of a request up to its terminal event, terminal included."""
     while True:
         event = q.get()
         yield event
@@ -181,14 +182,14 @@ def _iter_queue(q: queue.Queue[dict]) -> Iterator[dict]:
 
 
 class Runner:
-    """Un processus runner. Etats : absent, loading, ready, busy, stopping, error."""
+    """A runner process. States: absent, loading, ready, busy, stopping, error."""
 
     def __init__(self, command: list[str], env: dict[str, str], clock=time.monotonic):
         self.command = command
         self.env = dict(env)
-        # Horloge du debit instantane ; injectable pour les tests (defaut : `time.monotonic`).
+        # Instantaneous throughput clock; injectable for tests (default: `time.monotonic`).
         self._clock = clock
-        # Nombre de `gen` simultanes : RUNNER_SLOTS si pose, sinon BATCH_SIZE en mode lot ou 1.
+        # Number of simultaneous `gen`: RUNNER_SLOTS if set, otherwise BATCH_SIZE in batch mode or 1.
         raw_slots = self.env.get("RUNNER_SLOTS")
         if raw_slots is not None and raw_slots.isdigit() and int(raw_slots) >= 1:
             self.slots = int(raw_slots)
@@ -201,25 +202,25 @@ class Runner:
         self._stderr: list[str] = []
         self._ready = threading.Event()
         self._threads: list[threading.Thread] = []
-        # File de generation, protegee par `_lock`. `_queues` contient toute requete non terminee,
-        # active ou en attente ; chacune a sa propre queue d'evenements.
+        # Generation queue, protected by `_lock`. `_queues` holds every unfinished request,
+        # active or waiting; each has its own event queue.
         self._active: set[str] = set()
         self._waiting: collections.deque[dict] = collections.deque()
         self._queues: dict[str, queue.Queue[dict]] = {}
         self._last_tps: float | None = None
-        # Activite, protegee par `_lock` : par requete active {phase, done, total, ntoks} ; fenetre
-        # glissante de (instant, jetons ajoutes) ; instant du premier jeton de la periode active.
-        self._progres: dict[str, dict] = {}
-        self._fenetre: collections.deque[tuple[float, int]] = collections.deque()
-        self._decode_depuis: float | None = None
-        # Evenement `ready` du processus courant, ou None. Protege par `_lock`.
+        # Activity, protected by `_lock`: per active request {phase, done, total, ntoks}; sliding
+        # window of (timestamp, tokens added); timestamp of the first token of the active period.
+        self._progress: dict[str, dict] = {}
+        self._window: collections.deque[tuple[float, int]] = collections.deque()
+        self._decode_since: float | None = None
+        # `ready` event of the current process, or None. Protected by `_lock`.
         self._ready_event: dict | None = None
-        # Appele avec chaque evenement `done` du runner (compteur de jetons du noeud), ou None.
+        # Called with each `done` event from the runner (node token counter), or None.
         self.on_done: Callable[[dict], None] | None = None
 
     @property
     def batch(self) -> bool:
-        """Vrai si ce runner tourne en mode lot (`RUNNER_BATCH=1` dans son environnement)."""
+        """True if this runner runs in batch mode (`RUNNER_BATCH=1` in its environment)."""
         return self.env.get("RUNNER_BATCH") == "1"
 
     @property
@@ -232,14 +233,14 @@ class Runner:
 
     @property
     def error(self) -> str | None:
-        """Cause de la mort d'un runner qui etait pret : code de sortie et fin de stderr. None sinon.
+        """Cause of death of a runner that was ready: exit code and end of stderr. None otherwise.
 
-        Un echec de demarrage n'est pas ici : `start` le leve.
+        A startup failure is not here: `start` raises it.
         """
         with self._lock:
             if self.state != "error" or self._ready_event is None:
                 return None
-            return f"le runner est mort (code {self.returncode})\n{''.join(self._stderr)}".rstrip()
+            return f"the runner died (code {self.returncode})\n{''.join(self._stderr)}".rstrip()
 
     @property
     def events(self) -> list[dict]:
@@ -248,7 +249,7 @@ class Runner:
 
     @property
     def queue_depth(self) -> int:
-        """Nombre de requetes en attente, sans la requete active."""
+        """Number of waiting requests, excluding the active request."""
         with self._lock:
             return len(self._waiting)
 
@@ -259,15 +260,15 @@ class Runner:
 
     @property
     def activity(self) -> dict:
-        """Activite en direct : requetes actives et en file, preremplissage, jetons generes, debit.
+        """Live activity: active and queued requests, prefill, generated tokens, throughput.
 
-        `prefill` est la somme (done, total) des requetes actives en preremplissage, None sinon.
-        `tps` est le debit sur la fenetre glissante, None quand rien n'est actif.
+        `prefill` is the sum of (done, total) of active requests in prefill, None otherwise.
+        `tps` is the throughput over the sliding window, None when nothing is active.
         """
         with self._lock:
-            maintenant = self._clock()
-            self._purger(maintenant)
-            actives = [self._progres[r] for r in self._active if r in self._progres]
+            now_value = self._clock()
+            self._purger(now_value)
+            actives = [self._progress[r] for r in self._active if r in self._progress]
             pre = [p for p in actives if p["phase"] == "prefill"]
             prefill = None
             if pre:
@@ -277,12 +278,12 @@ class Runner:
                 "waiting": len(self._waiting),
                 "prefill": prefill,
                 "decode_tokens": sum(p["ntoks"] for p in actives),
-                "tps": self._debit(maintenant) if self._active else None,
+                "tps": self._throughput(now_value) if self._active else None,
             }
 
     @property
     def ready(self) -> dict | None:
-        """Evenement `ready` du processus courant (il porte p. ex. `drafter`), ou None avant `ready`."""
+        """`ready` event of the current process (it carries e.g. `drafter`), or None before `ready`."""
         with self._lock:
             return self._ready_event
 
@@ -293,24 +294,24 @@ class Runner:
                 try:
                     event = json.loads(line)
                 except ValueError:
-                    continue  # le runner et ses bibliotheques ecrivent parfois du texte libre
+                    continue  # the runner and its libraries sometimes write free text
                 if not isinstance(event, dict):
                     continue
                 with self._lock:
                     if proc is not self._proc:
-                        return  # ancien processus : il ne touche plus au runner courant
+                        return  # old process: it no longer touches the current runner
                     self._events.append(event)
                     if event.get("event") == "ready":
                         self._ready_event = event
                         self._ready.set()
                     self._dispatch(event)
         finally:
-            _fermer(proc.stdout)  # le lecteur possede son tube : il le ferme a la fin de sa boucle
+            _close(proc.stdout)  # the reader owns its pipe: it closes it at the end of its loop
         with self._lock:
             if proc is self._proc and self.state not in ("stopping", "absent"):
                 self.state = "error"
                 self._fail_all("runner died")
-        self._liberer(proc)
+        self._release(proc)
 
     def _read_stderr(self, proc: subprocess.Popen[str]) -> None:
         assert proc.stderr is not None
@@ -320,20 +321,20 @@ class Runner:
                     self._stderr.append(line)
                     del self._stderr[:-STDERR_TAIL]
         finally:
-            _fermer(proc.stderr)  # ferme seulement une fois lu jusqu'a l'EOF : `_stderr_tail` le relit
+            _close(proc.stderr)  # only closes once read to EOF: `_stderr_tail` reads it again
 
     def _stderr_tail(self) -> str:
         for thread in self._threads:
-            thread.join(timeout=2)  # le processus est mort : les tubes se vident vite
+            thread.join(timeout=2)  # the process is dead: the pipes drain quickly
         with self._lock:
             return "".join(self._stderr)
 
-    def _liberer(self, proc: subprocess.Popen[str]) -> None:
-        """Ferme stdin d'un processus une fois recolte. A appeler hors `_lock` : les lecteurs le prennent.
+    def _release(self, proc: subprocess.Popen[str]) -> None:
+        """Closes stdin of a process once reaped. Must be called outside `_lock`: the readers take it.
 
-        Attend la fin du processus au plus `STOP_GRACE_S`. Un processus encore vivant garde son tube
-        jusqu'au prochain passage ici (arret, demarrage). Stdout et stderr sont fermes par leurs
-        lecteurs a leur EOF : on joint les lecteurs un court instant, sans jamais fermer un tube lu.
+        Waits for the process to end for at most `STOP_GRACE_S`. A process still alive keeps its pipe
+        until the next pass here (stop, start). Stdout and stderr are closed by their
+        readers at EOF: we join the readers briefly, never closing a pipe being read.
         """
         try:
             proc.wait(timeout=STOP_GRACE_S)
@@ -343,24 +344,24 @@ class Runner:
             if thread is not threading.current_thread():
                 thread.join(timeout=STOP_GRACE_S)
         with self._lock:
-            _fermer(proc.stdin)
+            _close(proc.stdin)
 
     def start(self, timeout_s: float) -> dict:
         if self.alive:
-            raise RunnerError("le runner tourne deja")
+            raise RunnerError("the runner is already running")
         self.state = "loading"
         self._ready.clear()
         with self._lock:
             self._ready_event = None
         if self._proc is not None:
-            self._liberer(self._proc)  # ancien processus : `alive` faux, il est donc recolte
+            self._release(self._proc)  # old process: `alive` is false, so it is reaped
         with self._lock:
             self._events, self._stderr = [], []
             self._active = set()
             self._waiting.clear()
             self._queues.clear()
             self._last_tps = None
-            self._remettre_activite()
+            self._reset_activity()
         try:
             proc = subprocess.Popen(
                 self.command,
@@ -373,7 +374,7 @@ class Runner:
             )
         except OSError as err:
             self.state = "error"
-            raise RunnerError(f"le runner n'a pas pu etre lance : {err}") from err
+            raise RunnerError(f"the runner could not be started: {err}") from err
         self._proc = proc
         self._threads = [
             threading.Thread(target=self._read_stdout, args=(proc,), daemon=True),
@@ -383,7 +384,7 @@ class Runner:
             thread.start()
 
         deadline = time.monotonic() + timeout_s
-        # `wait` rend la main des que `ready` arrive ; le tour de boucle ne sert qu'a voir une mort.
+        # `wait` returns as soon as `ready` arrives; the loop turn only serves to detect a death.
         while not self._ready.wait(min(0.05, max(0.0, deadline - time.monotonic()))):
             if proc.poll() is not None or time.monotonic() >= deadline:
                 break
@@ -395,14 +396,14 @@ class Runner:
         if not died:
             self._kill(proc)
         self.state = "error"
-        reason = "le runner est mort avant ready" if died else f"delai depasse ({timeout_s}s) avant ready"
-        tail = self._stderr_tail()  # lit stderr avant que son lecteur ne le ferme
-        self._liberer(proc)
+        reason = "the runner died before ready" if died else f"timeout ({timeout_s}s) before ready"
+        tail = self._stderr_tail()  # reads stderr before its reader closes it
+        self._release(proc)
         raise RunnerError(f"{reason}\n{tail}")
 
     @staticmethod
     def _kill(proc: subprocess.Popen[str]) -> None:
-        """`terminate`, puis `kill`. Leve RunnerError si le processus survit a SIGKILL."""
+        """`terminate`, then `kill`. Raises RunnerError if the process survives SIGKILL."""
         proc.terminate()
         try:
             proc.wait(timeout=5)
@@ -414,26 +415,26 @@ class Runner:
                 raise RunnerError(unkillable_message(proc.pid)) from None
 
     def stop(self, grace_s: float = 10) -> None:
-        """Demande l'arret et laisse `grace_s` au runner pour sortir de lui-meme.
+        """Requests shutdown and gives the runner `grace_s` to exit on its own.
 
-        Le runner ecrit `bye` puis libere Metal et detruit ses objets : on attend la fin du
-        processus, pas `bye`. Passe le delai, `terminate` puis `kill`.
-        Les requetes actives ou en file recoivent une erreur `runner stopped`.
+        The runner writes `bye` then releases Metal and destroys its objects: we wait for the
+        process to end, not for `bye`. Past the delay, `terminate` then `kill`.
+        Active or queued requests receive a `runner stopped` error.
         """
         proc = self._proc
         with self._lock:
-            vivant = proc is not None and proc.poll() is None
-            self.state = "stopping" if vivant else "absent"
+            is_alive = proc is not None and proc.poll() is None
+            self.state = "stopping" if is_alive else "absent"
             self._fail_all("runner stopped")
         if proc is None:
             return
-        if vivant:
+        if is_alive:
             try:
                 assert proc.stdin is not None
                 proc.stdin.write(json.dumps({"cmd": "stop"}) + "\n")
                 proc.stdin.flush()
             except (BrokenPipeError, OSError, ValueError):
-                pass  # le runner est sorti entre `poll` et l'ecriture : c'est une fin normale
+                pass  # the runner exited between `poll` and the write: this is a normal end
             try:
                 proc.wait(timeout=grace_s)
             except subprocess.TimeoutExpired:
@@ -443,24 +444,24 @@ class Runner:
                     self.state = "error"
                     raise
             self.state = "absent"
-        self._liberer(proc)
+        self._release(proc)
 
     def generate(self, request: dict) -> Iterator[dict]:
-        """Met la requete en file et rend ses evenements, du premier jusqu'au terminal inclus.
+        """Queues the request and yields its events, from the first through the terminal one.
 
-        Une seule commande `gen` est envoyee au runner a la fois. Si le runner est mort, l'iterateur
-        rend une seule erreur `runner died` ; si le runner est absent ou en arret, lève RunnerError.
+        Only one `gen` command is sent to the runner at a time. If the runner is dead, the iterator
+        yields a single `runner died` error; if the runner is absent or stopping, raises RunnerError.
         """
         req = dict(request)
         if not req.get("id"):
             req["id"] = uuid.uuid4().hex
         rid = req["id"]
         if not isinstance(rid, str):
-            raise TypeError("id de requete : une chaine attendue")
-        json.dumps(req)  # un champ non serialisable echoue ici, avant toute entree en file
+            raise TypeError("request id: a string expected")
+        json.dumps(req)  # a non-serializable field fails here, before any queueing
         with self._lock:
             if self.state in ("absent", "stopping", "loading"):
-                raise RunnerError(f"runner indisponible (etat {self.state})")
+                raise RunnerError(f"runner unavailable (state {self.state})")
             if self.state in ("ready", "busy") and not self.alive:
                 self.state = "error"
                 self._fail_all("runner died")
@@ -469,7 +470,7 @@ class Runner:
                 dead.put({"event": "error", "id": rid, "error": "runner died"})
                 return _iter_queue(dead)
             if rid in self._queues:
-                raise RunnerError(f"requete {rid!r} deja en cours")
+                raise RunnerError(f"request {rid!r} already in progress")
             q: queue.Queue[dict] = queue.Queue()
             self._queues[rid] = q
             self._waiting.append(req)
@@ -477,10 +478,10 @@ class Runner:
         return _iter_queue(q)
 
     def cancel(self, request_id: str | None = None) -> None:
-        """Annule la requete active (defaut) ou une requete en file.
+        """Cancels the active request (default) or a queued request.
 
-        Active : `cancel` part au runner, qui rend le `done`. En file : elle sort de la file sans
-        rien envoyer, et son iterateur rend un seul `done` `cancelled`. Id inconnu : rien.
+        Active: `cancel` goes to the runner, which yields the `done`. Queued: it leaves the queue without
+        sending anything, and its iterator yields a single `done` `cancelled`. Unknown id: nothing.
         """
         with self._lock:
             if request_id is None:
@@ -503,11 +504,11 @@ class Runner:
                     return
 
     def _advance(self) -> None:
-        """Lance les requetes suivantes tant qu'il reste une place active. Appele sous `_lock`."""
+        """Starts the next requests as long as an active slot remains. Called under `_lock`."""
         while len(self._active) < self.slots and self._waiting:
             req = self._waiting.popleft()
             self._active.add(req["id"])
-            self._progres[req["id"]] = {"phase": None, "done": 0, "total": 0, "ntoks": 0}
+            self._progress[req["id"]] = {"phase": None, "done": 0, "total": 0, "ntoks": 0}
             self.state = "busy"
             if not self._send({"cmd": "gen", **req}):
                 self.state = "error"
@@ -517,89 +518,89 @@ class Runner:
             self.state = "ready"
 
     def _dispatch(self, event: dict) -> None:
-        """Route un evenement du runner vers la queue de sa requete. Appele sous `_lock`."""
+        """Routes a runner event to its request's queue. Called under `_lock`."""
         if event.get("event") == "done":
             if event.get("tps") is not None:
                 self._last_tps = event["tps"]
-            # Avant le tri par requete : une generation annulee a tout de meme consomme ses jetons.
+            # Before routing by request: a cancelled generation still consumed its tokens.
             if self.on_done is not None:
                 self.on_done(event)
         rid = event.get("id")
         q = self._queues.get(rid) if isinstance(rid, str) else None
         if q is None:
             return
-        self._suivre(rid, event)
+        self._track(rid, event)
         if event.get("event") in TERMINAL_EVENTS:
-            # Etat mis a jour avant le terminal : le consommateur ne voit jamais un `ready` en retard.
+            # State updated before the terminal event: the consumer never sees a late `ready`.
             del self._queues[rid]
-            self._progres.pop(rid, None)
+            self._progress.pop(rid, None)
             if rid in self._active:
                 self._active.discard(rid)
                 self._advance()
             if not self._active:
-                self._remettre_activite()
+                self._reset_activity()
         q.put(event)
 
-    def _suivre(self, rid: str, event: dict) -> None:
-        """Met a jour les compteurs d'une requete active d'apres son evenement. Appele sous `_lock`.
+    def _track(self, rid: str, event: dict) -> None:
+        """Updates the counters of an active request from its event. Called under `_lock`.
 
-        Un evenement sans `ntoks` (ancien runner) ne fait bouger que la phase, jamais le compteur.
+        An event without `ntoks` (old runner) only moves the phase, never the counter.
         """
-        progres = self._progres.get(rid) if rid in self._active else None
-        if progres is None:
+        progress = self._progress.get(rid) if rid in self._active else None
+        if progress is None:
             return
-        nom = event.get("event")
-        if nom == "progress" and event.get("phase") == "prefill":
-            progres["phase"] = "prefill"
-            progres["done"] = int(event.get("processed") or 0)
-            progres["total"] = int(event.get("total") or 0)
+        name_ = event.get("event")
+        if name_ == "progress" and event.get("phase") == "prefill":
+            progress["phase"] = "prefill"
+            progress["done"] = int(event.get("processed") or 0)
+            progress["total"] = int(event.get("total") or 0)
             return
-        if nom in ("token", "progress", "tool_delta", "done") and isinstance(event.get("ntoks"), int):
-            progres["phase"] = "decode"
+        if name_ in ("token", "progress", "tool_delta", "done") and isinstance(event.get("ntoks"), int):
+            progress["phase"] = "decode"
             n = event["ntoks"]
-            if not isinstance(n, bool) and n > progres["ntoks"]:
-                maintenant = self._clock()
-                if self._decode_depuis is None:
-                    self._decode_depuis = maintenant
-                self._fenetre.append((maintenant, n - progres["ntoks"]))
-                progres["ntoks"] = n
+            if not isinstance(n, bool) and n > progress["ntoks"]:
+                now_value = self._clock()
+                if self._decode_since is None:
+                    self._decode_since = now_value
+                self._window.append((now_value, n - progress["ntoks"]))
+                progress["ntoks"] = n
 
-    def _purger(self, maintenant: float) -> None:
-        """Retire de la fenetre les ajouts plus vieux que `FENETRE_DEBIT_S`. Appele sous `_lock`."""
-        while self._fenetre and self._fenetre[0][0] < maintenant - FENETRE_DEBIT_S:
-            self._fenetre.popleft()
+    def _purger(self, now_value: float) -> None:
+        """Removes from the window the additions older than `THROUGHPUT_WINDOW_S`. Called under `_lock`."""
+        while self._window and self._window[0][0] < now_value - THROUGHPUT_WINDOW_S:
+            self._window.popleft()
 
-    def _debit(self, maintenant: float) -> float:
-        """Jetons de la fenetre divises par sa duree : `FENETRE_DEBIT_S`, ou le temps ecoule depuis le
-        premier jeton si la periode est plus courte. Appele sous `_lock`."""
-        if self._decode_depuis is None:
+    def _throughput(self, now_value: float) -> float:
+        """Tokens in the window divided by its duration: `THROUGHPUT_WINDOW_S`, or the time elapsed since the
+        first token if the period is shorter. Called under `_lock`."""
+        if self._decode_since is None:
             return 0.0
-        duree = min(FENETRE_DEBIT_S, maintenant - self._decode_depuis)
-        if duree <= 0:
+        duration = min(THROUGHPUT_WINDOW_S, now_value - self._decode_since)
+        if duration <= 0:
             return 0.0
-        return round(sum(d for _, d in self._fenetre) / duree, 1)
+        return round(sum(d for _, d in self._window) / duration, 1)
 
-    def _remettre_activite(self) -> None:
-        """Remet a zero les compteurs d'activite (plus rien en cours). Appele sous `_lock`."""
-        self._progres.clear()
-        self._fenetre.clear()
-        self._decode_depuis = None
+    def _reset_activity(self) -> None:
+        """Resets the activity counters (nothing in progress anymore). Called under `_lock`."""
+        self._progress.clear()
+        self._window.clear()
+        self._decode_since = None
 
     def _fail_all(self, message: str) -> None:
-        """Termine la requete active et toutes celles en file par une erreur. Appele sous `_lock`.
+        """Ends the active request and all queued ones with an error. Called under `_lock`.
 
-        L'appelant fixe `state` avant d'appeler : le consommateur qui voit l'erreur voit aussi l'etat.
+        The caller sets `state` before calling: the consumer that sees the error also sees the state.
         """
         pending = list(self._queues.items())
         self._queues.clear()
         self._active = set()
         self._waiting.clear()
-        self._remettre_activite()
+        self._reset_activity()
         for rid, q in pending:
             q.put({"event": "error", "id": rid, "error": message})
 
     def _send(self, obj: dict) -> bool:
-        """Ecrit une ligne JSON sur stdin du runner. Faux si le tube est casse."""
+        """Write a JSON line to the runner's stdin. False if the pipe is broken."""
         proc = self._proc
         if proc is None or proc.stdin is None:
             return False

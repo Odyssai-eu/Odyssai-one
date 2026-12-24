@@ -1,21 +1,21 @@
 import Foundation
 import Observation
 
-/// Envoie les commandes du menu au serveur et tient l'erreur affichée. Après une commande réussie,
-/// demande au tableau de bord un rafraîchissement immédiat.
+/// Sends menu commands to the server and holds the displayed error. After a successful command,
+/// asks the dashboard for an immediate refresh.
 @MainActor
 @Observable
 public final class CommandCenter {
-    /// Message de la dernière commande échouée ; effacé après `errorDuration` ou à la commande réussie suivante.
+    /// Message of the last failed command; cleared after `errorDuration` or on the next successful command.
     public private(set) var lastError: String?
-    /// Commande en cours d'envoi ; les boutons sont désactivés pendant ce temps.
+    /// Command currently being sent; buttons are disabled during this time.
     public private(set) var inFlight: Command?
-    /// Vrai pendant un changement de mode en cours.
+    /// True while a mode change is in progress.
     public private(set) var modeInFlight = false
-    /// Vrai pendant le déchargement du modèle d'embeddings.
+    /// True while the embeddings model is being unloaded.
     public private(set) var embeddingsInFlight = false
 
-    /// Une commande, un changement de mode ou un déchargement d'embeddings est en cours.
+    /// A command, a mode change or an embeddings unload is in progress.
     public var isBusy: Bool { inFlight != nil || modeInFlight || embeddingsInFlight }
 
     @ObservationIgnored private let client: EngineClient
@@ -57,7 +57,7 @@ public final class CommandCenter {
         }
     }
 
-    /// Décharge le modèle d'embeddings ; le modèle de chat ne bouge pas.
+    /// Unloads the embeddings model; the chat model is untouched.
     public func unloadEmbeddings() async {
         guard !isBusy else {
             return
@@ -93,7 +93,7 @@ public final class CommandCenter {
         }
     }
 
-    /// Message du serveur pour une erreur HTTP ; « Moteur injoignable » pour une erreur de transport.
+    /// Server message for an HTTP error; "Engine unreachable" for a transport error.
     public static func message(for error: Error) -> String {
         if let error = error as? EngineClientError, case .http(let status, _, let message, _) = error {
             return message ?? Copy.httpError(status)

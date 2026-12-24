@@ -1,19 +1,19 @@
-"""Separation reflexion / reponse : `one.reasoning.Splitter` et `map_effort`, sans serveur.
+"""Reasoning / answer separation: `one.reasoning.Splitter` and `map_effort`, without a server.
 
-Les attentes decrivent ce que fait `vendor.think` pour ces noms de modele, elles ne le redefinissent pas.
+The expectations describe what `vendor.think` does for these model names; they do not redefine it.
 """
 
 import pytest
 from one import chat, reasoning
 
-QWEN = "qwen3-0.6b-4bit"  # hors table : le modele ecrit lui-meme <think>
-LING = "ling-3-2-air-q8h16-gs32"  # le template pre-ouvre <think>
-MINIMAX = "minimax-m3"  # balises <mm:think> / </mm:think>
-TEXT = "<think>raisonnement</think>réponse"
+QWEN = "qwen3-0.6b-4bit"  # not in the table: the model writes <think> itself
+LING = "ling-3-2-air-q8h16-gs32"  # the template pre-opens <think>
+MINIMAX = "minimax-m3"  # <mm:think> / </mm:think> tags
+TEXT = "<think>reasoning</think>answer"
 
 
 def run(splitter, chunks):
-    """Donne chaque morceau au splitter, puis le flush. Rend (reflexion, reponse, pieces emises)."""
+    """Feed each chunk to the splitter, then flush. Returns (reasoning, answer, emitted pieces)."""
     reasoning_parts, content_parts = [], []
     for chunk in chunks:
         reasoning_text, content_text = splitter.feed(chunk)
@@ -34,26 +34,26 @@ def test_single_text_is_split_without_markers():
     splitter = reasoning.Splitter(QWEN)
     reasoning_text, content_text = splitter.feed(TEXT)
     flushed_reasoning, flushed_content = splitter.flush()
-    assert reasoning_text + flushed_reasoning == "raisonnement"
-    assert content_text + flushed_content == "réponse"
+    assert reasoning_text + flushed_reasoning == "reasoning"
+    assert content_text + flushed_content == "answer"
 
 
 @pytest.mark.parametrize("size", [1, 2, 3, 5])
 def test_cut_text_gives_same_result_and_no_marker_fragment(size):
     reasoning_text, content_text, emitted = run(reasoning.Splitter(QWEN), cut(TEXT, size))
-    assert (reasoning_text, content_text) == ("raisonnement", "réponse")
+    assert (reasoning_text, content_text) == ("reasoning", "answer")
     for piece in emitted:
         assert "<" not in piece and ">" not in piece, piece
 
 
 def test_model_that_pre_opens_think_with_thinking_on():
-    reasoning_text, content_text, _ = run(reasoning.Splitter(LING, True), ["raisonnement</think>391"])
-    assert (reasoning_text, content_text) == ("raisonnement", "391")
+    reasoning_text, content_text, _ = run(reasoning.Splitter(LING, True), ["reasoning</think>391"])
+    assert (reasoning_text, content_text) == ("reasoning", "391")
 
 
 def test_pre_open_model_with_thinking_unset_is_split_the_same():
-    reasoning_text, content_text, _ = run(reasoning.Splitter(LING, None), ["raisonnement</think>391"])
-    assert (reasoning_text, content_text) == ("raisonnement", "391")
+    reasoning_text, content_text, _ = run(reasoning.Splitter(LING, None), ["reasoning</think>391"])
+    assert (reasoning_text, content_text) == ("reasoning", "391")
 
 
 def test_pre_open_model_with_thinking_off_has_no_reasoning():
@@ -63,7 +63,7 @@ def test_pre_open_model_with_thinking_off_has_no_reasoning():
 
 def test_stream_without_any_marker_is_all_content_and_nothing_held():
     splitter = reasoning.Splitter(QWEN)
-    assert splitter.feed("bonjour le monde") == ("", "bonjour le monde")
+    assert splitter.feed("hello world") == ("", "hello world")
     assert splitter.flush() == ("", "")
 
 
@@ -75,16 +75,14 @@ def test_trailing_partial_marker_is_released_at_flush(tail):
 
 
 def test_model_specific_markers_are_split():
-    reasoning_text, content_text, _ = run(
-        reasoning.Splitter(MINIMAX, True), ["raisonnement</mm:think>réponse"]
-    )
-    assert (reasoning_text, content_text) == ("raisonnement", "réponse")
+    reasoning_text, content_text, _ = run(reasoning.Splitter(MINIMAX, True), ["reasoning</mm:think>answer"])
+    assert (reasoning_text, content_text) == ("reasoning", "answer")
 
 
 def test_model_writing_its_own_think_is_split_even_when_filter_is_off():
-    # enable_thinking=False sur qwen3 : le filtre est inactif, mais le decoupage tourne toujours.
+    # enable_thinking=False on qwen3: the filter is inactive, but splitting still runs.
     reasoning_text, content_text, _ = run(reasoning.Splitter(QWEN, False), [TEXT])
-    assert (reasoning_text, content_text) == ("raisonnement", "réponse")
+    assert (reasoning_text, content_text) == ("reasoning", "answer")
 
 
 def test_map_effort_empty_is_none():
@@ -97,8 +95,8 @@ def test_map_effort_translates_through_vendored_table():
     assert reasoning.map_effort(QWEN, "high") == "high"
 
 
-# K2-Horizon : le modele de chat prefermine la balise de l'effort, mais ferme souvent avec une autre des
-# trois balises (voir `_model_think_markers` dans vendor/think.py). Toute balise de fin ferme le bloc.
+# K2-Horizon: the chat model pre-determines the effort tag, but often closes with another of the
+# three tags (see `_model_think_markers` in vendor/think.py). Any closing tag ends the block.
 K2 = "/models/odyssai/K2-Horizon-7B-Q9"
 K2_CLOSE_TAGS = ["</ifm|think>", "</ifm|think_fast>", "</ifm|think_faster>"]
 
@@ -124,8 +122,8 @@ def test_k2_any_close_tag_ends_thinking_at_any_effort(effort, close, size):
         assert "<" not in piece and ">" not in piece, piece
 
 
-GEMMA = "mlx-community/gemma-4-e4b-it-6bit"  # le modele ecrit lui-meme <|channel>thought ... <channel|>
-GEMMA_TEXT = "<|channel>thought\n17:05 + 1h50 = 18:55<channel|>Le train arrive à 18:55."
+GEMMA = "mlx-community/gemma-4-e4b-it-6bit"  # the model writes <|channel>thought ... <channel|> itself
+GEMMA_TEXT = "<|channel>thought\n17:05 + 1h50 = 18:55<channel|>The train arrives at 18:55."
 
 
 @pytest.mark.parametrize("size", [1, 3, len(GEMMA_TEXT)])
@@ -134,16 +132,16 @@ def test_gemma4_thought_channel_goes_to_reasoning(size, enable_thinking):
     splitter = reasoning.Splitter(GEMMA, enable_thinking)
     reasoning_text, content_text, _ = run(splitter, cut(GEMMA_TEXT, size))
     assert reasoning_text == "\n17:05 + 1h50 = 18:55"
-    assert content_text == "Le train arrive à 18:55."
+    assert content_text == "The train arrives at 18:55."
 
 
 def test_gemma4_answer_without_thought_stays_whole():
     splitter = reasoning.Splitter(GEMMA, False)
-    assert run(splitter, cut("Le train arrive à 18:55.", 2))[:2] == ("", "Le train arrive à 18:55.")
+    assert run(splitter, cut("The train arrives at 18:55.", 2))[:2] == ("", "The train arrives at 18:55.")
 
 
 def test_ernie_without_the_flag_is_rendered_and_split_with_thinking_off():
-    """ERNIE-5.5 sans `enable_thinking` : le runner recoit False et la reponse reste dans content."""
+    """ERNIE-5.5 without `enable_thinking`: the runner receives False and the answer stays in content."""
     model = "odyssai/ERNIE-5.5-Flash-Preview-mxfp4h16"
     body = {"messages": [{"role": "user", "content": "x"}]}
     assert chat.build_runner_request(body, model)["enable_thinking"] is False
@@ -165,7 +163,7 @@ LFM3_OMNI = "LiquidAI/LFM3-Omni-2B-MLX-bf16"
 
 
 def test_lfm3_omni_without_the_flag_answers_in_content():
-    """Le gabarit de LFM3-Omni desactive la reflexion par defaut : la reponse reste dans content."""
+    """The LFM3-Omni template disables thinking by default: the answer stays in content."""
     body = {"messages": [{"role": "user", "content": "x"}]}
     assert chat.build_runner_request(body, LFM3_OMNI)["enable_thinking"] is False
     splitter = reasoning.Splitter(LFM3_OMNI, *chat.thinking_params(body, LFM3_OMNI))
@@ -230,12 +228,10 @@ def test_qwen4_explicit_thinking_flag_drops_a_contradicting_effort():
     assert reasoning.map_effort(QWEN, "high", False) == "high"
 
 
-DORY = "netprojects/Nemotron-Labs-Dory2.0-4B-MLX-8bit"  # le template pre-ouvre <think>
+DORY = "netprojects/Nemotron-Labs-Dory2.0-4B-MLX-8bit"  # the template pre-opens <think>
 
 
 @pytest.mark.parametrize("enable_thinking", [None, True])
 def test_dory_pre_opened_think_goes_to_reasoning(enable_thinking):
-    reasoning_text, content_text, _ = run(
-        reasoning.Splitter(DORY, enable_thinking), ["raisonnement</think>391"]
-    )
-    assert (reasoning_text, content_text) == ("raisonnement", "391")
+    reasoning_text, content_text, _ = run(reasoning.Splitter(DORY, enable_thinking), ["reasoning</think>391"])
+    assert (reasoning_text, content_text) == ("reasoning", "391")

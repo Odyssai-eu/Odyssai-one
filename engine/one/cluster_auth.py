@@ -1,8 +1,8 @@
-"""Appairage et signature des appels entre Macs de la grappe. Bibliotheque standard seule.
+"""Pairing and signing of calls between Macs in the cluster. Standard library only.
 
-Le reseau local n'est pas chiffre : le secret de grappe ne circule jamais en clair. Il est etabli par un
-echange Diffie-Hellman (RFC 3526, groupe 14) dont la cle est liee au code d'appairage affiche sur le master.
-Ensuite, chaque appel entre Macs (`/cluster/*`) est signe avec ce secret (HMAC-SHA256, fenetre d'horodatage).
+The local network is not encrypted: the cluster secret never travels in clear text. It is established by a
+Diffie-Hellman exchange (RFC 3526, group 14) whose key is bound to the pairing code shown on the master.
+Afterwards, each call between Macs (`/cluster/*`) is signed with this secret (HMAC-SHA256, timestamp window).
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ CODE_TTL_S = 600
 MAX_FAILURES = 5
 SIGNATURE_WINDOW_S = 300
 
-# Groupe 14 de la RFC 3526 : premier de 2048 bits (premier de Sophie Germain), generateur 2.
+# RFC 3526 group 14: 2048-bit prime (Sophie Germain prime), generator 2.
 _RFC3526_GROUP14 = (
     "FFFFFFFF FFFFFFFF C90FDAA2 2168C234 C4C6628B 80DC1CD1 "
     "29024E08 8A67CC74 020BBEA6 3B139B22 514A0879 8E3404DD "
@@ -42,15 +42,15 @@ SECRET_BYTES = 32
 
 _PUBLIC_RE = re.compile(r"(?:0x)?[0-9a-fA-F]+")
 _TIMESTAMP_RE = re.compile(r"[0-9]+")
-_SECRET_RE = re.compile(r"[0-9a-fA-F]{64}")  # SECRET_BYTES * 2 caracteres hexadecimaux
+_SECRET_RE = re.compile(r"[0-9a-fA-F]{64}")  # SECRET_BYTES * 2 hexadecimal characters
 
 
 class JoinFailed(Exception):
-    """L'appairage a echoue (reseau, refus du master, preuve invalide). Renvoyee en 502."""
+    """Pairing failed (network, master refusal, invalid proof). Returned as 502."""
 
 
 class Pairing:
-    """Code d'appairage unique, a usage unique, valable `CODE_TTL_S` secondes. Sur, entre threads."""
+    """Single-use pairing code, valid for `CODE_TTL_S` seconds. Thread-safe."""
 
     def __init__(self, now: Callable[[], float] = time.time):
         self._now = now
@@ -81,7 +81,7 @@ class Pairing:
             return self._expires_at
 
     def new_code(self) -> str:
-        """Tire un code de 8 chiffres. Remplace le precedent et remet le compteur d'echecs a zero."""
+        """Draws an 8-digit code. Replaces the previous one and resets the failure counter to zero."""
         code = f"{secrets.randbelow(10**8):08d}"
         with self._lock:
             self._code = code
@@ -90,13 +90,14 @@ class Pairing:
         return code
 
     def active_code(self) -> str | None:
-        """Le code actif, ou None s'il n'y en a pas (aucun, expire, consomme ou invalide)."""
+        """The active code, or None if there is none (none, expired, consumed or invalidated)."""
         with self._lock:
             self._expire_locked()
             return self._code
 
     def check(self, code: str) -> bool:
-        """Vrai si `code` est le code actif. Un echec compte ; au `MAX_FAILURES`-ieme, le code tombe."""
+        """True if `code` is the active code. A failure counts; on the `MAX_FAILURES`-th, the code is
+        dropped."""
         with self._lock:
             self._expire_locked()
             if self._code is None:
@@ -109,7 +110,7 @@ class Pairing:
             return False
 
     def record_failure(self) -> None:
-        """Compte un echec de preuve contre le code actif. Invalide le code au `MAX_FAILURES`-ieme."""
+        """Counts a proof failure against the active code. Invalidates the code on the `MAX_FAILURES`-th."""
         with self._lock:
             self._expire_locked()
             if self._code is None:
@@ -119,7 +120,7 @@ class Pairing:
                 self._invalidate_locked()
 
     def consume(self) -> None:
-        """Usage unique : invalide le code. Appele quand un appairage aboutit."""
+        """Single use: invalidates the code. Called when a pairing succeeds."""
         with self._lock:
             self._invalidate_locked()
 
@@ -128,32 +129,32 @@ class Pairing:
 
 
 def dh_keypair() -> tuple[int, int]:
-    """Rend (privee, publique). La privee fait exactement 256 bits, tiree par `secrets`."""
+    """Returns (private, public). The private key is exactly 256 bits, drawn by `secrets`."""
     private = secrets.randbits(DH_PRIVATE_BITS) | (1 << (DH_PRIVATE_BITS - 1))
     return private, pow(G, private, P)
 
 
 def parse_public(text: str) -> int:
-    """Decode une cle publique DH en hexadecimal (prefixe 0x accepte). Leve ValueError si invalide."""
+    """Decodes a DH public key from hexadecimal (0x prefix accepted). Raises ValueError if invalid."""
     if not isinstance(text, str) or _PUBLIC_RE.fullmatch(text) is None:
-        raise ValueError("clé publique DH : hexadécimal attendu")
+        raise ValueError("DH public key: hexadecimal expected")
     value = int(text, 16)
     if not 2 <= value <= P - 2:
-        raise ValueError("clé publique DH hors de l'intervalle [2, P-2]")
+        raise ValueError("DH public key out of range [2, P-2]")
     return value
 
 
 def dh_shared(private: int, peer_public: int) -> bytes:
-    """Secret partage, en 256 octets gros-boutistes. Leve ValueError si `peer_public` est hors [2, P-2]."""
+    """Shared secret, as 256 big-endian bytes. Raises ValueError if `peer_public` is outside [2, P-2]."""
     if not isinstance(peer_public, int) or isinstance(peer_public, bool):
-        raise ValueError("clé publique DH : entier attendu")
+        raise ValueError("DH public key: integer expected")
     if not 2 <= peer_public <= P - 2:
-        raise ValueError("clé publique DH hors de l'intervalle [2, P-2]")
+        raise ValueError("DH public key out of range [2, P-2]")
     return pow(peer_public, private, P).to_bytes(256, "big")
 
 
 def session_key(shared: bytes, code: str, client_public: int, server_public: int) -> bytes:
-    """Cle de session : lie le secret DH, le code d'appairage et les deux cles publiques."""
+    """Session key: binds the DH secret, the pairing code and both public keys."""
     material = (
         b"odyssai-one-join\0"
         + shared
@@ -165,9 +166,9 @@ def session_key(shared: bytes, code: str, client_public: int, server_public: int
 
 
 def proof(key: bytes, role: str) -> str:
-    """Preuve de possession de la cle, par role : "client" ou "server"."""
+    """Proof of key possession, by role: "client" or "server"."""
     if role not in ("client", "server"):
-        raise ValueError(f"rôle de preuve inconnu : {role!r}")
+        raise ValueError(f"unknown proof role: {role!r}")
     return hmac.new(key, b"proof:" + role.encode("ascii"), hashlib.sha256).hexdigest()
 
 
@@ -176,31 +177,32 @@ def _seal_mask(key: bytes) -> bytes:
 
 
 def seal(key: bytes, secret_hex: str) -> str:
-    """Chiffre le secret (32 octets) par XOR avec un masque derive de la cle. Rend de l'hexadecimal."""
+    """Encrypts the secret (32 bytes) by XOR with a key-derived mask. Returns hexadecimal."""
     if not _SECRET_RE.fullmatch(secret_hex):
-        raise ValueError("secret de grappe : 64 caractères hexadécimaux attendus")
+        raise ValueError("cluster secret: 64 hexadecimal characters expected")
     raw = bytes.fromhex(secret_hex)
     return bytes(a ^ b for a, b in zip(raw, _seal_mask(key), strict=True)).hex()
 
 
 def unseal(key: bytes, sealed: str) -> str:
-    """Inverse de `seal`. Une autre cle rend un autre secret (sans erreur) : c'est la preuve qui protege."""
+    """Inverse of `seal`. A different key yields a different secret (no error): the proof is the
+    protection."""
     if not isinstance(sealed, str) or not _SECRET_RE.fullmatch(sealed):
-        raise ValueError("secret scellé : 64 caractères hexadécimaux attendus")
+        raise ValueError("sealed secret: 64 hexadecimal characters expected")
     raw = bytes.fromhex(sealed)
     return bytes(a ^ b for a, b in zip(raw, _seal_mask(key), strict=True)).hex()
 
 
 def new_secret() -> str:
-    """Secret de grappe : 32 octets aleatoires, en hexadecimal."""
+    """Cluster secret: 32 random bytes, in hexadecimal."""
     return secrets.token_hex(SECRET_BYTES)
 
 
-# --- signature des appels ---------------------------------------------------------------------------
+# --- call signing -----------------------------------------------------------------------------------
 
 
 def sign(secret: str, method: str, path: str, body: bytes, timestamp: int) -> str:
-    """HMAC-SHA256 hexadecimal de la requete. `path` inclut la chaine de requete telle qu'envoyee."""
+    """HMAC-SHA256 hex digest of the request. `path` includes the query string as sent."""
     key = bytes.fromhex(secret)
     message = f"{method.upper()}\n{path}\n{timestamp}\n{hashlib.sha256(body).hexdigest()}"
     return hmac.new(key, message.encode("utf-8"), hashlib.sha256).hexdigest()
@@ -216,7 +218,7 @@ def verify(
     now: float,
     window_s: int = SIGNATURE_WINDOW_S,
 ) -> bool:
-    """Vrai si la signature est valide et l'horodatage dans la fenetre. Ne leve jamais."""
+    """True if the signature is valid and the timestamp is within the window. Never raises."""
     try:
         if not secret or not timestamp_header or not signature_header:
             return False
@@ -238,7 +240,7 @@ def signed_request(
     body: bytes | None = None,
     now: float | None = None,
 ) -> urllib.request.Request:
-    """Requete prete a envoyer, signee avec `secret`. Le chemin signe est celui que `url` envoie."""
+    """Request ready to send, signed with `secret`. The signed path is the one `url` sends."""
     timestamp = int(time.time() if now is None else now)
     target = urllib.parse.urlsplit(url)
     path = target.path or "/"

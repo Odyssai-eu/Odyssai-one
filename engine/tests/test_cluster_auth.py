@@ -1,7 +1,7 @@
-"""Appairage Diffie-Hellman et signature des appels de grappe.
+"""Diffie-Hellman pairing and signing of cluster calls.
 
-Unitaires sur `one.cluster_auth`, puis bout en bout avec DEUX serveurs reels sur 127.0.0.1 (un master, un
-replica). Aucun test ne contacte Internet. Timeout de 5 s sur chaque requete HTTP.
+Unit tests on `one.cluster_auth`, then end to end with TWO real servers on 127.0.0.1 (one master, one
+replica). No test contacts the Internet. 5 s timeout on each HTTP request.
 """
 
 import http.client
@@ -36,7 +36,7 @@ TIMEOUT = 5
 NOW = 1_800_000_000.0
 SECRET_A = "a1" * 32
 SECRET_B = "b2" * 32
-KEY = "cle-de-test-0123456789"
+KEY = "test-key-0123456789"
 
 
 class Clock:
@@ -172,7 +172,7 @@ def test_proof_differs_between_client_and_server():
     key = session_key(b"\x03" * 256, "12345678", 5, 7)
     assert proof(key, "client") != proof(key, "server")
     with pytest.raises(ValueError):
-        proof(key, "autre")
+        proof(key, "other")
 
 
 def test_seal_round_trip_and_wrong_key_does_not_reveal_the_secret():
@@ -185,7 +185,7 @@ def test_seal_round_trip_and_wrong_key_does_not_reveal_the_secret():
     assert unseal(other, sealed) != secret
 
 
-# --- signature des appels ----------------------------------------------------------------------------
+# --- call signing ------------------------------------------------------------------------------------
 
 BODY = b'{"a": 1}'
 
@@ -249,7 +249,7 @@ def test_wrong_secret_is_refused_and_never_raises():
     ts = int(NOW)
     signature = sign(SECRET_B, "GET", "/cluster/ping", b"", ts)
     assert verify(SECRET_A, "GET", "/cluster/ping", b"", str(ts), signature, NOW) is False
-    assert verify("pas-du-hexa", "GET", "/cluster/ping", b"", str(ts), signature, NOW) is False
+    assert verify("not-hex", "GET", "/cluster/ping", b"", str(ts), signature, NOW) is False
     assert verify(None, "GET", "/cluster/ping", b"", str(ts), signature, NOW) is False
 
 
@@ -285,7 +285,7 @@ def test_valid_cluster_secret_is_loaded(tmp_path):
     assert len(load_config(path).cluster_secret) == 64
 
 
-# --- serveurs de test -----------------------------------------------------------------------------------
+# --- test servers ---------------------------------------------------------------------------------------
 
 
 def js(base: str, method: str, path: str, payload=None, headers=None) -> tuple[int, dict]:
@@ -296,7 +296,7 @@ def js(base: str, method: str, path: str, payload=None, headers=None) -> tuple[i
 
 
 def raw_call(base: str, method: str, path: str, data: bytes | None = None, headers=None):
-    """Requete HTTP reelle. Rend (statut, en-tetes en minuscules, corps texte)."""
+    """Real HTTP request. Returns (status, lowercase headers, text body)."""
     parts = urlsplit(base)
     conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=TIMEOUT)
     try:
@@ -321,7 +321,7 @@ def signed_headers(secret: str, method: str, url: str, body: bytes | None = None
 
 @pytest.fixture
 def recorded(monkeypatch):
-    """Enregistre les corps echanges par urllib pendant le test (requetes et reponses)."""
+    """Records the bodies exchanged by urllib during the test (requests and responses)."""
     bodies: list[bytes] = []
     original = urllib.request.urlopen
 
@@ -341,7 +341,7 @@ def master_url(base: str) -> str:
     return f"127.0.0.1:{urlsplit(base).port}"
 
 
-# --- bout en bout : appairage ----------------------------------------------------------------------------
+# --- end to end: pairing ---------------------------------------------------------------------------------
 
 
 def test_pairing_gives_both_nodes_the_same_secret_saved_on_disk(node):
@@ -420,7 +420,7 @@ def test_neither_the_code_nor_the_secret_appear_in_pairing_bodies(node, recorded
     code = js(mbase, "POST", "/admin/cluster/pairing-code")[1]["code"]
     assert js(rbase, "POST", "/admin/cluster/join", {"master": master_url(mbase), "code": code})[0] == 200
     secret = replica.config.cluster_secret
-    assert recorded, "aucun corps enregistre : le test n'observe rien"
+    assert recorded, "no body recorded: the test observes nothing"
     for raw in recorded:
         assert secret.encode() not in raw
         assert code.encode() not in raw
@@ -455,7 +455,7 @@ def test_admin_cluster_routes_refuse_non_loopback(node, monkeypatch):
     assert js(mbase, "POST", "/admin/cluster/join", {"master": "x:1", "code": "1"})[0] == 403
 
 
-# --- bout en bout : signature ----------------------------------------------------------------------------
+# --- end to end: signature ------------------------------------------------------------------------------
 
 
 def test_ping_needs_a_valid_signature(node):
@@ -494,7 +494,7 @@ def test_signed_post_with_altered_body_is_401_and_valid_one_passes(node):
     body = b'{"x": 1}'
     headers = signed_headers(SECRET_A, "POST", url, body=body)
     assert raw_call(base, "POST", "/cluster/echo", data=b'{"x": 2}', headers=headers)[0] == 401
-    # Signature valide : la route n'existe pas, donc 404 (la signature a passe).
+    # Valid signature: the route does not exist, so 404 (the signature passed).
     assert raw_call(base, "POST", "/cluster/echo", data=body, headers=headers)[0] == 404
 
 

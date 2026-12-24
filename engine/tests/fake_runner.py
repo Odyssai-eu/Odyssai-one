@@ -1,34 +1,34 @@
 #!/usr/bin/env python3
-"""Faux runner : parle le JSONL du runner pour les tests du superviseur.
+"""Fake runner: speaks the runner JSONL for supervisor tests.
 
 Usage: fake_runner.py MODE
-  ready      : annonce ready, attend les commandes, répond bye sur stop
-  nonjson    : affiche une ligne non JSON avant ready, puis ready
-  die        : écrit des lignes sur stderr et sort 1 sans ready
-  hang       : n'écrit rien et dort longuement (délai dépassé)
-  ignore     : ready, puis ignore stop et continue de dormir
-  slowbye    : ready, puis sur stop repond bye et met 0,5 s a sortir (destructeurs)
-  lateready  : annonce ready apres 0,3 s
-  drafter    : ready, avec "drafter": {"kind": "mtp"} (comme le runner mlx-vlm d'un modele a drafter)
-  embed      : ready avec {"kind": "embeddings", "dim": 4} ; chaque gen (champ input, liste de textes)
-               rend done avec un vecteur [float(len(texte)), 0.0, 0.0, 1.0] par texte, et
-               prompt_tokens = nombre total de mots. Un texte egal a "boom" rend error.
-  gen        : ready, puis traite les gen sans les sérialiser (requêtes en parallèle,
-               un `overlap` est écrit si un gen arrive pendant un autre). Champs de requête :
-               n_tokens (3), delay (0,02 s entre tokens), die_after (sortie après k tokens),
-               fail (erreur au lieu de générer ; un objet est fusionné dans l'événement error,
-               ex. {"status": 400, "code": ...} pour un refus du moteur), echo_tool_calls (recopié dans done),
-               prefill (k : k progress prefill avant les jetons), ntoks porte sur chaque token,
-               token_text (texte de chaque token, défaut "t<i>"), token_texts (liste, un texte
-               par token : prime sur token_text ; n_tokens vaut alors sa longueur par défaut),
-               prompt_tokens (7, recopié
-               dans done), echo_request (true : done porte "echo", la commande gen reçue sans
-               la clé cmd). Le done d'une génération terminée porte aussi "ntoks" (tokens émis).
-               Consignes par session_id : si session_id vaut "test:<json>", les champs du JSON
-               sont fusionnés dans la commande gen reçue, avant tout le reste. Permet à un test
-               HTTP de piloter le faux runner sans élargir la requête du serveur.
-               Chaque commande `cancel` reçue (mode gen) est tracée par
-               {"event":"got","cmd":"cancel","id":...}, pour qu'un test voie que l'annulation est arrivée.
+  ready      : announces ready, waits for commands, replies bye on stop
+  nonjson    : prints a non-JSON line before ready, then ready
+  die        : writes lines to stderr and exits 1 without ready
+  hang       : writes nothing and sleeps for a long time (timeout)
+  ignore     : ready, then ignores stop and keeps sleeping
+  slowbye    : ready, then on stop replies bye and takes 0.5 s to exit (destructors)
+  lateready  : announces ready after 0.3 s
+  drafter    : ready, with "drafter": {"kind": "mtp"} (like the mlx-vlm runner of a draft model)
+  embed      : ready with {"kind": "embeddings", "dim": 4}; each gen (input field, list of texts)
+               returns done with a vector [float(len(text)), 0.0, 0.0, 1.0] per text, and
+               prompt_tokens = total number of words. A text equal to "boom" returns error.
+  gen        : ready, then handles gen without serializing them (parallel requests,
+               an `overlap` is written if a gen arrives during another). Request fields:
+               n_tokens (3), delay (0.02 s between tokens), die_after (exit after k tokens),
+               fail (error instead of generating; an object is merged into the error event,
+               e.g. {"status": 400, "code": ...} for an engine refusal), echo_tool_calls (copied into done),
+               prefill (k: k prefill progress before the tokens), ntoks applies to each token,
+               token_text (text of each token, default "t<i>"), token_texts (list, one text
+               per token: takes precedence over token_text; n_tokens then defaults to its length),
+               prompt_tokens (7, copied
+               into done), echo_request (true: done carries "echo", the gen command received without
+               the cmd key). The done of a completed generation also carries "ntoks" (tokens emitted).
+               Per-session_id directives: if session_id is "test:<json>", the JSON fields
+               are merged into the gen command received, before everything else. Lets an HTTP test
+               drive the fake runner without widening the server request.
+               Each `cancel` command received (gen mode) is traced by
+               {"event":"got","cmd":"cancel","id":...}, so a test can see that the cancellation arrived.
 """
 
 import json
@@ -49,7 +49,7 @@ def run_job(cmd, flag, jobs, jobs_lock):
     rid = cmd.get("id")
 
     def finish(event):
-        # Retire le job AVANT d'annoncer le terminal : le gen suivant ne doit pas voir un faux overlap.
+        # Remove the job BEFORE announcing the terminal event: the next gen must not see a fake overlap.
         with jobs_lock:
             jobs.pop(rid, None)
         emit(event)
@@ -63,7 +63,7 @@ def run_job(cmd, flag, jobs, jobs_lock):
     delay = cmd.get("delay", 0.02)
     die_after = cmd.get("die_after")
     emitted = 0
-    # `prefill` : k evenements de preremplissage (processed 1..k sur total k) avant le premier jeton.
+    # `prefill`: k prefill events (processed 1..k out of total k) before the first token.
     prefill = cmd.get("prefill")
     if prefill:
         for k in range(1, int(prefill) + 1):
@@ -101,18 +101,18 @@ def run_job(cmd, flag, jobs, jobs_lock):
 
 
 def apply_test_directives(cmd):
-    """Fusionne les consignes de test portées par session_id ("test:<json>") dans la commande gen."""
+    """Merges the test directives carried by session_id ("test:<json>") into the gen command."""
     sid = cmd.get("session_id")
     if isinstance(sid, str) and sid.startswith("test:"):
         try:
             cmd.update(json.loads(sid[len("test:") :]))
         except ValueError:
-            pass  # consigne illisible : la commande part telle quelle
+            pass  # unreadable directive: the command goes out as is
     return cmd
 
 
 def serve_gen():
-    jobs = {}  # id -> threading.Event d'annulation, pour les requetes en cours
+    jobs = {}  # id -> threading.Event for cancellation, for in-flight requests
     jobs_lock = threading.Lock()
     for line in sys.stdin:
         try:
@@ -154,27 +154,27 @@ def serve_embed():
             emit({"event": "bye"})
             return
         if kind == "gen":
-            textes = cmd.get("input") or []
+            text_list = cmd.get("input") or []
             rid = cmd.get("id")
-            if "boom" in textes:
+            if "boom" in text_list:
                 emit({"event": "error", "id": rid, "error": "boom"})
                 continue
-            vecteurs = [[float(len(t)), 0.0, 0.0, 1.0] for t in textes]
-            mots = sum(len(t.split()) for t in textes)
-            emit({"event": "done", "id": rid, "embeddings": vecteurs, "prompt_tokens": mots})
+            vectors = [[float(len(t)), 0.0, 0.0, 1.0] for t in text_list]
+            words = sum(len(t.split()) for t in text_list)
+            emit({"event": "done", "id": rid, "embeddings": vectors, "prompt_tokens": words})
 
 
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else "ready"
     if mode == "die":
         for i in range(30):
-            print(f"faux runner erreur {i}", file=sys.stderr, flush=True)
+            print(f"fake runner error {i}", file=sys.stderr, flush=True)
         sys.exit(1)
     if mode == "hang":
         time.sleep(60)
         return
     if mode == "nonjson":
-        print("ligne non JSON qui n'est pas un evenement", flush=True)
+        print("non-JSON line that is not an event", flush=True)
     if mode == "lateready":
         time.sleep(0.3)
     ready = {"event": "ready", "pid": 1234}
@@ -190,7 +190,7 @@ def main():
         serve_embed()
         return
     if mode == "ignore":
-        # Ignore stop : reste vivant jusqu'à ce que le superviseur tue le processus
+        # Ignores stop: stays alive until the supervisor kills the process
         while True:
             time.sleep(0.5)
     for line in sys.stdin:
@@ -204,7 +204,7 @@ def main():
                 time.sleep(0.5)
             return
         if cmd.get("cmd") == "gen":
-            emit({"event": "token", "id": cmd.get("id"), "text": "salut"})
+            emit({"event": "token", "id": cmd.get("id"), "text": "hello"})
             emit({"event": "done", "id": cmd.get("id"), "finish_reason": "stop"})
 
 

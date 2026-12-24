@@ -1,22 +1,22 @@
 import OneKit
 import SwiftUI
 
-/// Valeurs affichées par la section « Réglages ». Aucune référence à un objet observable.
+/// Values displayed by the "Settings" section. No reference to an observable object.
 public struct SettingsPanel: Sendable, Equatable {
     public var launchAtLogin: LoginItemStatus
     public var autoload: Bool
-    /// Lot continu ; faux tant que le moteur ne l'a pas rendu.
+    /// Continuous batching; false until the engine has returned it.
     public var batch: Bool
-    /// Vrai quand un modèle est chargé : le lot ne peut pas changer.
+    /// True when a model is loaded: batching cannot change.
     public var batchLocked: Bool
     public var published: Bool
-    /// Dossier des modèles ; nil tant que le moteur ne l'a pas rendu.
+    /// Models folder; nil until the engine has returned it.
     public var modelsDir: String?
-    /// Clé d'API en clair, nil quand il n'y en a pas.
+    /// Plaintext API key, nil when there is none.
     public var apiKey: String?
     public var needsRestart: Bool
     public var lastError: String?
-    /// Le serveur ne répond pas à la dernière lecture.
+    /// The server does not respond to the last read.
     public var isUnreachable: Bool
 
     public init(
@@ -44,7 +44,7 @@ public struct SettingsPanel: Sendable, Equatable {
     }
 }
 
-/// Contenu de la confirmation de renouvellement de la clé, tel qu'une alerte native la présente.
+/// Content of the key renewal confirmation, as a native alert presents it.
 public struct RenewKeyConfirmView: View {
     public let onCancel: () -> Void
     public let onRenew: () -> Void
@@ -80,24 +80,24 @@ public struct RenewKeyConfirmView: View {
     }
 }
 
-/// Section « Réglages » du tableau de bord, toujours visible. Chaque interrupteur reflète la valeur reçue, jamais un état local.
+/// "Settings" section of the dashboard, always visible. Each switch reflects the received value, never local state.
 struct SettingsSection: View {
     let panel: SettingsPanel
-    /// Choix de langue affiché, et son changement : c'est un réglage de l'app, pas du moteur.
+    /// Displayed language choice, and its change: this is an app setting, not an engine one.
     let language: Language
     let onLanguage: (Language) -> Void
-    /// Affiche le bandeau de redémarrage ici (faux quand la grappe l'affiche déjà).
+    /// Shows the restart banner here (false when the cluster already shows it).
     let showRestart: Bool
     let onLaunchAtLogin: (Bool) -> Void
     let onAutoload: (Bool) -> Void
     let onBatch: (Bool) -> Void
     let onChooseModelsDir: () -> Void
     let onPublish: (Bool) -> Void
-    /// « Générer » : tire une nouvelle clé (confirmée ici si une clé existe déjà).
+    /// "Generate": draws a new key (confirmed here if a key already exists).
     let onRenewKey: () -> Void
-    /// « Coller… » puis « Enregistrer » : la clé saisie, rognée par l'appelant.
+    /// "Paste…" then "Save": the entered key, trimmed by the caller.
     let onPasteKey: (String) -> Void
-    /// « Aucune » après confirmation : efface la clé.
+    /// "None" after confirmation: clears the key.
     let onClearKey: () -> Void
     let onRestart: () -> Void
     let licensesAvailable: Bool
@@ -198,7 +198,7 @@ struct SettingsSection: View {
         }
     }
 
-    /// Envoie la clé collée (rognée) puis referme le champ. Un texte vide ne part pas.
+    /// Sends the pasted key (trimmed) then closes the field. Empty text is not sent.
     private func savePasted() {
         let key = pastedKey.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else {
@@ -209,7 +209,7 @@ struct SettingsSection: View {
         pasting = false
     }
 
-    /// Choix de la langue de l'interface : « Système », « Français » ou « English ».
+    /// Interface language choice: "System", "Français" or "English".
     private var languageRow: some View {
         HStack(spacing: 8) {
             Text(Copy.languageTitle)
@@ -244,7 +244,7 @@ struct SettingsSection: View {
         }
     }
 
-    /// Libellé, puis chemin tronqué au milieu et « Choisir… » sur la ligne suivante.
+    /// Label, then path truncated in the middle and "Choose…" on the next line.
     private var modelsDirRow: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(Copy.modelsFolder)
@@ -264,8 +264,8 @@ struct SettingsSection: View {
         }
     }
 
-    /// Clé masquée, œil, copie ; sur la seconde ligne : Aucune, Coller…, Générer. « Coller… » ouvre un champ
-    /// sous la ligne. Publié sans clé : un avertissement.
+    /// Masked key, eye, copy; on the second line: None, Paste…, Generate. "Paste…" opens a field
+    /// below the line. Published without a key: a warning.
     private var keyRows: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .center, spacing: 8) {
@@ -342,8 +342,8 @@ struct SettingsSection: View {
     }
 }
 
-/// Tout en bas de « Réglages » : liens vers les licences tierces et le code source (AGPL v3).
-/// « Licences » est désactivé tant que le fichier THIRD-PARTY-LICENSES.txt n'est pas dans l'app.
+/// At the very bottom of "Settings": links to third-party licenses and the source code (AGPL v3).
+/// "Licenses" is disabled as long as the THIRD-PARTY-LICENSES.txt file is not in the app.
 struct LegalRow: View {
     let licensesAvailable: Bool
     let onOpenLicenses: () -> Void
@@ -372,7 +372,7 @@ struct LegalRow: View {
     }
 }
 
-/// Une ligne « libellé — interrupteur natif », interrupteur aligné à droite. Reflète `isOn`.
+/// A "label — native switch" row, switch aligned to the right. Reflects `isOn`.
 struct SettingToggle: View {
     let title: String
     let isOn: Bool

@@ -1,34 +1,34 @@
 # ERNIE-5.5-Flash-Preview -- `model_type: ernie5_5_moe` (280B-A14B).
 #
-# Port OdyssAI (2026-11-29). Pas de reference transformers (PR #50812 fermee).
-# Sources de la semantique, lues dans le code :
+# OdyssAI port (2026-11-29). No transformers reference (PR #50812 closed).
+# Sources of the semantics, read in the code:
 #   - vLLM-ERNIE ba322a5 (src/vllm_ernie/models/ernie5_5/nvidia/{attention,moe,model}.py)
-#     au-dessus de vLLM 0.32.0 (vllm/models/deepseek_v4/{attention,compressor}.py) ;
+#     on top of vLLM 0.32.0 (vllm/models/deepseek_v4/{attention,compressor}.py);
 #   - SGLang c8bade9 (python/sglang/srt/models/ernie55.py) ;
-#   - fonctions de reference torch des tests Baidu (tests/models/ernie5_5/test_mhc.py,
-#     test_multimax.py) et vllm/model_executor/kernels/mhc/torch.py.
+#   - torch reference functions from the Baidu tests (tests/models/ernie5_5/test_mhc.py,
+#     test_multimax.py) and vllm/model_executor/kernels/mhc/torch.py.
 #
-# Les couches HCA (37 sur 43, ratio 128) sont l'attention DeepSeek-V4 a compression 128
-# (vLLM : Ernie5_5HCAAttentionMixin sur DeepseekV4Attention) ; on reprend donc les pieces
-# de deepseek_v4.py (RoPE YaRN, Compressor avec APE, PoolingCache, noyau sinkhorn), plus
-# les ajouts ERNIE : porte de sortie sigmoid(o_gate(qr)) avant wo_b, melange de tetes VHA
-# (I + V U^T) avant la RoPE inverse. Les 6 couches MLA-DSA (compress_ratio -2) suivent le
-# MLA de deepseek_v32 avec : sink d'attention (softmax_offset), meme porte et VHA sur la
-# sortie des tetes, et un indexeur qui ne note que les tokens plus vieux que la fenetre
-# glissante de 128, dont le top-2048 est fusionne avec cette fenetre (merge_swa_topk).
+# The HCA layers (37 out of 43, ratio 128) are DeepSeek-V4 attention with 128 compression
+# (vLLM: Ernie5_5HCAAttentionMixin on DeepseekV4Attention); we therefore reuse the pieces
+# from deepseek_v4.py (YaRN RoPE, Compressor with APE, PoolingCache, sinkhorn kernel), plus
+# the ERNIE additions: output gate sigmoid(o_gate(qr)) before wo_b, VHA head mixing
+# (I + V U^T) before the inverse RoPE. The 6 MLA-DSA layers (compress_ratio -2) follow
+# deepseek_v32 MLA with: attention sink (softmax_offset), same gate and VHA on the
+# head output, and an indexer that only scores tokens older than the 128 sliding
+# window, whose top-2048 is merged with that window (merge_swa_topk).
 #
-# Ecarts ERNIE vs DeepSeek-V4 hors attention :
-#   - mHC : facteur RMS 1 / (sqrt(mean(x^2)) + eps), eps HORS de la racine (test_mhc.py) ;
-#   - activation SiTU : beta*tanh(g/beta)*sigmoid(g) * lbeta*tanh(u/lbeta), en fp32 ;
-#   - MoE latent : fc1_latent_proj -> experts (espace 2048) -> combine -> latent_norm ->
-#     fc2_latent_proj ; l'expert partage lit l'etat cache d'origine ;
-#   - routage : sigmoid(l0) + sigmoid(l1) (deux routeurs), top-k sur score + biais,
-#     renormalisation, x echelle apprise par expert (le scalaire 3.0 ne sert pas) ;
-#   - tete : logits fp32 puis multimax.
+# ERNIE vs DeepSeek-V4 differences outside attention:
+#   - mHC: RMS factor 1 / (sqrt(mean(x^2)) + eps), eps OUTSIDE the root (test_mhc.py);
+#   - SiTU activation: beta*tanh(g/beta)*sigmoid(g) * lbeta*tanh(u/lbeta), in fp32;
+#   - latent MoE: fc1_latent_proj -> experts (2048 space) -> combine -> latent_norm ->
+#     fc2_latent_proj; the shared expert reads the original hidden state;
+#   - routing: sigmoid(l0) + sigmoid(l1) (two routers), top-k on score + bias,
+#     renormalization, x learned per-expert scale (the 3.0 scalar is not used);
+#   - head: fp32 logits then multimax.
 #
-# Hors v1 : DSpark (`model.mtp.*`), routage de tetes FlashIndexer (pas de poids), TP/PP.
-# Les poids attendus sont ceux ecrits par le dispatcher mlxconvert `ernie5_5_moe`
-# (noms DeepSeek-V4 : attn/ffn/attn_hc/ffn_hc/hc_head).
+# Out of v1: DSpark (`model.mtp.*`), FlashIndexer head routing (no weights), TP/PP.
+# The expected weights are those written by the mlxconvert dispatcher `ernie5_5_moe`
+# (DeepSeek-V4 names: attn/ffn/attn_hc/ffn_hc/hc_head).
 
 from dataclasses import dataclass, field
 from functools import partial

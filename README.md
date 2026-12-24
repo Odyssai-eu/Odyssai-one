@@ -1,143 +1,148 @@
+<img src="assets/AppIcon-1024.png" width="128" alt="Odyssai-one icon">
+
 # Odyssai-one
 
-Moteur d'inference MLX pour Mac, livre comme une app menu bar. Chaque Mac porte le modele entier. On installe
-le dmg, on choisit un mode et un modele, l'app publie un endpoint compatible OpenAI et Anthropic. Plusieurs
-Macs peuvent servir le meme modele derriere une seule adresse.
+An MLX inference engine for the Mac, as a menu bar app. Pick a mode and a model, and the app serves an endpoint
+compatible with the OpenAI and Anthropic APIs. Several Macs can serve the same model behind one address.
 
-Odyssai-one ne decoupe pas un modele entre plusieurs Macs. Son predecesseur OdyssAI-X le faisait ; il est
-archive, et Odyssai-one le remplace.
+<img src="assets/overview.png" width="800" alt="Odyssai-one, Overview tab: a model loaded and its live activity">
 
-## Installer
+Each Mac holds the whole model: Odyssai-one does not split a model across Macs. Its predecessor, OdyssAI-X, did;
+it is archived, and Odyssai-one replaces it.
 
-Il faut macOS 14 ou plus recent, sur Apple Silicon. Ouvrir le dmg signe et notarise, puis glisser l'app dans
-Applications. Python, MLX, mlx-lm et mlx-vlm sont dans l'app. Seuls les moteurs externes (Splash, fermion)
-s'installent a part, pour les modeles qui en ont besoin.
+## Install
+
+Requires macOS 14 or later on Apple silicon.
+
+Download the notarized `Odyssai-one-<version>.dmg` from the
+[latest release](https://github.com/Odyssai-eu/Odyssai-one/releases/latest) and drag **Odyssai-one** to
+Applications. Python, MLX, mlx-lm and mlx-vlm are inside the app. Only the external engines (Splash, fermion) are
+installed separately, for the models that need them.
 
 ## Modes
 
-| Mode | Ce que fait le Mac |
+| Mode | What the Mac does |
 |---|---|
-| normal | charge un modele et le sert |
-| replica | plusieurs Macs servent le meme modele derriere un Mac master, qui leur copie le modele |
-| decision | sert un modele de decision (classement, routage) |
+| normal | loads a model and serves it |
+| replica | several Macs serve the same model behind a master, which copies the model to them |
+| decision | serves a decision model (classification, routing) |
 
 ### Replica
 
-Activer le mode Replica sur chaque Mac, un seul en master. Le master affiche un code d'appairage de 8 chiffres,
-a saisir sur les autres ; les Macs se trouvent par Bonjour sur le reseau local. Charger un modele sur le master
-suffit : il l'envoie aux replicas, qui le chargent. Les clients n'appellent que l'adresse du master, qui
-repartit les requetes entre les Macs prets.
+Turn on Replica mode on each Mac, with a single master. The master shows an 8-digit pairing code to enter on the
+others; the Macs find each other over Bonjour on the local network. Loading a model on the master is enough: it
+sends the model to the replicas, which load it. Clients only call the master, which spreads the requests over the
+Macs that are ready.
 
-## Modeles
+## Models
 
-Pas de catalogue ni de telechargement depuis Hugging Face : l'app sert les modeles presents dans un dossier.
-Les modeles se posent dans `~/odyssai-one/models` (ou `<ODYSSAI_ONE_HOME>/models` si la variable est definie),
-un dossier par modele ou un dossier par editeur. Le dossier se change dans les reglages, sans redemarrage ; il
-est cree s'il manque. En mode replica, un Mac recoit le modele de son master, au lieu de le telecharger.
+There is no catalogue and no download from Hugging Face: the app serves the models it finds in a folder,
+`~/odyssai-one/models` by default (or `<ODYSSAI_ONE_HOME>/models` when that variable is set), with one folder per
+model or per publisher. The folder can be changed in the settings without a restart, and is created if missing. In
+replica mode, a Mac receives the model from its master.
 
-Le contenu du dossier decide du moteur, sans reglage :
+The content of the model folder decides which engine runs it, with nothing to set:
 
-| Modele | Moteur | Requetes a la fois par Mac |
+| Model | Engine | Requests at once per Mac |
 |---|---|---|
-| texte, format MLX | mlx-lm | 1, ou 8 avec le reglage « Lot continu » |
-| lit les images, ou contient un `drafter/` | mlx-vlm | 1 |
-| pris en charge par Splash, si Splash est installe (voir plus bas) | Splash (externe) | 4, ou la valeur de `splash.json` |
-| Neutrino-2 | fermion (externe) | 1 |
-| embeddings | processus a part, a cote du modele de conversation | |
+| text, MLX format | mlx-lm | 1, or 8 with the "Continuous batching" setting |
+| reads images, or has a `drafter/` | mlx-vlm | 1 |
+| supported by Splash, when Splash is installed (see below) | Splash (external) | 4, or the value in `splash.json` |
+| Neutrino-2 | fermion (external) | 1 |
+| embeddings | a separate process, next to the chat model | |
 
-Avec « Lot continu », mlx-lm sert aussi les modeles a images ou a drafter, sans les images ni le drafter. Un
-modele que mlx-lm ne connait pas ignore ce reglage.
+With "Continuous batching", mlx-lm also serves models with images or a drafter, without the images or the drafter.
+A model that mlx-lm does not know ignores this setting.
 
 ### Splash
 
-Quand `splash` est installe, un modele passe par lui si sa famille est prise en charge et si son brouillon
-DFlash2 est sur le disque, ou si son `splash.json` designe un modele du Hub. Sinon, il reste sur les moteurs de
-l'app. `ODYSSAI_ONE_SPLASH` donne un chemin explicite au lanceur, ou `off` pour le desactiver. Un fichier `splash.json` dans le dossier du modele
-regle le service, par exemple :
+When `splash` is installed, a model goes through it if its family is supported and its DFlash2 draft is on disk, or
+if its `splash.json` names a Hub model. Otherwise it stays on the engines inside the app. `ODYSSAI_ONE_SPLASH` gives
+an explicit path to the launcher, or `off` to disable it. A `splash.json` file in the model folder sets how it is
+served, for example:
 
 ```json
 {"model": "OWNER/REPO:VARIANT", "serve": ["--max-context", "47K"]}
 ```
 
-`model` est facultatif : il designe un modele du Hub deja present dans le cache Hugging Face du Mac, servi a la
-place des poids du dossier.
+`model` is optional: it names a Hub model already in the Mac's Hugging Face cache, served instead of the weights in
+the folder.
 
-### Neutrino-2 (moteur fermion)
+### Neutrino-2
 
-Neutrino-2 n'utilise pas le runner MLX : il est servi par le moteur externe `fermion` (paquet fermion-research).
-Sur chaque Mac qui le sert :
+**Powered by Neutrino, Fermion Research**
+
+Neutrino-2 is served by the external `fermion` engine. On each Mac that serves it:
 
 ```sh
 uv tool install fermion-research
 ```
 
-Verifie avec la version 0.3.29. Sans `fermion`, le chargement est refuse (`neutrino_engine_missing`).
-`ODYSSAI_ONE_FERMION` donne un chemin explicite au lanceur, ou `off` pour le desactiver. Dossier attendu :
+Tested with version 0.3.29. Without `fermion`, the load is refused (`neutrino_engine_missing`).
+`ODYSSAI_ONE_FERMION` gives an explicit path to the launcher, or `off` to disable it. Expected folder:
 
 ```text
-neutrino-2/                              (ou editeur/neutrino-2/)
+neutrino-2/                              (or publisher/neutrino-2/)
   config.json                            "model_type": "neutrino2"
   neutrino-2-mac.weights
-  drafter/                               facultatif
-    neutrino-2-draft-mac-v4.weights      (ou neutrino-2-draft-mac.weights)
+  drafter/                               optional
+    neutrino-2-draft-mac-v4.weights      (or neutrino-2-draft-mac.weights)
     config.json
 ```
 
-Sans brouillon, `fermion` tourne sans speculation. Une requete a la fois par Mac ; le mode lot ne s'applique
-pas a Neutrino-2. Licence (Fermion Community License 1.1) : la mention exacte
-`Powered by Neutrino, Fermion Research` accompagne le modele.
+Without the draft, `fermion` runs without speculative decoding. Neither the engine nor the weights ship with
+Odyssai-one. They are under the Fermion Community License 1.1, which requires the credit above; the app shows it
+whenever Neutrino-2 is loaded.
 
 ## API
 
-Port 8686 par defaut. L'app n'ecoute que sur ce Mac, sauf si on active « Publier sur le reseau local » ou le
-mode Replica.
+Port 8686 by default. The app listens on this Mac only, unless "Publish on the local network" or Replica mode is on.
 
-| Route | Usage |
+| Route | Use |
 |---|---|
-| `POST /v1/chat/completions` | conversation, format OpenAI |
-| `POST /v1/messages` | conversation, format Anthropic |
+| `POST /v1/chat/completions` | chat, OpenAI format |
+| `POST /v1/messages` | chat, Anthropic format |
 | `POST /v1/embeddings` | embeddings |
-| `POST /v1/systemone`, `POST /v1/evaluate` | mode decision |
-| `GET /v1/models`, `GET /v1/status`, `GET /health` | modele servi et etat |
+| `POST /v1/systemone`, `POST /v1/evaluate` | decision mode |
+| `GET /v1/models`, `GET /v1/status`, `GET /health` | served model and state |
 
 ```sh
 curl http://localhost:8686/v1/chat/completions -H 'Content-Type: application/json' \
-  -d '{"model": "FermionResearch/Neutrino-2", "messages": [{"role": "user", "content": "Bonjour"}]}'
+  -d '{"model": "FermionResearch/Neutrino-2", "messages": [{"role": "user", "content": "Hello"}]}'
 ```
 
-Une cle d'API, si elle est definie, protege les routes `/v1/*`. Les routes `/admin/*` (charger, decharger,
-regler) ne repondent que depuis le Mac lui-meme.
+An API key, when set, protects the `/v1/*` routes. The `/admin/*` routes (load, unload, settings) only answer from
+the Mac itself.
 
-## Arborescence
+## Source tree
 
-| Chemin | Contenu |
+| Path | Content |
 |---|---|
-| `engine/vendor/` | coeur moteur : runner mlx-lm, balises think, amenagements de modeles, serveur de decision. Repris d'OdyssAI-X le 2026-11-30, se corrige et se teste ici |
-| `engine/one/` | code propre a Odyssai-one : superviseur du runner, serveur HTTP, replica, ponts vers Splash et fermion |
-| `engine/tests/` | tests pytest, sans chargement de modele |
-| `app/` | app menu bar Swift |
-| `scripts/` | build de l'app, dmg, licences |
+| `engine/vendor/` | engine core: mlx-lm runner, think tags, model adaptations, decision server. Taken from OdyssAI-X on 2026-11-30, now maintained here |
+| `engine/one/` | Odyssai-one's own code: runner supervisor, HTTP server, replica mode, bridges to Splash and fermion |
+| `engine/tests/` | pytest tests; none of them loads a model |
+| `app/` | Swift menu bar app |
+| `scripts/` | app build, dmg, licenses |
 
-## Controles
+## Checks
 
 ```sh
 uv sync --group dev
 uv run ruff check .
 uv run ruff format --check .
 uv run pytest -q
+swift test --package-path app
 ```
 
-Aucun test ne charge un modele.
-
-## Construire
+## Build
 
 ```sh
 scripts/build_app.sh      # dist/Odyssai-one.app
-scripts/package_dmg.sh    # dmg signe et notarise
+scripts/package_dmg.sh    # signed and notarized dmg
 ```
 
-La version est dans `VERSION` ; le numero de build augmente a chaque construction.
+The version is in `VERSION`; the build number goes up with each build.
 
-## Licence
+## License
 
-AGPL v3 : voir `LICENSE` et `NOTICE`. Les moteurs externes et les modeles gardent leurs propres licences.
+AGPL v3: see `LICENSE` and `NOTICE`. External engines and models keep their own licenses.

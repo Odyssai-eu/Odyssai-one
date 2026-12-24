@@ -1,16 +1,18 @@
-"""Telechargement des fichiers d'un modele dans `models_dir`. Bibliotheque standard seule.
+"""Downloading a model's files into `models_dir`. Standard library only.
 
-Un telechargement a la fois. Les fichiers arrivent dans `<id>.partial/`, qui devient `<id>` quand tous
-sont verifies (taille et sha256). Reprise par `Range` pour les fichiers coupes.
+One download at a time. Files arrive in `<id>.partial/`, which becomes `<id>` once all
+are verified (size and sha256). Resume via `Range` for interrupted files.
 
-`start` rend la main sans rien hacher : le controle de place se fait sur les tailles seulement, puis le
-thread verifie les fichiers deja presents (etat `verifying`), et ne passe a `running` qu'au premier fichier a
-telecharger. Aucune exception ne sort du thread : tout echec finit dans l'etat `error`, et une annulation dans
-l'etat `cancelled`.
+`start` returns without hashing anything: the space check is based on sizes only, then the
+thread verifies the files already present (state `verifying`), and only switches to `running` at the first
+file to
+download. No exception escapes the thread: every failure ends in the `error` state, and a cancellation in
+the `cancelled` state.
 
-Le moteur sert a la synchronisation depuis le master (`sync_replica`). Les options de `start` portent ce qui
-varie : l'URL de chaque fichier, l'ouverture de la requete (signature), l'origine ecrite a la fin, le nombre
-de nouvelles tentatives sur erreur reseau, et le dossier installe a reutiliser (`reuse`).
+The engine uses it for synchronization from the master (`sync_replica`). The options of `start` carry what
+varies: the URL of each file, the opening of the request (signature), the origin written at the end, the
+number
+of retries on network error, and the installed folder to reuse (`reuse`).
 """
 
 from __future__ import annotations
@@ -28,35 +30,35 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
 
-# `sha256_file`, `HashCancelled` et `ORIGIN_NAME` vivent dans `models`. L'origine documente le
-# telechargement, sans confiance.
+# `sha256_file`, `HashCancelled` and `ORIGIN_NAME` live in `models`. The origin documents the
+# download, without trust.
 from one.models import ORIGIN_NAME, HashCancelled, sha256_file
 
-# Espace libre garde en plus des octets restants : le disque ne doit jamais tomber a zero.
+# Free space kept in addition to the remaining bytes: the disk must never drop to zero.
 MARGIN_BYTES = 2 * 1024**3
 PARTIAL_SUFFIX = ".partial"
-# Attente maximale entre deux tentatives sur erreur reseau.
+# Maximum wait between two retries on network error.
 RETRY_CAP_S = 30
 USER_AGENT = "odyssai-one"
-# Seules ces machines locales peuvent etre jointes en http (tests et developpement).
+# Only these local machines can be reached over http (tests and development).
 LOCAL_HOSTS = ("127.0.0.1", "localhost")
 
 
 class NotEnoughDisk(Exception):
-    """Pas assez de place. `needed_bytes` = octets restants + marge ; `free_bytes` = place libre."""
+    """Not enough space. `needed_bytes` = remaining bytes + margin; `free_bytes` = free space."""
 
     def __init__(self, needed_bytes: int, free_bytes: int):
-        super().__init__(f"espace disque insuffisant : {needed_bytes} o requis, {free_bytes} o libres")
+        super().__init__(f"insufficient disk space: {needed_bytes} B required, {free_bytes} B free")
         self.needed_bytes = needed_bytes
         self.free_bytes = free_bytes
 
 
 class DownloadBusy(Exception):
-    """Un telechargement tourne deja. Renvoyee en 409."""
+    """A download is already running. Returned as 409."""
 
 
 class _Halt(Exception):
-    """Arret d'un telechargement. `message` None : annulation ; sinon erreur (le message nomme le fichier)."""
+    """Halt of a download. `message` None: cancellation; otherwise error (the message names the file)."""
 
     def __init__(self, message: str | None):
         super().__init__(message or "annule")
@@ -64,12 +66,12 @@ class _Halt(Exception):
 
 
 class _Network(_Halt):
-    """Coupure reseau en cours de fichier : une nouvelle tentative (reprise par `Range`) est possible."""
+    """Network drop mid-file: a retry (resume via `Range`) is possible."""
 
 
 @dataclass(frozen=True)
 class _Source:
-    """Ce qui distingue une ouverture : URL des fichiers, requete, origine, tentatives."""
+    """What distinguishes an opening: file URLs, request, origin, retries."""
 
     url_for: Callable[[dict, str], str]
     open_url: Callable[[str, dict, float], Any] | None
@@ -78,7 +80,7 @@ class _Source:
 
 
 def allowed_url(url: str) -> bool:
-    """Vrai pour https, et pour http vers une machine locale seulement (tests et developpement)."""
+    """True for https, and for http to a local machine only (tests and development)."""
     parts = urlsplit(url)
     if parts.scheme == "https":
         return True
@@ -86,10 +88,10 @@ def allowed_url(url: str) -> bool:
 
 
 def file_url(entry: dict, path: str) -> str:
-    """URL d'un fichier : `base_url` de la source `url`, suivi du chemin. Chaque segment est encode."""
+    """URL of a file: `base_url` of the `url` source, followed by the path. Each segment is encoded."""
     source = entry["source"]
     if source.get("type") != "url":
-        raise ValueError(f"source non prise en charge : {source.get('type')!r} (attendu : url)")
+        raise ValueError(f"unsupported source: {source.get('type')!r} (expected: url)")
     quoted = "/".join(quote(segment) for segment in path.split("/"))
     return f"{source['base_url'].rstrip('/')}/{quoted}"
 
@@ -102,12 +104,12 @@ def _size_of(path: Path) -> int:
 
 
 def _is_size(path: Path, size: int) -> bool:
-    """Vrai si `path` est un fichier de taille exactement `size`. Ne lit pas son contenu."""
+    """True if `path` is a file of exactly `size` bytes. Does not read its content."""
     return path.is_file() and _size_of(path) == size
 
 
 def _link(source: Path, dest: Path) -> bool:
-    """Lien en dur de `source` vers `dest` (meme disque, pas de place prise). Faux si impossible."""
+    """Hard link from `source` to `dest` (same disk, no space used). False if impossible."""
     try:
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.unlink(missing_ok=True)
@@ -118,7 +120,7 @@ def _link(source: Path, dest: Path) -> bool:
 
 
 def _default_free(path: Path) -> int:
-    """Place libre du systeme de fichiers qui porte `path` (ou son plus proche parent existant)."""
+    """Free space of the filesystem holding `path` (or its nearest existing parent)."""
     probe = path
     while not probe.exists() and probe != probe.parent:
         probe = probe.parent
@@ -126,7 +128,7 @@ def _default_free(path: Path) -> int:
 
 
 class Downloads:
-    """Gestionnaire de telechargements. Sur entre threads : un seul actif, les etats sont proteges."""
+    """Download manager. Single-threaded: one active at a time, states are protected."""
 
     def __init__(
         self,
@@ -141,17 +143,17 @@ class Downloads:
         self.models_dir = models_dir
         self.timeout_s = timeout_s
         self.chunk_size = chunk_size
-        # Base de l'attente entre deux tentatives : min(2 ** n * retry_base_s, RETRY_CAP_S).
+        # Base of the wait between two attempts: min(2 ** n * retry_base_s, RETRY_CAP_S).
         self.retry_base_s = retry_base_s
-        # Hacheur des fichiers (verification et apres telechargement). None : `sha256_file`, interruptible
-        # entre deux blocs. Un hacheur injecte n'est appele qu'entre deux fichiers pour l'annulation.
+        # File hasher (verification and after download). None: `sha256_file`, interruptible
+        # between two blocks. An injected hasher is only called between two files for cancellation.
         self.hasher = hasher
         self._free_bytes = free_bytes or _default_free
-        # Appele avec le dossier installe et l'entree du modele, juste avant l'etat `done`.
+        # Called with the installed folder and the model entry, just before the `done` state.
         self._on_installed = on_installed
         self._lock = threading.Lock()
-        self._states: dict[str, dict] = {}  # ordre = du plus ancien au plus recent
-        self._active: str | None = None  # id du telechargement reserve ou en cours
+        self._states: dict[str, dict] = {}  # order = from oldest to most recent
+        self._active: str | None = None  # id of the reserved or in-progress download
         self._cancel: threading.Event | None = None
         self._thread: threading.Thread | None = None
 
@@ -159,19 +161,19 @@ class Downloads:
 
     @property
     def busy(self) -> bool:
-        """Vrai si un telechargement est reserve ou en cours, quel que soit son id."""
+        """True if a download is reserved or in progress, whatever its id."""
         with self._lock:
             return self._active is not None
 
     def set_models_dir(self, path: Path) -> None:
-        """Change le dossier des modeles, sans redemarrage. Leve `DownloadBusy` si un telechargement tourne.
+        """Changes the models folder, without restart. Raises `DownloadBusy` if a download is running.
 
-        Le controle et le changement se font sous le meme verrou que `start` : aucun transfert ne peut
-        demarrer entre les deux. Les transferts suivants ecrivent dans le nouveau dossier.
+        The check and the change happen under the same lock as `start`: no transfer can
+        start in between. Subsequent transfers write to the new folder.
         """
         with self._lock:
             if self._active is not None:
-                raise DownloadBusy(f"un téléchargement est déjà en cours : {self._active}")
+                raise DownloadBusy(f"a download is already in progress: {self._active}")
             self.models_dir = path
 
     def start(
@@ -185,27 +187,28 @@ class Downloads:
         reuse: Path | None = None,
         reuse_only: bool = False,
     ) -> dict:
-        """Lance le telechargement de `entry` (entree normalisee). Rend l'etat initial, `verifying`.
+        """Starts the download of `entry` (normalized entry). Returns the initial state, `verifying`.
 
-        Par defaut : URL de la source `url` (`file_url`), requete ouverte par `urllib`, origine `url`,
-        aucune nouvelle tentative. `open_url(url, headers, timeout)` rend la reponse : la synchro y signe
-        ses requetes. Avec `open_url`, le controle `allowed_url` n'est pas applique (la securite vient de
-        l'appelant). `retries` : nouvelles tentatives sur erreur reseau en cours de fichier ; une empreinte
-        fausse est alors retelechargee une fois depuis zero.
+        By default: URL of the `url` source (`file_url`), request opened by `urllib`, origin `url`,
+        no retry. `open_url(url, headers, timeout)` returns the response: sync signs
+        its requests there. With `open_url`, the `allowed_url` check is not applied (security comes from
+        the caller). `retries`: retries on network error mid-file; a wrong fingerprint is then
+        re-downloaded once from scratch.
 
-        `reuse` : dossier installe du meme id. Ses fichiers identiques au manifeste sont verifies dans le
-        thread puis relies (liens durs) dans `.partial`, sans telechargement. `reuse_only` : ce dossier ne
-        contient rien d'autre que le manifeste ; si tous ses fichiers sont identiques, rien n'est ecrit et
-        l'etat passe directement a `done`.
+        `reuse`: installed folder of the same id. Its files identical to the manifest are verified in the
+        thread then linked (hard links) into `.partial`, without downloading. `reuse_only`: this folder
+        contains nothing other than the manifest; if all its files are identical, nothing is written and
+        the state goes directly to `done`.
 
-        Leve `DownloadBusy` si un telechargement tourne, `NotEnoughDisk` si la place manque (controle sur les
-        tailles, synchrone, sans hachage). Rien n'est cree sur disque dans ces cas.
+        Raises `DownloadBusy` if a download is running, `NotEnoughDisk` if there is not enough space (checked
+        on
+        sizes, synchronously, without hashing). Nothing is created on disk in these cases.
         """
         model_id = entry["id"]
         source = _Source(url_for or file_url, open_url, origin, retries)
         with self._lock:
             if self._active is not None:
-                raise DownloadBusy(f"un téléchargement est déjà en cours : {self._active}")
+                raise DownloadBusy(f"a download is already in progress: {self._active}")
             self._active = model_id
             cancel = self._cancel = threading.Event()
         try:
@@ -236,7 +239,8 @@ class Downloads:
         return snapshot
 
     def cancel(self, model_id: str) -> bool:
-        """Demande l'arret du telechargement en cours de `model_id`. Faux si rien ne tourne pour lui."""
+        """Requests the stop of the download in progress for `model_id`. False if nothing is running for
+        it."""
         with self._lock:
             if self._active != model_id or self._cancel is None:
                 return False
@@ -248,7 +252,7 @@ class Downloads:
             return [dict(state) for state in self._states.values()]
 
     def wait(self, timeout: float) -> bool:
-        """Attend la fin du thread courant, au plus `timeout` s. Vrai si plus rien ne tourne."""
+        """Waits for the current thread to finish, at most `timeout` s. True if nothing is running anymore."""
         with self._lock:
             thread = self._thread
         if thread is None:
@@ -257,23 +261,23 @@ class Downloads:
         return not thread.is_alive()
 
     def shutdown(self, timeout_s: float) -> None:
-        """Annule le telechargement en cours, s'il y en a un, et attend au plus `timeout_s` s."""
+        """Cancels the download in progress, if any, and waits at most `timeout_s` s."""
         with self._lock:
             if self._active is not None and self._cancel is not None:
                 self._cancel.set()
         self.wait(timeout_s)
 
-    # --- planification (synchrone, sur les tailles seulement) ---------------------------------
+    # --- planning (synchronous, on sizes only) ------------------------------------------------
 
     def _partial_dir(self, entry: dict) -> Path:
         return self.models_dir / (entry["id"] + PARTIAL_SUFFIX)
 
     def _plan(self, entry: dict, reuse: Path | None) -> None:
-        """Controle de place. Ne lit aucun contenu : leve `NotEnoughDisk` si la place ne suffit pas.
+        """Space check. Reads no content: raises `NotEnoughDisk` if there is not enough space.
 
-        Compte pour sa taille presente un fichier de `.partial` de taille inferieure ou egale a l'attendue ;
-        un fichier plus grand compte pour zero (il sera supprime). Un fichier de `reuse` de la taille attendue
-        compte pour sa taille : il sera relie, sans octets nouveaux s'il est valide.
+        A `.partial` file of size less than or equal to the expected size counts for its size;
+        a larger file counts for zero (it will be deleted). A `reuse` file of the expected size
+        counts for its size: it will be linked, with no new bytes if it is valid.
         """
         partial = self._partial_dir(entry)
         total = 0
@@ -289,7 +293,8 @@ class Downloads:
             counted += have
         remaining = total - counted
         free = self._free_bytes(self.models_dir)
-        # Rien a ecrire (tout est deja la) : pas de marge exigee, comme avant la verification dans le thread.
+        # Nothing to write (everything is already there): no margin required, as before verification in the
+        # thread.
         if remaining > 0 and free < remaining + MARGIN_BYTES:
             raise NotEnoughDisk(remaining + MARGIN_BYTES, free)
 
@@ -305,7 +310,7 @@ class Downloads:
             state["bytes_done"] = sum(counters.values())
 
     def _digest(self, path: Path, cancel: threading.Event) -> str:
-        """Empreinte sha256 de `path`. Annulation pendant le hachage : `_Halt` sans message."""
+        """sha256 fingerprint of `path`. Cancellation during hashing: `_Halt` with no message."""
         try:
             if self.hasher is None:
                 return sha256_file(path, cancel)
@@ -332,7 +337,7 @@ class Downloads:
             else:
                 self._update(state, state="error", error=halt.message)
         except Exception as err:
-            self._update(state, state="error", error=f"erreur inattendue : {err}")
+            self._update(state, state="error", error=f"unexpected error: {err}")
         finally:
             with self._lock:
                 self._active = None
@@ -350,7 +355,7 @@ class Downloads:
         counters = dict.fromkeys((item["path"] for item in entry["files"]), 0)
         from_partial, from_reuse = self._verify(entry, partial, reuse, state, cancel, counters)
         if reuse is not None and reuse_only and len(from_reuse) == len(entry["files"]):
-            # Dossier installe, identique et sans rien d'autre : rien n'est ecrit, rien n'est telecharge.
+            # Installed folder, identical and nothing else: nothing is written, nothing is downloaded.
             self._update(state, state="done", bytes_done=state["bytes_total"], error=None)
             return
         partial.mkdir(parents=True, exist_ok=True)
@@ -359,7 +364,7 @@ class Downloads:
             if _link(reuse / path, partial / path):
                 valid.add(path)
             else:
-                # Lien impossible : le fichier n'est pas compte, il sera telecharge.
+                # Link impossible: the file is not counted, it will be downloaded.
                 self._count(state, counters, path, 0)
         missing = [item for item in entry["files"] if item["path"] not in valid]
         if missing:
@@ -377,9 +382,9 @@ class Downloads:
         cancel: threading.Event,
         counters: dict[str, int],
     ) -> tuple[list[str], list[str]]:
-        """Hache les fichiers deja presents, dans l'ordre du manifeste. Rend (valides dans `.partial`, valides
-        dans `reuse`). Un fichier de `.partial` de la bonne taille mais faux est supprime. Annulation lue
-        entre deux fichiers (et entre deux blocs dans le hacheur par defaut)."""
+        """Hashes the files already present, in manifest order. Returns (valid in `.partial`, valid
+        in `reuse`). A `.partial` file of the right size but wrong content is deleted. Cancellation checked
+        between two files (and between two blocks in the default hasher)."""
         from_partial: list[str] = []
         from_reuse: list[str] = []
         for item in entry["files"]:
@@ -409,17 +414,18 @@ class Downloads:
         counters: dict[str, int],
         source: _Source,
     ) -> None:
-        """Telecharge un fichier et le verifie. Coupure reseau : reprise, dans la limite de `source.retries`.
+        """Download a file and verify it. Network interruption: resume, up to `source.retries`.
 
-        Empreinte fausse : sans tentative (`retries` a 0), erreur ; avec tentatives, le fichier repart de zero
-        une seule fois, puis erreur.
+        Wrong fingerprint: without attempts (`retries` at 0), error; with attempts, the file restarts from
+        zero
+        once, then error.
         """
         path, size, sha256 = item["path"], item["size"], item["sha256"]
         if cancel.is_set():
             raise _Halt(None)
         url = source.url_for(entry, path)
         if source.open_url is None and not allowed_url(url):
-            raise _Halt(f"{path} : URL refusée (https requis, ou 127.0.0.1 / localhost)")
+            raise _Halt(f"{path}: URL refused (https required, or 127.0.0.1 / localhost)")
         dest = partial / path
         dest.parent.mkdir(parents=True, exist_ok=True)
         failures = 0
@@ -441,7 +447,7 @@ class Downloads:
             dest.unlink(missing_ok=True)
             self._count(state, counters, path, 0)
             if source.retries == 0 or redone:
-                raise _Halt(f"{path} : empreinte sha256 fausse, fichier supprimé")
+                raise _Halt(f"{path}: wrong sha256 fingerprint, file deleted")
             redone = True
 
     def _transfer(
@@ -455,13 +461,13 @@ class Downloads:
         counters: dict[str, int],
         open_url: Callable[[str, dict, float], Any] | None,
     ) -> None:
-        """Une tentative : ecrit la suite du fichier depuis le disque. Rend quand `size` est atteint.
+        """One attempt: writes the rest of the file from disk. Returns when `size` is reached.
 
-        Coupure reseau : leve `_Network` (le partiel reste sur disque). Autres echecs : `_Halt`.
+        Network interruption: raises `_Network` (the partial stays on disk). Other failures: `_Halt`.
         """
         offset = _size_of(dest)
         if offset >= size:
-            # Trop grand, ou de bonne taille mais non valide (sinon saute) : on repart de zero.
+            # Too large, or the right size but invalid (otherwise skipped): start over from zero.
             dest.unlink(missing_ok=True)
             offset = 0
         self._count(state, counters, path, offset)
@@ -477,17 +483,17 @@ class Downloads:
         except urllib.error.HTTPError as err:
             raise _Halt(f"{path} : HTTP {err.code}") from None
         except (OSError, http.client.HTTPException) as err:
-            raise _Network(f"{path} : réseau : {err}") from None
+            raise _Network(f"{path}: network: {err}") from None
         with response:
             if response.status == 206:
                 content_range = response.headers.get("Content-Range") or ""
                 if not content_range.startswith(f"bytes {offset}-"):
                     dest.unlink(missing_ok=True)
                     self._count(state, counters, path, 0)
-                    raise _Halt(f"{path} : reprise refusée (Content-Range inattendu)")
+                    raise _Halt(f"{path}: resume refused (unexpected Content-Range)")
                 mode = "ab"
             elif response.status == 200:
-                # Le serveur ignore `Range` (ou il n'y en a pas) : le corps repart de zero.
+                # The server ignores `Range` (or there is none): the body starts over from zero.
                 offset, mode = 0, "wb"
                 self._count(state, counters, path, 0)
             else:
@@ -504,14 +510,14 @@ class Downloads:
                         if written + len(block) > size:
                             dest.unlink(missing_ok=True)
                             self._count(state, counters, path, 0)
-                            raise _Halt(f"{path} : plus grand que prévu ({size} o)")
+                            raise _Halt(f"{path}: larger than expected ({size} B)")
                         out.write(block)
                         written += len(block)
                         self._count(state, counters, path, written)
             except (OSError, http.client.HTTPException) as err:
-                raise _Network(f"{path} : téléchargement interrompu : {err}") from None
+                raise _Network(f"{path}: download interrupted: {err}") from None
         if written != size:
-            raise _Network(f"{path} : {written} o reçus sur {size} o (connexion interrompue)")
+            raise _Network(f"{path}: {written} B received out of {size} B (connection interrupted)")
 
     def _finish(self, entry: dict, partial: Path, state: dict, origin: dict | None) -> None:
         if origin is None:
@@ -528,10 +534,10 @@ class Downloads:
             final.parent.mkdir(parents=True, exist_ok=True)
             partial.rename(final)
         except OSError as err:
-            raise _Halt(f"{entry['id']} : déplacement vers {final} impossible : {err}") from None
+            raise _Halt(f"{entry['id']}: move to {final} impossible: {err}") from None
         if self._on_installed is not None:
             try:
                 self._on_installed(final, entry)
             except Exception as err:
-                raise _Halt(f"{entry['id']} : enregistrement de la confiance impossible : {err}") from None
+                raise _Halt(f"{entry['id']}: recording trust impossible: {err}") from None
         self._update(state, state="done", bytes_done=state["bytes_total"], error=None)

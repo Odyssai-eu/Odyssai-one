@@ -1,6 +1,6 @@
-"""Logique think : table des balises par modele et decoupe du raisonnement.
+"""Think logic: per-model tag table and reasoning splitting.
 
-Fichier source d'Odyssai-one (repris d'OdyssAI-X@2ce345f le 2026-11-30) : un correctif se fait ici.
+Source file of Odyssai-one (taken from OdyssAI-X@2ce345f on 2026-11-30): fixes go here.
 """
 
 from __future__ import annotations
@@ -188,115 +188,115 @@ def _seed_in_think(model_id: Optional[str], enable_thinking) -> bool:
 # Qwen3.5/3.6 -> goes HERE only, NOT in _MODELS_IGNORE_ENABLE_THINKING_FLAG.
 # Substring "glm-5.2" matches the concrete HF path (kernelpool/GLM-5.2-*, all quants).
 _MODELS_AUTO_OPEN_THINK = ("minimax", "qwen3.5", "qwen3.6", "step-3.7", "step3p7", "glm-5.2",
-                           # GLM-5.3 (gros DSA, alias avec points OU tirets:
-                           # glm-5-3-q8h16) — auto-open think, vérifié 2026-08-29:
-                           # sans ce match le raisonnement partait verbatim dans
+                           # GLM-5.3 (large DSA, alias with dots OR dashes:
+                           # glm-5-3-q8h16) — auto-open think, verified 2026-08-29:
+                           # without this match the reasoning went verbatim into
                            # `content`.
                            "glm-5.3", "glm-5-3",
-                           # DeepSeek V4.1 Flash — le template génération prime
-                           # `<｜Assistant｜><think>` en thinking-ON (le modèle
-                           # émet reasoning + `</think>` en CLAIR, pas de token
-                           # spécial ; vérifié 2026-09-11 en streaming :
+                           # DeepSeek V4.1 Flash — the generation template prefills
+                           # `<｜Assistant｜><think>` in thinking-ON (the model
+                           # emits reasoning + `</think>` in PLAIN text, no special
+                           # token; verified 2026-09-11 in streaming:
                            # `…Final one line.</think>Ils se croisent à 10h36.`).
-                           # Sans ce match, aucun filtre ne tourne et le
-                           # raisonnement + `</think>` partaient verbatim dans
-                           # `content`. Honore enable_thinking (thinking-off →
-                           # clean, pas de ghost) donc PAS dans _MODELS_IGNORE_*.
+                           # Without this match, no filter runs and the
+                           # reasoning + `</think>` went verbatim into
+                           # `content`. Honors enable_thinking (thinking-off →
+                           # clean, no ghost) so NOT in _MODELS_IGNORE_*.
                            "deepseek-v4-1", "deepseek-v4.1", "deepseek-v41",
                            "kimi-k3", "inkling",
                            # Qwen3.8-Flash-Next (qwen4_exp) — chat_template.jinja
                            # primes `<think>\n` when thinking is on, the model
-                           # emits reasoning + `</think>` in clear (vérifié en
-                           # prod 2026-09-24 : reasoning_content vide, tout dans
+                           # emits reasoning + `</think>` in clear (verified in
+                           # prod 2026-09-24: reasoning_content empty, all in
                            # `content`). Thinking-off → `<think>\n\n</think>`
-                           # vide, honoré → PAS dans _MODELS_IGNORE_*.
+                           # empty, honored → NOT in _MODELS_IGNORE_*.
                            "qwen3.8", "qwen3-8-flash",
-                           # Step-5-Preview (model_type step4, fuite du 2026-09-20) —
-                           # chat_template.jinja termine le prompt par
-                           # `<|im_start|>assistant\n<think>` ; le modèle émet le
-                           # raisonnement + `</think>` en clair (vérifié 2026-09-24 sur
-                           # hades : reasoning_content vide, tout dans `content`).
-                           # Pas de kwarg enable_thinking dans le template
-                           # (reasoning_effort seulement) → aussi dans _MODELS_IGNORE_*.
+                           # Step-5-Preview (model_type step4, leak of 2026-09-20) —
+                           # chat_template.jinja ends the prompt with
+                           # `<|im_start|>assistant\n<think>`; the model emits
+                           # reasoning + `</think>` in clear (verified 2026-09-24 on
+                           # hades: reasoning_content empty, all in `content`).
+                           # No enable_thinking kwarg in the template
+                           # (reasoning_effort only) → also in _MODELS_IGNORE_*.
                            "step-5", "step5", "step4",
-                           # MiMo-V2.6 (Xiaomi) — le template NE pré-ouvre PAS le
-                           # bloc : thinking-on, le modèle émet lui-même `<think>`
-                           # … `</think>` en clair ; thinking-off, le prompt se
-                           # termine par `<think></think>` (honoré → PAS dans
-                           # _MODELS_IGNORE_*). Vérifié 2026-09-29 sur le pool
-                           # distribué mimo-v2.6-pro (vlm_runner) : tout partait
-                           # dans `content`. Départ hors bloc : _seed_in_think.
-                           # mlx_vlm.server (Flash) sépare déjà le raisonnement ;
-                           # sans `<think>` dans le flux, le filtre laisse passer.
+                           # MiMo-V2.6 (Xiaomi) — the template does NOT pre-open the
+                           # block: thinking-on, the model emits `<think>` itself
+                           # … `</think>` in clear; thinking-off, the prompt ends
+                           # with `<think></think>` (honored → NOT in
+                           # _MODELS_IGNORE_*). Verified 2026-09-29 on the distributed
+                           # pool mimo-v2.6-pro (vlm_runner): everything went
+                           # into `content`. Start outside block: _seed_in_think.
+                           # mlx_vlm.server (Flash) already separates reasoning;
+                           # without `<think>` in the stream, the filter lets it through.
                            "mimo",
-                           # Hy4-preview (hy_v4) — le template termine le prompt par
-                           # `<think:opensource>` ; le modèle émet le raisonnement +
-                           # `</think:opensource>` en clair (vérifié 2026-10-05 sur
-                           # Argo : tout dans `content`). Marqueurs : _THINK_MARKERS.
+                           # Hy4-preview (hy_v4) — the template ends the prompt with
+                           # `<think:opensource>`; the model emits reasoning +
+                           # `</think:opensource>` in clear (verified 2026-10-05 on
+                           # Argo: all in `content`). Markers: _THINK_MARKERS.
                            "hy4",
-                           # Muse-Spark-Open — le modèle ouvre lui-même son message de
-                           # raisonnement `to=self<|message|>` (vérifié 2026-10-19 en
-                           # pipeline : tout partait dans le texte). Marqueurs et
-                           # enveloppe : _THINK_MARKERS / _THINK_STRIP ; départ hors
-                           # bloc : _seed_in_think.
+                           # Muse-Spark-Open — the model opens its reasoning message
+                           # itself with `to=self<|message|>` (verified 2026-10-19 in
+                           # pipeline: everything went into the text). Markers and
+                           # wrapper: _THINK_MARKERS / _THINK_STRIP; start outside
+                           # block: _seed_in_think.
                            "muse-spark",
-                           # Ling-3.1-flash (bailing_moe_v3) — le template termine le
-                           # prompt par `<role>ASSISTANT</role>\n<think>` en thinking-ON
-                           # (défaut), le modèle émet le raisonnement + `</think>` en
-                           # clair (vérifié 2026-10-21 sur Argo : tout dans `content`).
-                           # Thinking-off → `<think></think>` fermé, honoré → PAS dans
-                           # _MODELS_IGNORE_*. Alias avec points OU tirets.
+                           # Ling-3.1-flash (bailing_moe_v3) — the template ends the
+                           # prompt with `<role>ASSISTANT</role>\n<think>` in thinking-ON
+                           # (default), the model emits reasoning + `</think>` in
+                           # clear (verified 2026-10-21 on Argo: all in `content`).
+                           # Thinking-off → `<think></think>` closed, honored → NOT in
+                           # _MODELS_IGNORE_*. Alias with dots OR dashes.
                            "ling-3.1", "ling-3-1",
-                           # Ling-3.2-air : meme template (verifie 2026-11-27 sur le
-                           # pool `ling-3-2-air-q8h16-gs32` : thinking-ON rendait
-                           # « ...= 391.</think>391 » dans `content`, reasoning_content
-                           # vide, temoin TMB en echec ; thinking-off rendait « 391 »).
+                           # Ling-3.2-air: same template (verified 2026-11-27 on the
+                           # pool `ling-3-2-air-q8h16-gs32`: thinking-ON returned
+                           # "...= 391.</think>391" in `content`, reasoning_content
+                           # empty, TMB witness failing; thinking-off returned "391").
                            "ling-3.2", "ling-3-2",
-                           # Nanbeige4.3-33B — thinking-ON, le modèle émet le
-                           # raisonnement + `</think>` en clair sans balise ouvrante
-                           # (vérifié 2026-10-28 sur Hades : reasoning_content vide,
-                           # tout dans `content`, témoin TMB en échec). Thinking-off
-                           # → `content` propre, honoré → PAS dans _MODELS_IGNORE_*.
+                           # Nanbeige4.3-33B — thinking-ON, the model emits
+                           # reasoning + `</think>` in clear without an opening tag
+                           # (verified 2026-10-28 on Hades: reasoning_content empty,
+                           # all in `content`, TMB witness failing). Thinking-off
+                           # → clean `content`, honored → NOT in _MODELS_IGNORE_*.
                            "nanbeige",
-                           # Dory 2.0 (NVIDIA, dory2) — le template termine le prompt
-                           # par `<|im_start|>assistant\n<think>\n` en thinking-ON
-                           # (défaut), par `<think></think>` en thinking-off, honoré
-                           # → PAS dans _MODELS_IGNORE_* (chat_template.jinja lu le
+                           # Dory 2.0 (NVIDIA, dory2) — the template ends the prompt
+                           # with `<|im_start|>assistant\n<think>\n` in thinking-ON
+                           # (default), with `<think></think>` in thinking-off, honored
+                           # → NOT in _MODELS_IGNORE_* (chat_template.jinja read on
                            # 2026-12-24).
                            "dory",
-                           # LFM3 (LiquidAI) — le template pré-ouvre `<think>`
-                           # (chat_template.jinja officiel, vérifié 2026-10-29) :
-                           # sans ce match tout le raisonnement partait dans
-                           # `content`, témoin TMB en échec.
+                           # LFM3 (LiquidAI) — the template pre-opens `<think>`
+                           # (official chat_template.jinja, verified 2026-10-29):
+                           # without this match all the reasoning went into
+                           # `content`, TMB witness failing.
                            "lfm3",
-                           # Mistral-Large-4 : [THINK]…[/THINK] écrit par le modèle,
-                           # qui partait tel quel dans `content` (vérifié 2026-10-30,
-                           # « [THINK]17 × 23 = 391.[/THINK]17 × 23 = 391. »).
+                           # Mistral-Large-4: [THINK]…[/THINK] written by the model,
+                           # which went as-is into `content` (verified 2026-10-30,
+                           # "[THINK]17 × 23 = 391.[/THINK]17 × 23 = 391.").
                            "mistral-large-4",
-                           # Gemma 4 : <|channel>thought…<channel|> écrit par le
-                           # modèle, qui partait tel quel dans `content` (vérifié
-                           # 2026-11-30, Odyssai-one). Honore enable_thinking.
+                           # Gemma 4: <|channel>thought…<channel|> written by the
+                           # model, which went as-is into `content` (verified
+                           # 2026-11-30, Odyssai-one). Honors enable_thinking.
                            "gemma-4",
-                           # K2-Horizon : le template pré-ouvre <ifm|think> ;
-                           # raisonnement + </ifm|think> partaient dans `content`
-                           # (vérifié 2026-11-01 sur Argo).
+                           # K2-Horizon: the template pre-opens <ifm|think>;
+                           # reasoning + </ifm|think> went into `content`
+                           # (verified 2026-11-01 on Argo).
                            "k2-horizon",
-                           # Groot-*-261023 (GrootTeam) : fine-tunes élagués de
-                           # Qwen3.8-Flash-Next (65B, template identique), GLM-5.3-Flash
-                           # (238B) et DeepSeek-V4.1-Flash-1017 (280B) ; mêmes
-                           # templates que leurs bases, mais le chemin ne contient
-                           # aucune de leurs sous-chaînes. Vérifié 2026-11-01 sur
-                           # Hades : raisonnement + `</think>` dans `content`, témoin
-                           # TMB du Bench T en échec (65B). Le 19B passe par le
-                           # chemin VL, qui sépare déjà.
+                           # Groot-*-261023 (GrootTeam): pruned fine-tunes of
+                           # Qwen3.8-Flash-Next (65B, identical template), GLM-5.3-Flash
+                           # (238B) and DeepSeek-V4.1-Flash-1017 (280B); same
+                           # templates as their bases, but the path contains
+                           # none of their substrings. Verified 2026-11-01 on
+                           # Hades: reasoning + `</think>` in `content`, TMB
+                           # witness of Bench T failing (65B). The 19B goes through the
+                           # VL path, which already separates.
                            "groot-65b", "groot-238b", "groot-280b",
                            # ERNIE-5.5: prefilled <ernie:think>, flag honoured
                            # (see _THINK_MARKERS).
                            "ernie",
-                           # Qwen4-35B-A3B (qwen4_moe) : le gabarit termine le prompt par
-                           # `<think>` ; raisonnement + `</think>` partaient dans `content`
-                           # (mesure 2026-12-04 sur ultra-96c, build 40). enable_thinking
-                           # false est honore (`<think></think>` pose par le gabarit).
+                           # Qwen4-35B-A3B (qwen4_moe): the template ends the prompt with
+                           # `<think>`; reasoning + `</think>` went into `content`
+                           # (measured 2026-12-04 on ultra-96c, build 40). enable_thinking
+                           # false is honored (`<think></think>` placed by the template).
                            "qwen4-35b")
 
 
@@ -321,8 +321,8 @@ _MODELS_AUTO_OPEN_THINK = ("minimax", "qwen3.5", "qwen3.6", "step-3.7", "step3p7
 # content (the exact Companion-ghost failure this list exists to avoid for
 # models that DO honor the flag — see Qwen3.5/3.6 note above).
 _MODELS_IGNORE_ENABLE_THINKING_FLAG = ("minimax-m2", "step-3.7", "step3p7",
-                                       # Step-5-Preview : toujours en thinking (pas de
-                                       # enable_thinking dans le template), comme Step-3.7.
+                                       # Step-5-Preview: always in thinking mode (no
+                                       # enable_thinking in the template), like Step-3.7.
                                        "step-5", "step5", "step4",
                                        # K3 is always-thinking by design (reasoning_effort,
                                        # not enable_thinking) and emits its response envelope
@@ -334,31 +334,31 @@ _MODELS_IGNORE_ENABLE_THINKING_FLAG = ("minimax-m2", "step-3.7", "step3p7",
                                        # on in every mode to route it + strip the envelope tags.
                                        "inkling",
                                        # GLM-5.3 always thinks (dial = reasoning_effort
-                                       # low/high/max, défaut max — pas de switch off).
-                                       # Vérifié 2026-08-29: enable_thinking défaut off,
-                                       # raisonnement émis quand même.
+                                       # low/high/max, default max — no off switch).
+                                       # Verified 2026-08-29: enable_thinking defaults off,
+                                       # reasoning is emitted anyway.
                                        "glm-5.3", "glm-5-3",
-                                       # Groot-238B : fine-tune de GLM-5.3-Flash, même
-                                       # logique de template (reasoning_effort seulement).
+                                       # Groot-238B: fine-tune of GLM-5.3-Flash, same
+                                       # template logic (reasoning_effort only).
                                        "groot-238b",
-                                       # Hy4-preview : pas d'enable_thinking dans le template
-                                       # (reasoning_effort no_think/high seulement), il pense
-                                       # donc quand même avec enable_thinking=false.
+                                       # Hy4-preview: no enable_thinking in the template
+                                       # (reasoning_effort no_think/high only), so it thinks
+                                       # anyway with enable_thinking=false.
                                        "hy4",
-                                       # Muse-Spark : reasoning_strength low/medium/high,
-                                       # pas d'enable_thinking ; il raisonne dans tous les modes.
+                                       # Muse-Spark: reasoning_strength low/medium/high,
+                                       # no enable_thinking; it reasons in every mode.
                                        "muse-spark",
-                                       # MiniMax-M3.1 (Flash) pense toujours : son template code
-                                       # en dur « Current thinking mode: adaptive » (aucun
-                                       # thinking_mode lu) et l'API MiniMax renvoie 400 si
-                                       # « disabled » est envoyé. Vérifié 2026-10-24 :
-                                       # enable_thinking=false émet quand même <mm:think>…, qui
-                                       # partait dans `content` (Bench A TMB). Le M3 non-.1
-                                       # honore thinking_mode et reste hors liste.
+                                       # MiniMax-M3.1 (Flash) always thinks: its template hardcodes
+                                       # "Current thinking mode: adaptive" (no
+                                       # thinking_mode read) and the MiniMax API returns 400 if
+                                       # "disabled" is sent. Verified 2026-10-24:
+                                       # enable_thinking=false still emits <mm:think>…, which
+                                       # went into `content` (Bench A TMB). Non-.1 M3
+                                       # honors thinking_mode and stays off the list.
                                        "minimax-m3.1", "minimax-m3-1",
-                                       # Mistral-Large-4 : pas d'enable_thinking dans le
+                                       # Mistral-Large-4: no enable_thinking in the
                                        # template, reasoning_effort low/medium/high
-                                       # (défaut high) ; il raisonne dans tous les modes.
+                                       # (default high); it reasons in every mode.
                                        "mistral-large-4", "k2-horizon")
 
 
@@ -367,8 +367,8 @@ _MODELS_IGNORE_ENABLE_THINKING_FLAG = ("minimax-m2", "step-3.7", "step3p7",
 # reasoning-first "agent" model that ALWAYS opens a <think> block — there is
 # no enable_thinking off-switch — but it honors a "Reasoning: <effort>" line
 # injected into the system prompt. Without it the model defaults to heavy
-# reasoning (Sophie, 2026-05-31: "énorme thinking sans qu'on puisse le mettre
-# en false"). So default these to "minimal" when the caller didn't specify an
+# reasoning (Sophie, 2026-05-31: "huge thinking with no way to set it
+# to false"). So default these to "minimal" when the caller didn't specify an
 # effort, keeping them fast/agentic by default while still overridable per
 # request (Companion Inference settings → reasoning_effort).
 _MODELS_REASONING_EFFORT_DEFAULT = {
@@ -388,7 +388,7 @@ _MODELS_REASONING_EFFORT_MAP = {
     "hy3": {"minimal": "low", "medium": "high"},
     # GLM-5.3-Flash (model card 2026-08): template accepts low/high/max and
     # treats ANY other value as max — silently. "medium" therefore ran at max
-    # budget (constat bench 27/08: budget 94k mangé par le thinking). Make
+# budget (bench finding 27/08: 94k budget eaten by thinking). Make
     # the equivalence explicit so it's a decision, not an accident; "minimal"
     # maps to low. Callers wanting mid-budget must pass "high".
     "glm-5-3": {"minimal": "low", "medium": "max"},
@@ -408,7 +408,7 @@ _MODELS_REASONING_EFFORT_MAP = {
     "mistral-large-4": {"minimal": "low", "none": "low", "xhigh": "high", "max": "high"},
     # K2-Horizon's template raises on anything but high/medium/low.
     "k2-horizon": {"minimal": "low", "none": "low", "xhigh": "high", "max": "high"},
-    # Qwen4-35B-A3B : le gabarit leve hors de xhigh / high / low / off.
+    # Qwen4-35B-A3B: the template raises outside xhigh / high / low / off.
     "qwen4-35b": {"minimal": "low", "medium": "high", "max": "xhigh", "none": "off"},
     # ERNIE-5.5: encoding_ernie.py raises ValueError outside low/medium/high.
     "ernie": {"minimal": "low", "none": "low", "xhigh": "high", "max": "high"},
@@ -438,14 +438,14 @@ def _map_reasoning_effort(model_id: Optional[str], effort):
     return effort
 
 
-# Modeles dont le gabarit LEVE quand `enable_thinking` et l'effort se contredisent (false avec un
-# effort, true avec `off`) : la requete entiere tombait en 500 (Qwen4-35B-A3B, mesure 2026-12-04).
-# `enable_thinking` explicite l'emporte : l'effort contradictoire n'est pas envoye.
+# Models whose template RAISES when `enable_thinking` and the effort contradict each other (false with an
+# effort, true with `off`): the whole request fell into a 500 (Qwen4-35B-A3B, measured 2026-12-04).
+# An explicit `enable_thinking` wins: the contradictory effort is not sent.
 _MODELS_THINKING_FLAG_OVERRIDES_EFFORT = ("qwen4-35b",)
 
 
 def _effort_for_thinking(model_id: Optional[str], enable_thinking, effort):
-    """Effort (deja traduit) a envoyer au gabarit, ou None s'il contredit `enable_thinking`."""
+    """Effort (already translated) to send to the template, or None if it contradicts `enable_thinking`."""
     if enable_thinking is None or effort is None:
         return effort
     if not any(k in (model_id or "").lower() for k in _MODELS_THINKING_FLAG_OVERRIDES_EFFORT):
@@ -469,18 +469,18 @@ def _model_ignores_enable_thinking_flag(model_id: Optional[str]) -> bool:
     return any(key in needle for key in _MODELS_IGNORE_ENABLE_THINKING_FLAG)
 
 
-# Modeles dont le gabarit, sans `enable_thinking`, repond directement SANS fermer la balise de
-# reflexion qu'il a pre-ouverte : le decoupage ne peut pas savoir ou finit la reflexion. Pour eux,
-# « non precise » vaut « desactive », pour le rendu comme pour le decoupage (ERNIE-5.5 : mesure
-# 2026-12-02 sur ultra-256, la reponse entiere partait dans reasoning_content, content vide).
-# LFM3-Omni : son gabarit pose `enable_thinking | default(false)`, a l'inverse de LFM3 texte et VL
-# (default(true)) ; sans ce cas, la reponse partait dans reasoning_content (mesure 2026-12-08 sur .83).
+# Models whose template, without `enable_thinking`, answers directly WITHOUT closing the think tag
+# it pre-opened: the split cannot tell where the reasoning ends. For them,
+# "unspecified" means "disabled", both for rendering and for splitting (ERNIE-5.5: measured
+# 2026-12-02 on ultra-256, the whole answer went into reasoning_content, content empty).
+# LFM3-Omni: its template sets `enable_thinking | default(false)`, unlike LFM3 text and VL
+# (default(true)); without this case, the answer went into reasoning_content (measured 2026-12-08 on .83).
 _MODELS_UNSET_THINKING_IS_OFF = ("ernie", "lfm3-omni")
 
 
 def _resolve_enable_thinking(model_id: Optional[str], enable_thinking):
-    """`enable_thinking` effectif : la valeur demandee, ou False pour un modele de
-    `_MODELS_UNSET_THINKING_IS_OFF` quand rien n'est demande. Sinon None (defaut du gabarit)."""
+    """Effective `enable_thinking`: the requested value, or False for a model in
+    `_MODELS_UNSET_THINKING_IS_OFF` when nothing is requested. Otherwise None (template default)."""
     if enable_thinking is None and any(k in (model_id or "").lower() for k in _MODELS_UNSET_THINKING_IS_OFF):
         return False
     return enable_thinking
@@ -491,13 +491,13 @@ def _should_filter_think(model_id: Optional[str], enable_thinking) -> bool:
 
     Single source of truth shared by the local-pool path AND the Telemak
     proxy path so a model behaves identically however it's served (Sophie,
-    2026-05-31: Step-3.7 dérouled the think on Argo-local while the proxy
+    2026-05-31: Step-3.7 streamed the think on Argo-local while the proxy
     filtered it). Filter — and seed in_think=True, since these templates
     auto-OPEN the block with no leading tag — whenever the model auto-opens
     think:
 
       * thinking ON  → route the reasoning into the collapsed channel
-        instead of letting it déroule into the answer.
+        instead of letting it stream into the answer.
       * thinking OFF but the model IGNORES the flag (MiniMax, Step-3.7) →
         it emits the block anyway, so keep filtering or `</think>` leaks
         into `content`.

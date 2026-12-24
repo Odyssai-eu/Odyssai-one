@@ -1,7 +1,7 @@
-"""Routage HTTP et serialisation JSON. Aucun etat ici : il vit dans `Engine`.
+"""HTTP routing and JSON serialization. No state here: it lives in `Engine`.
 
-Ajouter une route = une ligne dans `ROUTES`, plus la fonction qui l'implemente.
-Les routes `/admin/*` ne repondent qu'aux appels de bouclage (voir `_is_loopback`).
+Adding a route = one line in `ROUTES`, plus the function that implements it.
+The `/admin/*` routes only respond to loopback calls (see `_is_loopback`).
 """
 
 from __future__ import annotations
@@ -72,12 +72,12 @@ def send_error_json(handler: RequestHandler, status: int, type_: str, message: s
     send_json(handler, status, {"error": {"message": message, "type": type_}})
 
 
-# Alias gardé sous ce nom : `_handle` et les tests passent par lui.
+# Alias kept under this name: `_handle` and the tests go through it.
 _is_loopback = is_loopback
 
 
 def _presented_keys(handler: RequestHandler) -> list[str]:
-    """Cles presentees par le client : `Authorization: Bearer <cle>` et/ou `x-api-key: <cle>`."""
+    """Keys presented by the client: `Authorization: Bearer <key>` and/or `x-api-key: <key>`."""
     keys = []
     scheme, _, token = (handler.headers.get("Authorization") or "").partition(" ")
     if scheme.lower() == "bearer" and token.strip():
@@ -89,14 +89,14 @@ def _presented_keys(handler: RequestHandler) -> list[str]:
 
 
 def _key_matches(handler: RequestHandler, expected: str) -> bool:
-    """Comparaison en temps constant, sur des octets. Jamais `==`."""
+    """Constant-time comparison, on bytes. Never `==`."""
     want = expected.encode("utf-8")
     return any(hmac.compare_digest(got.encode("utf-8"), want) for got in _presented_keys(handler))
 
 
 def _send_unauthorized(handler: RequestHandler, path: str) -> None:
-    """401 au format de la famille de la route : Anthropic pour /v1/messages, OpenAI sinon."""
-    message = "clé d'API absente ou invalide"
+    """401 in the format of the route family: Anthropic for /v1/messages, OpenAI otherwise."""
+    message = "missing or invalid API key"
     headers = {"WWW-Authenticate": "Bearer"}
     if path == "/v1/messages":
         send_json(handler, 401, anthropic.error_body("authentication_error", message), headers)
@@ -109,7 +109,7 @@ def _health(handler: RequestHandler) -> None:
 
 
 def _status(handler: RequestHandler) -> None:
-    """Etat du noeud pour un tableau de bord distant : derriere la cle d'API comme tout `/v1/*`."""
+    """Node state for a remote dashboard: behind the API key like any `/v1/*`."""
     send_json(handler, 200, handler.server.engine.status())
 
 
@@ -134,18 +134,18 @@ def _admin_config_get(handler: RequestHandler) -> None:
 
 
 def _admin_api_key_get(handler: RequestHandler) -> None:
-    """La cle d'API en clair, pour que l'app la montre a l'utilisateur. Boucle locale seulement."""
+    """The API key in plain text, so the app can show it to the user. Loopback only."""
     send_json(handler, 200, {"api_key": handler.server.engine.config.api_key})
 
 
 def _admin_api_key_new(handler: RequestHandler) -> None:
-    """Tire une nouvelle cle d'API, la sauve et la rend. L'ancienne cesse de marcher aussitot."""
+    """Draws a new API key, saves it and returns it. The old one stops working immediately."""
     key = secrets.token_urlsafe(32)
     handler.server.engine.update_config(api_key=key)
     send_json(handler, 200, {"api_key": key})
 
 
-# Seuls reglages modifiables par POST /admin/config.
+# Only settings modifiable by POST /admin/config.
 CONFIG_KEYS = ("autoload", "publish", "api_key", "models_dir", "batch")
 
 
@@ -153,10 +153,10 @@ def _admin_config_set(handler: RequestHandler) -> None:
     body = handler.body or {}
     for key in body:
         if key not in CONFIG_KEYS:
-            message = f"reglage inconnu ou non modifiable : {key}"
+            message = f"unknown or non-modifiable setting: {key}"
             send_error_json(handler, 400, "invalid_request_error", message)
             return
-    # Validation complete dans Engine.update_config : une valeur refusee ne change rien.
+    # Full validation in Engine.update_config: a rejected value changes nothing.
     try:
         handler.server.engine.update_config(**body)
     except ValueError as err:
@@ -172,15 +172,15 @@ def _admin_load(handler: RequestHandler) -> None:
     body = handler.body or {}
     model = body.get("model")
     if not isinstance(model, str):
-        send_error_json(handler, 400, "invalid_request_error", "model : id ou chemin d'un dossier requis")
+        send_error_json(handler, 400, "invalid_request_error", "model: id or folder path required")
         return
     force = body.get("force", False)
     if not isinstance(force, bool):
-        send_error_json(handler, 400, "invalid_request_error", "force : un booleen attendu")
+        send_error_json(handler, 400, "invalid_request_error", "force: a boolean expected")
         return
     allow_code = body.get("allow_code", False)
     if not isinstance(allow_code, bool):
-        send_error_json(handler, 400, "invalid_request_error", "allow_code : un booleen attendu")
+        send_error_json(handler, 400, "invalid_request_error", "allow_code: a boolean expected")
         return
     _start_load(handler, model, force, allow_code)
 
@@ -188,9 +188,9 @@ def _admin_load(handler: RequestHandler) -> None:
 def _start_load(
     handler: RequestHandler, model: str, force: bool, allow_code: bool, batch: bool | None = None
 ) -> None:
-    """Lance un chargement : 202 si accepte, codes d'erreur communs a `/admin/load` et `/cluster/load`.
+    """Starts a load: 202 if accepted, error codes common to `/admin/load` and `/cluster/load`.
 
-    `batch` None : le reglage `config.batch` du serveur ; un booleen l'impose pour ce chargement.
+    `batch` None: the server's `config.batch` setting; a boolean forces it for this load.
     """
     try:
         model_id = handler.server.engine.load(model, force=force, allow_code=allow_code, batch=batch)
@@ -236,7 +236,7 @@ def _start_load(
 def _admin_unload(handler: RequestHandler) -> None:
     kind = (handler.body or {}).get("kind")
     if kind not in (None, "chat", "embeddings"):
-        send_error_json(handler, 400, "invalid_request_error", "kind : chat ou embeddings attendu")
+        send_error_json(handler, 400, "invalid_request_error", "kind: chat or embeddings expected")
         return
     try:
         handler.server.engine.unload(kind)
@@ -247,33 +247,35 @@ def _admin_unload(handler: RequestHandler) -> None:
 
 
 def _cluster_load(handler: RequestHandler) -> None:
-    """Replica, route signee : charge un modele de sa liste locale (celui qu'il vient de recevoir).
+    """Replica, signed route: loads a model from its local list (the one it just received).
 
-    Comme `/admin/load`, sans `force` ni `allow_code` : un modele recu du master est deja de confiance.
+    Like `/admin/load`, without `force` or `allow_code`: a model received from the master is already trusted.
     """
     engine = handler.server.engine
     if engine.config.role != "replica":
-        send_error_json(handler, 409, "not_replica", "seul un replica charge un modèle reçu du master")
+        send_error_json(handler, 409, "not_replica", "only a replica loads a model received from the master")
         return
     body = handler.body or {}
     model_id = body.get("id")
     local_ids = {item["id"] for item in models.scan(engine.config.models_dir)}
     if not isinstance(model_id, str) or model_id not in local_ids:
-        send_error_json(handler, 400, "invalid_request_error", "id : modèle de la liste locale requis")
+        send_error_json(handler, 400, "invalid_request_error", "id: model from the local list required")
         return
-    # Mode lot voulu par le master ; absent : faux, le reglage du replica ne s'applique pas.
+    # Batch mode requested by the master; absent: false, the replica setting does not apply.
     batch = body.get("batch", False)
     if not isinstance(batch, bool):
-        send_error_json(handler, 400, "invalid_request_error", "batch : un booléen attendu")
+        send_error_json(handler, 400, "invalid_request_error", "batch: a boolean expected")
         return
     _start_load(handler, model_id, False, False, batch)
 
 
 def _cluster_unload(handler: RequestHandler) -> None:
-    """Replica, route signee : decharge le modele, comme `/admin/unload`."""
+    """Replica, signed route: unloads the model, like `/admin/unload`."""
     engine = handler.server.engine
     if engine.config.role != "replica":
-        send_error_json(handler, 409, "not_replica", "seul un replica décharge un modèle reçu du master")
+        send_error_json(
+            handler, 409, "not_replica", "only a replica unloads a model received from the master"
+        )
         return
     try:
         engine.unload()
@@ -310,7 +312,7 @@ def _admin_activity(handler: RequestHandler) -> None:
     try:
         since = int(handler.query.get("since", "0"))
     except ValueError:
-        send_error_json(handler, 400, "invalid_request_error", "since : un entier attendu")
+        send_error_json(handler, 400, "invalid_request_error", "since: an integer expected")
         return
     send_json(handler, 200, {"events": handler.server.engine.activity.since(since)})
 
@@ -330,9 +332,9 @@ def _open_events(
     fail: Callable[[RequestHandler, int, str, str], None] = send_error_json,
     refuse: Callable[[RequestHandler, str], None] = _chat_decision_refused,
 ) -> Iterator[dict] | None:
-    """Ouvre la generation. Envoie la 503 (au format `fail`) et rend None si elle ne peut pas demarrer.
+    """Opens the generation. Sends the 503 (in `fail` format) and returns None if it cannot start.
 
-    Un modele de decision charge n'est pas de generation : `refuse` ecrit la 400, au format de la route.
+    A loaded decision model is not a generation model: `refuse` writes the 400, in the route's format.
     """
     try:
         return engine.generate(req)
@@ -346,7 +348,7 @@ def _open_events(
 
 
 def _decision_relay(handler: RequestHandler, path: str) -> None:
-    """Relais d'une route de decision : la reponse du serveur de decision, telle quelle, ou une erreur."""
+    """Relay for a decision route: the decision server's response, as is, or an error."""
     engine = handler.server.engine
     try:
         status, ctype, body = engine.decide(path, handler.raw_body, handler.headers.get("Content-Type"))
@@ -378,17 +380,17 @@ def _evaluate(handler: RequestHandler) -> None:
 
 
 def _anthropic_unavailable(handler: RequestHandler, status: int, type_: str, message: str) -> None:
-    """503 d'un arret ou d'un manque de modele, au format Anthropic : `overloaded_error` dans les deux cas."""
+    """503 for a stop or a missing model, in Anthropic format: `overloaded_error` in both cases."""
     send_json(handler, status, anthropic.error_body("overloaded_error", message))
 
 
-# Relais : la premiere tentative, puis une seule reprise sur une autre cible (rien n'a ete ecrit au client).
+# Relay: the first attempt, then a single retry on another target (nothing was written to the client).
 RELAY_ATTEMPTS = 2
-REPLICAS_DOWN = "aucun modèle disponible : les replicas sont injoignables"
+REPLICAS_DOWN = "no model available: the replicas are unreachable"
 
 
 def _serve_local(handler: RequestHandler, engine: Engine, local: Callable[[RequestHandler], None]) -> None:
-    """Sert en local une requete dont la cible `LOCAL` a deja ete reservee (`claim`)."""
+    """Serves locally a request whose `LOCAL` target has already been reserved (`claim`)."""
     ok = False
     try:
         local(handler)
@@ -398,9 +400,9 @@ def _serve_local(handler: RequestHandler, engine: Engine, local: Callable[[Reque
 
 
 def _relay_to(handler: RequestHandler, engine: Engine, path: str, target: str) -> str:
-    """Relaie la requete vers le replica `target` (deja reserve). Rend l'issue de `dispatch.relay`."""
+    """Relays the request to replica `target` (already reserved). Returns the outcome of `dispatch.relay`."""
     peer = engine.replicas.get(target)
-    if peer is None:  # replica retire du registre entre le choix et le relais : compte comme injoignable
+    if peer is None:  # replica removed from the registry between selection and relay: counts as unreachable
         engine.dispatcher.end(target, False)
         return "retry"
     status: dict[str, int | None] = {"code": None}
@@ -442,12 +444,12 @@ def _inference(
     local: Callable[[RequestHandler], None],
     unavailable: Callable[[RequestHandler, str], None],
 ) -> None:
-    """Route d'inference publique. Master en mode replica : relais vers la cible choisie. Sinon, local.
+    """Public inference route. Master in replica mode: relay to the chosen target. Otherwise, local.
 
-    `unavailable` ecrit le 503 au format de la route, quand aucune cible ne repond.
+    `unavailable` writes the 503 in the route's format, when no target responds.
     """
     engine = handler.server.engine
-    # Serveur arrete : 503 `server_stopped` par le chemin local, avant tout relais.
+    # Server stopped: 503 `server_stopped` via the local path, before any relay.
     if not engine.dispatching() or not engine.accepting:
         local(handler)
         return
@@ -483,19 +485,19 @@ def _chat_completions(handler: RequestHandler) -> None:
 
 
 def _runner_request(engine: Engine, body: dict, model: str | None) -> dict:
-    """Commande `gen` du corps. Leve `chat.BadRequest` si le corps porte une image que le modele charge ne lit
-    pas, ou une image qui n'est pas une URI `data:`. Controle sur le moteur qui sert la requete : un master
-    qui relaie ne valide pas le corps, le replica qui le reçoit valide avec son propre modele."""
+    """`gen` command of the body. Raises `chat.BadRequest` if the body has an image the loaded model cannot
+    read, or an image that is not a `data:` URI. Checked on the engine serving the request: a master
+    that relays does not validate the body, the replica receiving it validates with its own model."""
     req = chat.build_runner_request(body, model)
     if chat.image_uris(req["messages"]) and not engine.vision:
-        raise chat.BadRequest("ce modèle ne lit pas les images")
+        raise chat.BadRequest("this model does not read images")
     return req
 
 
 def _chat_local(handler: RequestHandler) -> None:
     engine = handler.server.engine
     if handler.body is None:
-        send_error_json(handler, 400, "invalid_request_error", "corps JSON requis")
+        send_error_json(handler, 400, "invalid_request_error", "JSON body required")
         return
     model = engine.think_model()
     try:
@@ -518,7 +520,7 @@ def _chat_local(handler: RequestHandler) -> None:
     send_json(handler, 200, payload)
 
 
-# Erreurs d'ecriture qui signifient : le client est parti.
+# Write errors that mean: the client is gone.
 CLIENT_GONE = (BrokenPipeError, ConnectionResetError, ConnectionAbortedError)
 
 
@@ -531,7 +533,7 @@ def _stream_sse(
     encode: Callable[[Any], bytes],
     end: bytes = b"",
 ) -> None:
-    """Reponse SSE : une trame par element de `chunks` (encode), puis `end`. Fin = fermeture."""
+    """SSE response: one frame per item of `chunks` (encode), then `end`. End = close."""
     try:
         handler.send_response(200)
         handler.send_header("Content-Type", "text/event-stream; charset=utf-8")
@@ -545,7 +547,7 @@ def _stream_sse(
             handler.wfile.write(end)
             handler.wfile.flush()
     except CLIENT_GONE:
-        # Le client est parti : on annule, puis on vide la file d'evenements sans rien ecrire.
+        # The client is gone: cancel, then drain the event queue without writing anything.
         chunks.close()
         engine.cancel(req["id"])
         for _ in events:
@@ -555,7 +557,7 @@ def _stream_sse(
 def _stream_chat(
     handler: RequestHandler, engine: Engine, req: dict, body: dict, splitter: reasoning.Splitter
 ) -> None:
-    """Reponse SSE OpenAI : une trame par fragment, puis [DONE]."""
+    """OpenAI SSE response: one frame per fragment, then [DONE]."""
     events = _open_events(handler, engine, req)
     if events is None:
         return
@@ -566,14 +568,14 @@ def _stream_chat(
 
 
 def _messages(handler: RequestHandler) -> None:
-    """POST /v1/messages (Anthropic Messages) : meme chemin que /v1/chat/completions, format Anthropic."""
+    """POST /v1/messages (Anthropic Messages): same path as /v1/chat/completions, Anthropic format."""
     _inference(handler, "/v1/messages", _messages_local, _messages_unavailable)
 
 
 def _mirror_inference(handler: RequestHandler, local: Callable[[RequestHandler], None]) -> None:
-    """Route miroir signee (`/cluster/v1/*`), replica seulement : meme fonction que la route publique."""
+    """Signed mirror route (`/cluster/v1/*`), replica only: same function as the public route."""
     if handler.server.engine.config.role != "replica":
-        send_error_json(handler, 409, "not_replica", "seul un replica reçoit une requête relayée")
+        send_error_json(handler, 409, "not_replica", "only a replica receives a relayed request")
         return
     local(handler)
 
@@ -589,7 +591,7 @@ def _cluster_messages(handler: RequestHandler) -> None:
 def _messages_local(handler: RequestHandler) -> None:
     engine = handler.server.engine
     if handler.body is None:
-        send_json(handler, 400, anthropic.error_body("invalid_request_error", "corps JSON requis"))
+        send_json(handler, 400, anthropic.error_body("invalid_request_error", "JSON body required"))
         return
     model = engine.think_model()
     try:
@@ -615,12 +617,12 @@ def _messages_local(handler: RequestHandler) -> None:
     send_json(handler, 200, payload)
 
 
-# Nombre maximal de textes par requete d'embeddings.
+# Maximum number of texts per embeddings request.
 EMBED_INPUT_MAX = 256
 
 
 def _embed_inputs(raw: Any) -> list[str] | None:
-    """Textes de `input` : une chaine non vide, ou une liste non vide de chaines (au plus EMBED_INPUT_MAX)."""
+    """Texts of `input`: a non-empty string, or a non-empty list of strings (at most EMBED_INPUT_MAX)."""
     if isinstance(raw, str):
         return [raw] if raw else None
     if isinstance(raw, list) and raw and len(raw) <= EMBED_INPUT_MAX and all(isinstance(t, str) for t in raw):
@@ -628,16 +630,17 @@ def _embed_inputs(raw: Any) -> list[str] | None:
     return None
 
 
-def _embed_base64(vecteur: list[float]) -> str:
-    """Vecteur en float32 little-endian, encode en base64 : `encoding_format: "base64"` du format OpenAI."""
-    return base64.b64encode(struct.pack(f"<{len(vecteur)}f", *vecteur)).decode("ascii")
+def _embed_base64(vector: list[float]) -> str:
+    """Vector as little-endian float32, encoded in base64: `encoding_format: "base64"` of the OpenAI
+    format."""
+    return base64.b64encode(struct.pack(f"<{len(vector)}f", *vector)).decode("ascii")
 
 
 def _embeddings(handler: RequestHandler) -> None:
-    """POST /v1/embeddings (format OpenAI). Toujours servi localement : jamais relaye vers un replica."""
+    """POST /v1/embeddings (OpenAI format). Always served locally: never relayed to a replica."""
     engine = handler.server.engine
     if handler.body is None:
-        send_error_json(handler, 400, "invalid_request_error", "corps JSON requis")
+        send_error_json(handler, 400, "invalid_request_error", "JSON body required")
         return
     inputs = _embed_inputs(handler.body.get("input"))
     if inputs is None:
@@ -645,12 +648,12 @@ def _embeddings(handler: RequestHandler) -> None:
             handler,
             400,
             "invalid_request_error",
-            f"input : une chaîne non vide, ou une liste non vide de chaînes ({EMBED_INPUT_MAX} au plus)",
+            f"input: a non-empty string, or a non-empty list of strings ({EMBED_INPUT_MAX} at most)",
         )
         return
     encoding = handler.body.get("encoding_format")
     if encoding not in (None, "float", "base64"):
-        send_error_json(handler, 400, "invalid_request_error", 'encoding_format : "float" ou "base64"')
+        send_error_json(handler, 400, "invalid_request_error", 'encoding_format: "float" or "base64"')
         return
     try:
         done = engine.embed(inputs)
@@ -666,8 +669,8 @@ def _embeddings(handler: RequestHandler) -> None:
     tokens = int(done.get("prompt_tokens") or 0)
     encode = _embed_base64 if encoding == "base64" else list
     data = [
-        {"object": "embedding", "index": i, "embedding": encode(vecteur)}
-        for i, vecteur in enumerate(done.get("embeddings") or [])
+        {"object": "embedding", "index": i, "embedding": encode(vector)}
+        for i, vector in enumerate(done.get("embeddings") or [])
     ]
     send_json(
         handler,
@@ -684,7 +687,7 @@ def _embeddings(handler: RequestHandler) -> None:
 def _admin_pairing_code(handler: RequestHandler) -> None:
     engine = handler.server.engine
     if engine.config.role != "master":
-        send_error_json(handler, 409, "not_master", "seul un master ouvre un code d'appairage")
+        send_error_json(handler, 409, "not_master", "only a master opens a pairing code")
         return
     code = engine.pairing.new_code()
     send_json(handler, 200, {"code": code, "expires_at": engine.pairing.expires_at})
@@ -694,7 +697,7 @@ def _admin_cluster_join(handler: RequestHandler) -> None:
     body = handler.body or {}
     master, code = body.get("master"), body.get("code")
     if not isinstance(master, str) or not isinstance(code, str):
-        send_error_json(handler, 400, "invalid_request_error", "master et code : chaînes requises")
+        send_error_json(handler, 400, "invalid_request_error", "master and code: strings required")
         return
     engine = handler.server.engine
     try:
@@ -714,10 +717,10 @@ def _admin_cluster_leave(handler: RequestHandler) -> None:
 
 
 def _cluster_join_start(handler: RequestHandler) -> None:
-    """Ouverte : aucune signature (le secret n'existe pas encore). Le code n'est jamais envoye."""
+    """Open: no signature (the secret does not exist yet). The code is never sent."""
     public = (handler.body or {}).get("public")
     if not isinstance(public, str):
-        send_error_json(handler, 400, "invalid_request_error", "public : clé publique DH requise")
+        send_error_json(handler, 400, "invalid_request_error", "public: DH public key required")
         return
     try:
         client_public = parse_public(public)
@@ -733,11 +736,11 @@ def _cluster_join_start(handler: RequestHandler) -> None:
 
 
 def _cluster_join_finish(handler: RequestHandler) -> None:
-    """Ouverte : rend la preuve du master et le secret scelle si la preuve du replica est juste."""
+    """Open: returns the master's proof and the sealed secret if the replica's proof is correct."""
     body = handler.body or {}
     session_id, client_proof = body.get("session"), body.get("proof")
     if not isinstance(session_id, str) or not isinstance(client_proof, str):
-        send_error_json(handler, 400, "invalid_request_error", "session et proof : chaînes requises")
+        send_error_json(handler, 400, "invalid_request_error", "session and proof: strings required")
         return
     try:
         result = handler.server.engine.finish_join(session_id, client_proof)
@@ -754,33 +757,33 @@ def _cluster_join_finish(handler: RequestHandler) -> None:
 
 
 def _cluster_ping(handler: RequestHandler) -> None:
-    """Route signee minimale : sert aux tests et aux issues suivantes."""
+    """Minimal signed route: used by tests and the following issues."""
     send_json(handler, 200, {"name": handler.server.engine.node_name, "version": VERSION})
 
 
 def _cluster_state(handler: RequestHandler) -> None:
-    """Etat signe servi au master de la grappe. Jamais de clé d'API ni de secret."""
+    """Signed state served to the cluster master. Never an API key or a secret."""
     send_json(handler, 200, handler.server.engine.cluster_state())
 
 
-# Taille des blocs lus puis envoyes pour un fichier de modele.
+# Block size read then sent for a model file.
 MODEL_BLOCK = 1024 * 1024
 
 
 def _cluster_model_folder(handler: RequestHandler, model_id: str) -> Path | None:
-    """Dossier du modele `model_id`, cherche dans la liste locale. Absent : 404 et None."""
+    """Folder of model `model_id`, looked up in the local list. Missing: 404 and None."""
     for item in models.scan(handler.server.engine.config.models_dir):
         if item["id"] == model_id:
             return Path(item["path"])
-    send_error_json(handler, 404, "unknown_model", f"modèle inconnu : {model_id}")
+    send_error_json(handler, 404, "unknown_model", f"unknown model: {model_id}")
     return None
 
 
 def _cluster_model_manifest(handler: RequestHandler) -> None:
-    """Manifeste signe d'un modele local : chemins, tailles et sha256 de chaque fichier."""
+    """Signed manifest of a local model: paths, sizes and sha256 of each file."""
     model_id = handler.query.get("id")
     if not model_id:
-        send_error_json(handler, 400, "invalid_request_error", "id : identifiant du modèle requis")
+        send_error_json(handler, 400, "invalid_request_error", "id: model identifier required")
         return
     folder = _cluster_model_folder(handler, model_id)
     if folder is None:
@@ -794,22 +797,22 @@ def _cluster_model_manifest(handler: RequestHandler) -> None:
 
 
 def _cluster_model_file(handler: RequestHandler) -> None:
-    """Un fichier listé dans le manifeste d'un modele local, par blocs, avec plage `bytes=N-`."""
+    """A file listed in the manifest of a local model, in blocks, with range `bytes=N-`."""
     model_id = handler.query.get("id")
     if not model_id:
-        send_error_json(handler, 400, "invalid_request_error", "id : identifiant du modèle requis")
+        send_error_json(handler, 400, "invalid_request_error", "id: model identifier required")
         return
     folder = _cluster_model_folder(handler, model_id)
     if folder is None:
         return
     path = sync_master.safe_file(folder, handler.query.get("path") or "")
     if path is None:
-        send_error_json(handler, 400, "bad_path", "path : fichier du manifeste, relatif au modèle")
+        send_error_json(handler, 400, "bad_path", "path: manifest file, relative to the model")
         return
     try:
         stream = path.open("rb")
     except OSError:
-        send_error_json(handler, 404, "not_found", "fichier absent du modèle")
+        send_error_json(handler, 404, "not_found", "file missing from model")
         return
     with stream:
         _send_model_file(handler, stream)
@@ -819,7 +822,7 @@ def _send_model_file(handler: RequestHandler, stream: Any) -> None:
     size = os.fstat(stream.fileno()).st_size
     span = sync_master.parse_range(handler.headers.get("Range"), size)
     if span == "invalid":
-        body = {"error": {"type": "invalid_range", "message": "Range : bytes=N- attendu, avec N < taille"}}
+        body = {"error": {"type": "invalid_range", "message": "Range: bytes=N- expected, with N < size"}}
         send_json(handler, 416, body, {"Content-Range": f"bytes */{size}"})
         return
     if span is None:
@@ -845,25 +848,25 @@ def _send_model_file(handler: RequestHandler, stream: Any) -> None:
             handler.wfile.write(block)
             remaining -= len(block)
     except CLIENT_GONE:
-        # Le client est parti en cours d'envoi : arret silencieux.
+        # The client left mid-send: stop silently.
         return
 
 
 def _cluster_sync_start(handler: RequestHandler) -> None:
-    """Replica, route signee : le master appelant demande un modele. Son adresse vient de la connexion."""
+    """Replica, signed route: the calling master requests a model. Its address comes from the connection."""
     engine = handler.server.engine
     if engine.config.role != "replica":
-        send_error_json(handler, 409, "not_replica", "seul un replica reçoit un modèle")
+        send_error_json(handler, 409, "not_replica", "only a replica receives a model")
         return
     body = handler.body or {}
     model_id, port = body.get("id"), body.get("port")
     if not sync_replica.valid_model_id(model_id):
-        send_error_json(handler, 400, "invalid_request_error", "id : identifiant de modèle valide requis")
+        send_error_json(handler, 400, "invalid_request_error", "id: valid model identifier required")
         return
     if type(port) is not int or not 1 <= port <= 65535:
-        send_error_json(handler, 400, "invalid_request_error", "port : entier entre 1 et 65535")
+        send_error_json(handler, 400, "invalid_request_error", "port: integer between 1 and 65535")
         return
-    # L'hote du master est l'appelant signe, jamais une adresse du corps.
+    # The master's host is the signed caller, never an address from the body.
     ip = handler.client_address[0]
     master = f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}"
     try:
@@ -882,7 +885,7 @@ def _cluster_sync_state(handler: RequestHandler) -> None:
 
 
 def _admin_replicas(handler: RequestHandler) -> None:
-    """Replicas de la grappe vus par ce Mac. Liste vide si ce Mac n'est pas master."""
+    """Cluster replicas seen by this Mac. Empty list if this Mac is not master."""
     engine = handler.server.engine
     replicas = engine.replicas.list() if engine.config.role == "master" else []
     send_json(handler, 200, {"replicas": replicas})
@@ -891,7 +894,7 @@ def _admin_replicas(handler: RequestHandler) -> None:
 def _admin_mode(handler: RequestHandler) -> None:
     mode = (handler.body or {}).get("mode")
     if mode not in MODES:
-        send_error_json(handler, 400, "invalid_request_error", f"mode : {', '.join(MODES)} attendu")
+        send_error_json(handler, 400, "invalid_request_error", f"mode: {', '.join(MODES)} expected")
         return
     try:
         handler.server.engine.set_mode(mode)
@@ -907,7 +910,7 @@ def _admin_mode(handler: RequestHandler) -> None:
 def _admin_role(handler: RequestHandler) -> None:
     role = (handler.body or {}).get("role")
     if role not in ROLES:
-        send_error_json(handler, 400, "invalid_request_error", f"role : {' ou '.join(ROLES)} attendu")
+        send_error_json(handler, 400, "invalid_request_error", f"role: {' or '.join(ROLES)} expected")
         return
     try:
         handler.server.engine.set_role(role)
@@ -920,17 +923,17 @@ def _admin_role(handler: RequestHandler) -> None:
     send_json(handler, 200, {"role": role})
 
 
-# Routes /cluster/* ouvertes (appairage) : pas de signature. Toute autre route /cluster/* est signee.
+# Open /cluster/* routes (pairing): no signature. Every other /cluster/* route is signed.
 CLUSTER_OPEN_PATHS = ("/cluster/join/start", "/cluster/join/finish")
-# Corps d'une requete /cluster/* : plafond, au-dela duquel 413.
+# Body of a /cluster/* request: cap, beyond which 413.
 CLUSTER_BODY_MAX = 1024 * 1024
-# Corps des routes miroir d'inference (`/cluster/v1/*`) : une requete de chat peut peser lourd.
+# Body of inference mirror routes (`/cluster/v1/*`): a chat request can be heavy.
 CLUSTER_INFER_BODY_MAX = 32 * 1024 * 1024
-# Au-dela du plafond, le corps annonce est vide jusqu'a cette taille avant fermeture.
+# Beyond the cap, the announced body is drained up to this size before closing.
 DRAIN_MAX = 8 * CLUSTER_BODY_MAX
-# Corps des routes de decision (`/v1/systemone`, `/v1/evaluate`) : relayes octet pour octet, 413 au-dela.
+# Body of decision routes (`/v1/systemone`, `/v1/evaluate`): relayed byte for byte, 413 beyond.
 DECISION_BODY_MAX = 8 * 1024 * 1024
-# Vidange du corps refuse : le double du plafond, pour que le 413 arrive sans fermeture brutale.
+# Draining of a refused body: twice the cap, so the 413 arrives without an abrupt close.
 DECISION_DRAIN_MAX = 2 * DECISION_BODY_MAX
 DECISION_PATHS = ("/v1/systemone", "/v1/evaluate")
 
@@ -979,18 +982,18 @@ ROUTES: dict[tuple[str, str], Callable[[RequestHandler], None]] = {
 
 
 class _Server(ThreadingHTTPServer):
-    """Serveur a un thread par connexion. La boucle d'ecoute ne fait qu'accepter : le thread de chaque
-    connexion est lance par `_launch`, dans son propre thread. Lancer un thread rend la main au thread
-    lance ; fait dans la boucle d'ecoute, cela laisse la file du systeme deborder sous une rafale (elle
-    est plafonnee par `kern.ipc.somaxconn`, 128 par defaut sur macOS) et des connexions sont coupees."""
+    """Server with one thread per connection. The accept loop only accepts: each connection's
+    thread is started by `_launch`, in its own thread. Starting a thread hands control back to the
+    launching thread; done in the accept loop, this lets the system queue overflow under a burst (it
+    is capped by `kern.ipc.somaxconn`, 128 by default on macOS) and connections get dropped."""
 
     engine: Engine
-    # File d'attente de connexions demandee au systeme (defaut de la bibliotheque : 5).
+    # Connection queue size requested from the system (library default: 5).
     request_queue_size = 512
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, **kwargs)
-        # Connexions acceptees, en attente de leur thread. `None` arrete `_launch`.
+        # Accepted connections, waiting for their thread. `None` stops `_launch`.
         self._accepted: queue.SimpleQueue[tuple[Any, Any] | None] = queue.SimpleQueue()
         self._launcher = threading.Thread(target=self._launch, name="one-launch", daemon=True)
         self._launcher.start()
@@ -1011,14 +1014,14 @@ class _Server(ThreadingHTTPServer):
 
 
 class RequestHandler(BaseHTTPRequestHandler):
-    body: dict[str, Any] | None = None  # corps JSON d'un POST ; None si vide ou autre methode
-    query: dict[str, str] = {}  # premiere valeur de chaque parametre de la chaine de requete
-    raw_body: bytes = b""  # corps brut, lu une seule fois (signature des routes /cluster/*)
+    body: dict[str, Any] | None = None  # JSON body of a POST; None if empty or another method
+    query: dict[str, str] = {}  # first value of each query string parameter
+    raw_body: bytes = b""  # raw body, read only once (signature of /cluster/* routes)
     _raw_read: bool = False
-    status_sent: int | None = None  # statut de la reponse envoyee pour cette requete
+    status_sent: int | None = None  # status of the response sent for this request
 
     def log_message(self, format: str, *args: Any) -> None:
-        """Pas de trace par requete sur stderr."""
+        """No per-request trace on stderr."""
 
     def send_response(self, code: int, message: str | None = None) -> None:
         self.status_sent = code
@@ -1044,21 +1047,21 @@ class RequestHandler(BaseHTTPRequestHandler):
         parts = urlsplit(self.path)
         path = parts.path
         if path.startswith("/admin/") and not _is_loopback(self.client_address[0]):
-            send_error_json(self, 403, "forbidden", "reserve aux appels locaux")
+            send_error_json(self, 403, "forbidden", "local calls only")
             return
-        # /cluster/* : corps brut plafonne, puis signature (sauf l'appairage, ouvert).
+        # /cluster/*: raw body capped, then signature (except pairing, which is open).
         if path.startswith("/cluster/"):
             limit = CLUSTER_INFER_BODY_MAX if path.startswith("/cluster/v1/") else CLUSTER_BODY_MAX
             if not self._read_raw(limit):
                 return
             if path not in CLUSTER_OPEN_PATHS and not self._cluster_signed(method):
                 return
-        # Controle d'acces avant la lecture du corps et avant le routage.
+        # Access control before reading the body and before routing.
         api_key = self.server.engine.config.api_key
         if api_key and path.startswith("/v1/") and not _key_matches(self, api_key):
             _send_unauthorized(self, path)
             return
-        # Routes de decision : corps brut plafonne a 8 Mio (413), relaye tel quel par la route.
+        # Decision routes: raw body capped at 8 MiB (413), relayed as-is by the route.
         if method == "POST" and path in DECISION_PATHS:
             if not self._read_raw(DECISION_BODY_MAX, DECISION_DRAIN_MAX):
                 return
@@ -1067,12 +1070,12 @@ class RequestHandler(BaseHTTPRequestHandler):
         self.query = {key: values[0] for key, values in parse_qs(parts.query).items()}
         route = ROUTES.get((method, path))
         if route is None:
-            send_error_json(self, 404, "not_found", f"route inconnue : {method} {path}")
+            send_error_json(self, 404, "not_found", f"unknown route: {method} {path}")
             return
         route(self)
 
     def _cluster_signed(self, method: str) -> bool:
-        """Vrai si la requete est signee avec le secret de grappe. Sinon 401 deja envoye."""
+        """True if the request is signed with the cluster secret. Otherwise 401 already sent."""
         ok = verify(
             self.server.engine.config.cluster_secret,
             method,
@@ -1083,14 +1086,14 @@ class RequestHandler(BaseHTTPRequestHandler):
             time.time(),
         )
         if not ok:
-            message = "signature absente, invalide ou horodatage hors fenêtre"
+            message = "missing or invalid signature, or timestamp outside window"
             send_error_json(self, 401, "bad_signature", message)
         return ok
 
     def _read_raw(self, limit: int | None, drain_max: int = DRAIN_MAX) -> bool:
-        """Lit le corps brut, une seule fois. Faux si refuse (400 ou 413 deja envoye).
+        """Reads the raw body, only once. False if refused (400 or 413 already sent).
 
-        Au-dela de `limit`, le corps annonce est vide jusqu'a `drain_max` octets, puis la connexion ferme.
+        Beyond `limit`, the announced body is drained up to `drain_max` bytes, then the connection closes.
         """
         if self._raw_read:
             return True
@@ -1099,11 +1102,11 @@ class RequestHandler(BaseHTTPRequestHandler):
         except ValueError:
             length = -1
         if length < 0:
-            send_error_json(self, 400, "invalid_request_error", "Content-Length invalide")
+            send_error_json(self, 400, "invalid_request_error", "Invalid Content-Length")
             return False
         if limit is not None and length > limit:
-            send_error_json(self, 413, "payload_too_large", f"corps limité à {limit} octets")
-            # Corps annoncé vidé (borné) avant fermeture : sinon la fermeture réinitialise la connexion.
+            send_error_json(self, 413, "payload_too_large", f"body limited to {limit} bytes")
+            # Announced body drained (bounded) before closing: otherwise closing resets the connection.
             self.close_connection = True
             if length <= drain_max:
                 self.rfile.read(length)
@@ -1113,7 +1116,7 @@ class RequestHandler(BaseHTTPRequestHandler):
         return True
 
     def _read_body(self) -> bool:
-        """Decode le corps d'un POST en objet JSON. Faux si invalide (400 deja envoye)."""
+        """Decode a POST body into a JSON object. False if invalid (400 already sent)."""
         if not self._read_raw(None):
             return False
         if not self.raw_body:
@@ -1121,34 +1124,34 @@ class RequestHandler(BaseHTTPRequestHandler):
         try:
             body = json.loads(self.raw_body.decode("utf-8"))
         except ValueError:
-            send_error_json(self, 400, "invalid_request_error", "corps JSON invalide")
+            send_error_json(self, 400, "invalid_request_error", "invalid JSON body")
             return False
         if not isinstance(body, dict):
-            send_error_json(self, 400, "invalid_request_error", "le corps doit etre un objet JSON")
+            send_error_json(self, 400, "invalid_request_error", "the body must be a JSON object")
             return False
         self.body = body
         return True
 
 
 def make_server(engine: Engine, host: str, port: int) -> _Server:
-    """Construit le serveur sans le lancer. `port=0` : port libre, lu dans `server_address[1]`."""
+    """Build the server without starting it. `port=0`: free port, read from `server_address[1]`."""
     server = _Server((host, port), RequestHandler)
     server.engine = engine
-    # Adresse reelle d'ecoute : `/admin/state` compare la configuration a ces valeurs.
+    # Actual listening address: `/admin/state` compares the configuration against these values.
     engine.bound(host, server.server_address[1])
     return server
 
 
 def main(argv: list[str] | None = None) -> int:
     cfg = load_config()
-    parser = argparse.ArgumentParser(prog="python -m one.server", description="Serveur HTTP d'Odyssai-one.")
+    parser = argparse.ArgumentParser(prog="python -m one.server", description="Odyssai-one HTTP server.")
     parser.add_argument("--host", default=cfg.host)
     parser.add_argument("--port", type=int, default=cfg.port)
     args = parser.parse_args(argv)
     engine = Engine(cfg, config_path=default_path())
     engine.startup()
     server = make_server(engine, args.host, args.port)
-    # Apres `make_server` : le port d'ecoute est connu. Sans effet hors mode `replica`.
+    # After `make_server`: the listening port is known. No effect outside `replica` mode.
     engine.start_discovery()
     try:
         server.serve_forever()

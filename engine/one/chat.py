@@ -1,8 +1,8 @@
-"""Chat completions : requete OpenAI vers requete du runner, et evenements vers reponse OpenAI.
+"""Chat completions: OpenAI request to runner request, and events to OpenAI response.
 
-Non streame (`build_response`) ou streame en SSE (`stream_chunks`, `sse`).
+Non-streaming (`build_response`) or streaming over SSE (`stream_chunks`, `sse`).
 
-Fonctions pures : aucun code HTTP, aucun acces au runner. `server.py` fait le lien.
+Pure functions: no HTTP code, no access to the runner. `server.py` makes the link.
 """
 
 from __future__ import annotations
@@ -14,28 +14,28 @@ from collections.abc import Iterable, Iterator
 
 from one import reasoning
 
-# Champs de la requete OpenAI transmis au runner tels quels, seulement s'ils sont presents et non None.
-# `stream` et `stream_options` ne sont jamais transmis : le streaming vit dans le serveur.
+# OpenAI request fields passed through to the runner as-is, only if present and not None.
+# `stream` and `stream_options` are never passed through: streaming lives in the server.
 PASSTHROUGH_KEYS = ("tools", "tool_choice", "temperature", "top_p", "top_k", "min_p", "stop", "session_id")
 SSE_DONE = b"data: [DONE]\n\n"
-# Le runner retient le texte d'un appel d'outil jusqu'a la fin de la generation et emet `progress` a la
-# place (comme pendant le prefill). Le flux relaie alors au plus un signe de vie par cet intervalle, sinon
-# le client n'entend rien pendant toute l'ecriture de l'appel et coupe sur son delai d'inactivite.
+# The runner holds back the text of a tool call until the end of generation and emits `progress` instead
+# (as during prefill). The stream then relays at most one keepalive per this interval, otherwise
+# the client hears nothing during the whole writing of the call and drops on its inactivity timeout.
 PROGRESS_CHUNK_S = 2.0
-# Forme du signe de vie : une reflexion vide. Un delta `{}` est jete par LiteLLM (`is_chunk_non_empty`,
-# v1.110.2), qui ne laisse passer un fragment sans texte que s'il porte `reasoning_content`.
+# Shape of the keepalive: an empty reasoning. An empty delta `{}` is dropped by LiteLLM (`is_chunk_non_empty`,
+# v1.110.2), which only lets through a fragment without text if it carries `reasoning_content`.
 PROGRESS_DELTA = {"reasoning_content": ""}
 
 
 class BadRequest(Exception):
-    """Requete invalide. Le message part dans la reponse 400."""
+    """Invalid request. The message goes into the 400 response."""
 
 
 class RunnerFailure(Exception):
-    """Le runner a rendu une erreur, ou s'est termine sans evenement de fin.
+    """The runner returned an error, or finished without an end event.
 
-    `status` : 400 quand le moteur a refuse la requete du client (prompt plus long que le contexte...),
-    avec son `type` et son `code` ; 500 sinon.
+    `status`: 400 when the engine rejected the client's request (prompt longer than the context...),
+    with its `type` and its `code`; 500 otherwise.
     """
 
     def __init__(self, message: str, status: int = 500, type_: str = "runner_error", code: str | None = None):
@@ -46,14 +46,14 @@ class RunnerFailure(Exception):
 
     @classmethod
     def from_event(cls, event: dict) -> RunnerFailure:
-        message = str(event.get("error", "erreur du runner"))
+        message = str(event.get("error", "runner error"))
         if event.get("status") == 400:
             code = event.get("code")
             return cls(message, 400, str(event.get("type") or "invalid_request_error"), code and str(code))
         return cls(message)
 
     def body(self) -> dict:
-        """Corps d'erreur OpenAI."""
+        """OpenAI error body."""
         error = {"message": str(self), "type": self.type}
         if self.code:
             error["code"] = self.code
@@ -70,20 +70,20 @@ def wants_usage(body: dict) -> bool:
 
 
 def sse(obj: dict) -> bytes:
-    """Une trame SSE `data:` portant `obj` en JSON compact."""
+    """An SSE `data:` frame carrying `obj` as compact JSON."""
     return b"data: " + json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n\n"
 
 
 def _enable_thinking(body: dict) -> bool | None:
-    """`enable_thinking` (booleen), ou son alias `thinking` (booleen ou `{"type": "enabled"|"disabled"}`).
+    """`enable_thinking` (boolean), or its alias `thinking` (boolean or `{"type": "enabled"|"disabled"}`).
 
-    Sans champ canonique de premier niveau, repli sur les alias de `chat_template_kwargs` et de `thinking`.
-    Le canonique gagne toujours s'il est donne.
+    Without a canonical top-level field, fall back to the aliases in `chat_template_kwargs` and `thinking`.
+    The canonical one always wins if given.
     """
     if body.get("enable_thinking") is not None:
         value = body["enable_thinking"]
         if not isinstance(value, bool):
-            raise BadRequest("enable_thinking : un booleen attendu")
+            raise BadRequest("enable_thinking: a boolean expected")
         return value
     thinking = body.get("thinking")
     if thinking is None:
@@ -91,15 +91,15 @@ def _enable_thinking(body: dict) -> bool | None:
     if isinstance(thinking, bool):
         return thinking
     if isinstance(thinking, dict):
-        # Un autre type (`adaptive`) laisse le modele sur son reglage par defaut.
+        # Another type (`adaptive`) leaves the model on its default setting.
         return {"enabled": True, "disabled": False}.get(thinking.get("type"))
-    raise BadRequest('thinking : un booleen, ou un objet {"type": "enabled" | "disabled"} attendu')
+    raise BadRequest('thinking: a boolean, or an object {"type": "enabled" | "disabled"} expected')
 
 
 def _reasoning_effort(body: dict) -> str | None:
-    """`reasoning_effort` brut, tel que demande ; sinon son alias, validé de la même façon.
+    """Raw `reasoning_effort`, as requested; otherwise its alias, validated the same way.
 
-    Chaine vide : absent (le canonique vide laisse donc la place a l'alias).
+    Empty string: absent (the canonical value therefore leaves room for the alias).
     """
     value = body.get("reasoning_effort")
     if value in (None, ""):
@@ -107,23 +107,23 @@ def _reasoning_effort(body: dict) -> str | None:
     if value in (None, ""):
         return None
     if not isinstance(value, str):
-        raise BadRequest("reasoning_effort : une chaine attendue")
+        raise BadRequest("reasoning_effort: a string is expected")
     return value
 
 
 def thinking_params(body: dict, model: str | None = None) -> tuple[bool | None, str | None]:
-    """(enable_thinking, reasoning_effort brut) lus comme `build_runner_request`, pour le `Splitter`."""
+    """(enable_thinking, raw reasoning_effort) read like `build_runner_request`, for the `Splitter`."""
     return reasoning.resolve_thinking(model, _enable_thinking(body)), _reasoning_effort(body)
 
 
 def build_runner_request(body: dict, model: str | None = None) -> dict:
-    """Valide le corps d'une requete chat et construit la commande `gen` du runner.
+    """Validate the body of a chat request and build the runner's `gen` command.
 
-    `model` : nom du modele charge, pour traduire `reasoning_effort` dans son vocabulaire.
+    `model`: name of the loaded model, to translate `reasoning_effort` into its vocabulary.
     """
     messages = body.get("messages")
     if not isinstance(messages, list) or not messages:
-        raise BadRequest("messages : une liste non vide est requise")
+        raise BadRequest("messages: a non-empty list is required")
     req: dict = {"id": "chatcmpl-" + uuid.uuid4().hex, "messages": messages}
     for key in PASSTHROUGH_KEYS:
         if body.get(key) is not None:
@@ -142,14 +142,14 @@ def build_runner_request(body: dict, model: str | None = None) -> dict:
     return req
 
 
-# Types de partie image d'un message `user` : l'URL est dans `image_url`, objet `{"url": ...}` ou chaine.
+# Image part types of a `user` message: the URL is in `image_url`, object `{"url": ...}` or string.
 IMAGE_PART_TYPES = ("image_url", "input_image")
 
 
 def image_uris(messages: list) -> list[str]:
-    """URI des parties image des messages `user`, dans l'ordre. Ne modifie pas les messages.
+    """URIs of the image parts of `user` messages, in order. Does not modify the messages.
 
-    Leve `BadRequest` pour une image qui n'est pas une URI `data:` (pas de telechargement).
+    Raises `BadRequest` for an image that is not a `data:` URI (no downloading).
     """
     uris: list[str] = []
     for message in messages:
@@ -164,36 +164,36 @@ def image_uris(messages: list) -> list[str]:
             ref = part.get("image_url")
             url = ref.get("url") if isinstance(ref, dict) else ref
             if not isinstance(url, str) or not url.startswith("data:"):
-                raise BadRequest("image : seule une URI data: est acceptee")
+                raise BadRequest("image: only a data: URI is accepted")
             uris.append(url)
     return uris
 
 
 def _split(splitter, text: str) -> tuple[str, str]:
-    """(reasoning, content) d'un texte. Sans splitter : tout est reponse."""
+    """(reasoning, content) of a text. Without splitter: everything is the answer."""
     if splitter is None:
         return "", text
     return splitter.feed(text)
 
 
 def _token_parts(event: dict, splitter) -> tuple[str, str]:
-    """(reasoning, content) d'un evenement `token` : deja separe (Splash) ou decoupe par `splitter`."""
+    """(reasoning, content) of a `token` event: already separated (Splash) or split by `splitter`."""
     if "reasoning" in event or "content" in event:
         return str(event.get("reasoning") or ""), str(event.get("content") or "")
     return _split(splitter, event.get("text") or "")
 
 
 def _flush(splitter) -> tuple[str, str]:
-    """(reasoning, content) du reliquat. Sans splitter : rien."""
+    """(reasoning, content) of the remainder. Without splitter: nothing."""
     if splitter is None:
         return "", ""
     return splitter.flush()
 
 
 def build_response(request_id: str, model: str, events: Iterable[dict], created: int, splitter=None) -> dict:
-    """Consomme les evenements du runner jusqu'au terminal et rend une reponse `chat.completion`.
+    """Consume the runner events up to the terminal one and return a `chat.completion` response.
 
-    `splitter` : sépare la réflexion (`reasoning_content`) de la réponse (`content`). None : inchangé.
+    `splitter`: separates the reasoning (`reasoning_content`) from the answer (`content`). None: unchanged.
     """
     content_parts: list[str] = []
     reasoning_parts: list[str] = []
@@ -217,7 +217,7 @@ def build_response(request_id: str, model: str, events: Iterable[dict], created:
                 event,
                 created,
             )
-    raise RunnerFailure("le runner n'a pas rendu de fin")
+    raise RunnerFailure("the runner did not return an end")
 
 
 def stream_chunks(
@@ -229,13 +229,13 @@ def stream_chunks(
     splitter=None,
     clock=time.monotonic,
 ) -> Iterator[dict]:
-    """Rend les fragments `chat.completion.chunk` a envoyer, dans l'ordre : role, tokens, tool calls,
-    fragment final, usage eventuel. Sur erreur du runner (ou fin sans terminal), rend un seul objet
-    `{"error": ...}` et s'arrete.
+    """Yields the `chat.completion.chunk` fragments to send, in order: role, tokens, tool calls,
+    final fragment, optional usage. On runner error (or end without terminal), yields a single
+    `{"error": ...}` object and stops.
 
-    `splitter` : chaque token donne au plus un fragment `reasoning_content`, puis un fragment `content`.
-    Un `tool_delta` du runner donne un fragment `tool_calls`. Un `progress` donne un fragment
-    `PROGRESS_DELTA`, au plus un par `PROGRESS_CHUNK_S` sans texte.
+    `splitter`: each token yields at most one `reasoning_content` fragment, then one `content` fragment.
+    A runner `tool_delta` yields a `tool_calls` fragment. A `progress` yields a `PROGRESS_DELTA` fragment,
+    at most one per `PROGRESS_CHUNK_S` without text.
     """
     yield _envelope(
         "chat.completion.chunk", request_id, model, created, [_choice({"role": "assistant", "content": ""})]
@@ -249,7 +249,7 @@ def stream_chunks(
                 last = clock()
             yield from _delta_chunks(request_id, model, created, reasoning_text, content_text)
         elif kind == "tool_delta":
-            # Appel d'outil au fil de sa generation : le runner donne deja la forme OpenAI du delta.
+            # Tool call as it is generated: the runner already gives the OpenAI shape of the delta.
             last = clock()
             yield _envelope(
                 "chat.completion.chunk",
@@ -272,13 +272,13 @@ def stream_chunks(
             yield from _delta_chunks(request_id, model, created, reasoning_text, content_text)
             yield from _tail_chunks(request_id, model, event, created, include_usage)
             return
-    yield RunnerFailure("le runner n'a pas rendu de fin").body()
+    yield RunnerFailure("the runner did not return an end").body()
 
 
 def _delta_chunks(
     request_id: str, model: str, created: int, reasoning_text: str, content_text: str
 ) -> Iterator[dict]:
-    """Fragments de texte : la reflexion d'abord, puis la reponse. Rien pour un texte vide."""
+    """Text fragments: reasoning first, then the answer. Nothing for empty text."""
     if reasoning_text:
         yield _envelope(
             "chat.completion.chunk",
@@ -297,7 +297,7 @@ def _tail_chunks(
     request_id: str, model: str, done: dict, created: int, include_usage: bool
 ) -> Iterator[dict]:
     tool_calls = done.get("tool_calls")
-    # Les premiers appels sont deja partis en entier par `tool_delta` : seuls les autres restent a envoyer.
+    # The first calls have already been sent in full via `tool_delta`: only the others remain to send.
     streamed = int(done.get("tool_calls_streamed") or 0)
     indexed = [{"index": i, **call} for i, call in enumerate(tool_calls or [])][streamed:]
     if indexed:
@@ -327,7 +327,7 @@ def _usage(done: dict) -> dict:
         "prompt_tokens": prompt_tokens,
         "completion_tokens": completion_tokens,
         "total_tokens": prompt_tokens + completion_tokens,
-        # Part du prompt reprise du cache du runner, sans preremplissage (forme OpenAI).
+        # Share of the prompt reused from the runner cache, without prefill (OpenAI shape).
         "prompt_tokens_details": {"cached_tokens": int(done.get("cached_tokens") or 0)},
     }
 
@@ -343,7 +343,7 @@ def _completion(
     if tool_calls:
         message["tool_calls"] = tool_calls
         finish_reason = "tool_calls"
-        if not content.strip():  # un contenu fait de blancs avant l'appel d'outil ne compte pas
+        if not content.strip():  # whitespace-only content before the tool call does not count
             message["content"] = None
     out = _envelope(
         "chat.completion",

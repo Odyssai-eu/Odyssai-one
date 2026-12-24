@@ -1,5 +1,5 @@
-# Dependances du moteur embarque dans l'app. Memes versions que les nodes d'OdyssAI-X
-# (requirements-node.txt) : le runner vendorise est valide contre ce jeu-la.
+# Dependencies of the engine embedded in the app. Same versions as the OdyssAI-X nodes
+# (requirements-node.txt): the vendored runner is validated against this set.
 
 # mlx-lm 0.32.2 needs mlx >= 0.32.3 although its pyproject says >= 0.32.2:
 # switch_layers passes `global_scale=` to mx.gather_qmm, which arrived in 0.32.3,

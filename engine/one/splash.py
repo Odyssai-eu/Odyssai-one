@@ -1,15 +1,15 @@
-"""Detection du lanceur externe Splash, des familles prises en charge et de leurs brouillons DFlash2.
+"""Detection of the external Splash launcher, supported families and their DFlash2 drafts.
 
-Bibliotheque standard seule. Aucune requete reseau : tout se resout localement sur le disque.
+Standard library only. No network requests: everything is resolved locally on disk.
 
-Recette : un dossier de modele peut porter `splash.json`, propriete du modele comme son drafter :
+Recipe: a model folder may carry `splash.json`, owned by the model like its drafter:
 
     {"model": "OWNER/REPO[:VARIANT]", "serve": ["--max-context", "47K", "--language-only", ...]}
 
-`serve` : options ajoutees a `splash serve`, validees par Splash lui-meme (une option inconnue l'arrete au
-demarrage, avec son message). `model` (optionnel) : modele du Hub que Splash sert a la place des poids du
-dossier, installe d'avance dans le cache Hugging Face du Mac (le runner tourne hors ligne) ; un GGUF se
-designe ainsi, avec sa variante apres `:`. Sans `model`, Splash sert les poids MLX du dossier.
+`serve`: options added to `splash serve`, validated by Splash itself (an unknown option stops it at
+startup, with its message). `model` (optional): Hub model that Splash serves instead of the folder's
+weights, installed in advance in the Mac's Hugging Face cache (the runner runs offline); a GGUF is
+designated this way, with its variant after `:`. Without `model`, Splash serves the folder's MLX weights.
 """
 
 from __future__ import annotations
@@ -25,21 +25,21 @@ from pathlib import Path
 from one import config as one_config
 from one.launcher import find_executable
 
-# Chemin explicite vers le lanceur `splash`, ou `off`/`0`/`false` pour desactiver Splash.
+# Explicit path to the `splash` launcher, or `off`/`0`/`false` to disable Splash.
 SPLASH_ENV = "ODYSSAI_ONE_SPLASH"
-# Dossier optionnel contenant les brouillons DFlash2 telecharges (ex. `~/splash/drafts`).
+# Optional folder containing the downloaded DFlash2 drafts (e.g. `~/splash/drafts`).
 SPLASH_DRAFTS_ENV = "ODYSSAI_ONE_SPLASH_DRAFTS_DIR"
-# Dossier du cache SSD persistant de Splash et plafond par modele.
+# Folder of Splash's persistent SSD cache and per-model cap.
 SPLASH_CACHE_ENV = "ODYSSAI_ONE_SPLASH_CACHE_DIR"
 SPLASH_CACHE_SIZE_ENV = "ODYSSAI_ONE_SPLASH_CACHE_SIZE"
 DEFAULT_CACHE_SIZE = "16G"
-# Concurrence par defaut de Splash (`--max-concurrent-requests`).
+# Splash's default concurrency (`--max-concurrent-requests`).
 SPLASH_SLOTS = 4
-# Recette Splash d'un modele, dans son dossier.
+# Splash recipe of a model, in its folder.
 RECIPE_FILE = "splash.json"
-# Options que le pont fixe lui-meme : une recette ne les donne pas.
+# Options that the bridge sets itself: a recipe does not provide them.
 BRIDGE_OPTIONS = frozenset({"--model", "--model-dir", "--draft-model", "--host", "--port", "--api-key"})
-# Options du cache SSD : une recette qui en donne une regle seule le cache.
+# SSD cache options: a recipe that provides one rules the cache alone.
 CACHE_OPTIONS = frozenset({"--max-cache-disk", "--persistent-cache", "--cache-dir"})
 CONCURRENCY_OPTION = "--max-concurrent-requests"
 
@@ -49,7 +49,7 @@ DEFAULT_LAUNCHER_PATHS = (
     Path("/usr/local/bin/splash"),
 )
 
-# Familles Splash -> depots Hugging Face de brouillons DFlash2 (du plus recent au plus ancien).
+# Splash families -> Hugging Face DFlash2 draft repos (from newest to oldest).
 FAMILY_DRAFTS: dict[str, tuple[str, ...]] = {
     "Qwen3.8-27B": ("incoai/Qwen3.8-27B-DFlash2", "z-lab/Qwen3.8-27B-DFlash2"),
     "Qwen3.6-35B-A3B": ("incoai/Qwen3.6-35B-A3B-DFlash2",),
@@ -64,17 +64,17 @@ _ROOT_RE = re.compile(r'ROOT=["\']([^"\']+)["\']')
 
 
 class RecipeError(ValueError):
-    """`splash.json` illisible ou contraire au pont. Le message est pour le client."""
+    """Unreadable `splash.json` or one that conflicts with the bridge. The message is for the client."""
 
 
 def option_name(arg: str) -> str | None:
-    """Nom d'une option (`--x` de `--x` ou `--x=v`), None pour une valeur."""
+    """Name of an option (`--x` from `--x` or `--x=v`), None for a value."""
     return arg.split("=", 1)[0] if arg.startswith("--") else None
 
 
 @dataclass(frozen=True)
 class SplashRecipe:
-    """Recette `splash.json` d'un modele : modele du Hub (ou None) et options de `splash serve`."""
+    """`splash.json` recipe of a model: Hub model (or None) and `splash serve` options."""
 
     hub_model: str | None = None
     serve_args: tuple[str, ...] = ()
@@ -84,7 +84,7 @@ class SplashRecipe:
 
     @property
     def slots(self) -> int | None:
-        """Valeur de `--max-concurrent-requests` dans la recette, ou None."""
+        """Value of `--max-concurrent-requests` in the recipe, or None."""
         args = self.serve_args
         for i, arg in enumerate(args):
             if arg == CONCURRENCY_OPTION and i + 1 < len(args):
@@ -95,40 +95,40 @@ class SplashRecipe:
 
 
 def read_recipe(model_dir: Path) -> SplashRecipe | None:
-    """Recette `splash.json` de `model_dir`, None sans fichier. Leve RecipeError si elle est fausse."""
+    """`splash.json` recipe of `model_dir`, None without a file. Raises RecipeError if it is wrong."""
     path = Path(model_dir) / RECIPE_FILE
     if not path.is_file():
         return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as err:
-        raise RecipeError(f"{RECIPE_FILE} illisible : {err}") from None
+        raise RecipeError(f"{RECIPE_FILE} unreadable: {err}") from None
     if not isinstance(data, dict) or set(data) - {"model", "serve"}:
-        raise RecipeError(f'{RECIPE_FILE} : un objet avec "model" et "serve" seulement')
+        raise RecipeError(f'{RECIPE_FILE}: an object with only "model" and "serve"')
     hub = data.get("model")
     if hub is not None and not (isinstance(hub, str) and "/" in hub and " " not in hub):
-        raise RecipeError(f'{RECIPE_FILE} : "model" doit etre OWNER/REPO[:VARIANT]')
+        raise RecipeError(f'{RECIPE_FILE}: "model" must be OWNER/REPO[:VARIANT]')
     serve = data.get("serve", [])
     if not isinstance(serve, list) or not all(isinstance(arg, str) and arg for arg in serve):
-        raise RecipeError(f'{RECIPE_FILE} : "serve" doit etre une liste de chaines')
+        raise RecipeError(f'{RECIPE_FILE}: "serve" must be a list of strings')
     recipe = SplashRecipe(hub_model=hub, serve_args=tuple(serve))
     owned = sorted(recipe.names() & BRIDGE_OPTIONS)
     if owned:
-        raise RecipeError(f"{RECIPE_FILE} : options fixees par le pont, interdites ici : {', '.join(owned)}")
+        raise RecipeError(f"{RECIPE_FILE}: options fixed by the bridge, forbidden here: {', '.join(owned)}")
     try:
         slots = recipe.slots
     except ValueError:
         slots = 0
     if CONCURRENCY_OPTION in recipe.names() and (slots is None or slots < 1):
-        raise RecipeError(f"{RECIPE_FILE} : {CONCURRENCY_OPTION} attend un entier >= 1")
+        raise RecipeError(f"{RECIPE_FILE}: {CONCURRENCY_OPTION} expects an integer >= 1")
     return recipe
 
 
 @dataclass(frozen=True)
 class SplashTarget:
-    """Resolution complete pour charger un modele via Splash.
+    """Full resolution for loading a model via Splash.
 
-    `family` et `draft_dir` sont None pour un modele du Hub (`recipe.hub_model`) : Splash les resout.
+    `family` and `draft_dir` are None for a Hub model (`recipe.hub_model`): Splash resolves them.
     """
 
     launcher: Path
@@ -138,7 +138,7 @@ class SplashTarget:
 
     @property
     def slots(self) -> int:
-        """Requetes menees de front : celles de la recette, sinon `SPLASH_SLOTS`."""
+        """Concurrent requests: those from the recipe, otherwise `SPLASH_SLOTS`."""
         return self.recipe.slots or SPLASH_SLOTS
 
 
@@ -147,12 +147,13 @@ def _env_map(env: Mapping[str, str] | None) -> Mapping[str, str]:
 
 
 def find_launcher(env: Mapping[str, str] | None = None) -> Path | None:
-    """Chemin executable du lanceur `splash`, ou None s'il est absent ou desactive."""
+    """Executable path of the `splash` launcher, or None if absent or disabled."""
     return find_executable("splash", SPLASH_ENV, DEFAULT_LAUNCHER_PATHS, env)
 
 
 def find_engine_binary(launcher: Path) -> Path | None:
-    """Binaire natif `engine/splash` associe au lanceur, pour `model-check` rapide. None si inconnu."""
+    """Native `engine/splash` binary associated with the launcher, for a fast `model-check`. None if
+    unknown."""
     resolved = launcher.expanduser().resolve()
     direct = resolved.parent / "engine" / "splash"
     if direct.is_file() and os.access(direct, os.X_OK):
@@ -182,7 +183,7 @@ def _read_json(path: Path) -> dict:
 
 
 def _is_dflash_draft(folder: Path) -> bool:
-    """Vrai si `folder/config.json` decrit un brouillon DFlash/DFlash2 (et non une tete MTP)."""
+    """True if `folder/config.json` describes a DFlash/DFlash2 draft (and not an MTP head)."""
     cfg = _read_json(folder / "config.json")
     if not cfg:
         return False
@@ -197,7 +198,7 @@ def _is_dflash_draft(folder: Path) -> bool:
 
 
 def _detect_family_from_config(model_dir: Path) -> str | None:
-    """Repli pur Python depuis `config.json` quand `engine/splash model-check` n'est pas disponible."""
+    """Pure Python fallback from `config.json` when `engine/splash model-check` is unavailable."""
     cfg = _read_json(model_dir / "config.json")
     if not cfg:
         return None
@@ -213,7 +214,7 @@ def _detect_family_from_config(model_dir: Path) -> str | None:
 
 
 def detect_family(model_dir: Path, launcher: Path | None = None) -> str | None:
-    """Nom de la famille Splash du dossier `model_dir`, ou None si le modele n'est pas pris en charge."""
+    """Splash family name of the `model_dir` folder, or None if the model is not supported."""
     cfg_path = Path(model_dir) / "config.json"
     if not cfg_path.is_file():
         return None
@@ -241,7 +242,7 @@ def detect_family(model_dir: Path, launcher: Path | None = None) -> str | None:
 
 
 def _hf_snapshot(repo_id: str, hf_cache: Path) -> Path | None:
-    """Snapshot local Hugging Face le plus recent pour `owner/name`, ou None."""
+    """Most recent local Hugging Face snapshot for `owner/name`, or None."""
     hub_dir = hf_cache / f"models--{repo_id.replace('/', '--')}"
     snapshots = hub_dir / "snapshots"
     if not snapshots.is_dir():
@@ -264,7 +265,7 @@ def find_draft(
     models_dir: Path | None = None,
     env: Mapping[str, str] | None = None,
 ) -> Path | None:
-    """Localise un brouillon DFlash2 sur le disque pour `family`, sans contact reseau."""
+    """Locate a DFlash2 draft on disk for `family`, without network access."""
     environ = _env_map(env)
     embedded = Path(model_dir) / "drafter"
     if _is_dflash_draft(embedded):
@@ -298,7 +299,7 @@ def find_draft(
 
 
 def default_cache_dir(env: Mapping[str, str] | None = None) -> Path:
-    """Dossier du cache SSD persistant de Splash."""
+    """Folder for Splash's persistent SSD cache."""
     environ = _env_map(env)
     override = environ.get(SPLASH_CACHE_ENV)
     if override:
@@ -309,7 +310,7 @@ def default_cache_dir(env: Mapping[str, str] | None = None) -> Path:
 
 
 def default_cache_size(env: Mapping[str, str] | None = None) -> str:
-    """Taille maximale par modele du cache SSD Splash (ex. `16G`, `0` pour desactiver)."""
+    """Maximum size per model for the Splash SSD cache (e.g. `16G`, `0` to disable)."""
     environ = _env_map(env)
     val = (environ.get(SPLASH_CACHE_SIZE_ENV) or "").strip()
     return val or DEFAULT_CACHE_SIZE
@@ -321,9 +322,9 @@ def resolve_target(
     launcher: Path | None = None,
     env: Mapping[str, str] | None = None,
 ) -> SplashTarget | None:
-    """Rend un `SplashTarget` si Splash sait servir `model_dir` hors-ligne, sinon None.
+    """Returns a `SplashTarget` if Splash can serve `model_dir` offline, otherwise None.
 
-    Leve RecipeError si le dossier porte une recette `splash.json` fausse.
+    Raises RecipeError if the folder carries a bad `splash.json` recipe.
     """
     exe = launcher if launcher is not None else find_launcher(env)
     if exe is None:

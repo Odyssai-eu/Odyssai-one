@@ -1,27 +1,27 @@
 """Patch glm_moe_dsa (GLM-5.2) — fix DSA full/shared, OPTION A (dense fallback).
 
-BUG : mlx-lm `deepseek_v32` instancie un `Indexer` par couche et IGNORE `indexer_types`.
-Les couches `shared` (sans poids indexer dans le checkpoint) tournent donc un indexer
-aléatoire/non-initialisé. ≤ `index_topk` (2048) l'indexer renvoie None (dense) → OK.
-Au-dessus, ces faux indexers sélectionnent des top-k garbage → corruption d'attention qui
-compounde → collapse (`0.0.0`). Confirmé EN+FR, Q4+Q8.
+BUG: mlx-lm `deepseek_v32` instantiates one `Indexer` per layer and IGNORES `indexer_types`.
+So `shared` layers (no indexer weights in the checkpoint) run a random/uninitialized indexer.
+≤ `index_topk` (2048) the indexer returns None (dense) → OK.
+Above that, these fake indexers select garbage top-k → attention corruption that
+compounds → collapse (`0.0.0`). Confirmed EN+FR, Q4+Q8.
 
-FIX (Option A — minimal, cf PLAN.md) : on RUN l'indexer sur TOUTES les couches (donc
-`cache[1]`, le KVCache de l'indexer, reste consistant pour BatchGenerator — comme le
-non-patché), mais pour une couche `shared` on **IGNORE son top-k** (poids aléatoires) →
-`topk_indices = None` → attention DENSE (superset de la sélection sparse → correct ; perd
-juste l'optim sparse sur ces couches). On ne touche QUE `Attention.__call__` : UNE seule
-ligne ajoutée vs le non-patché (`if skip_topk: topk_indices = None`). Retour `o_proj(output)`
-(array simple). `DecoderLayer.__call__`, `DeepseekV32Model.__call__` et le bloc pipeline
-(recv/send/all_gather) restent INCHANGÉS (hérités) — c'est ce qui a tué la v1 quand on les a
-réécrits. (Sauter l'indexer pour les shared, 1re tentative Option A, laissait `cache[1]` vide
-→ offsets incohérents → 0-token via BatchGenerator.)
+FIX (Option A — minimal, cf PLAN.md): we RUN the indexer on ALL layers (so
+`cache[1]`, the indexer's KVCache, stays consistent for BatchGenerator — like the
+unpatched version), but for a `shared` layer we **IGNORE its top-k** (random weights) →
+`topk_indices = None` → DENSE attention (superset of the sparse selection → correct; only
+loses the sparse optim on those layers). We only touch `Attention.__call__`: ONE single
+line added vs the unpatched version (`if skip_topk: topk_indices = None`). Returns `o_proj(output)`
+(plain array). `DecoderLayer.__call__`, `DeepseekV32Model.__call__` and the pipeline block
+(recv/send/all_gather) remain UNCHANGED (inherited) — that's what killed v1 when we
+rewrote them. (Skipping the indexer for shared layers, 1st Option A attempt, left `cache[1]` empty
+→ inconsistent offsets → 0-token via BatchGenerator.)
 
-Option B (reuse exact du top-k de la `full` amont = schéma officiel IndexCache) = optim perf,
-plus tard, une fois A validé 5000 mots.
+Option B (exact reuse of the upstream `full` top-k = official IndexCache scheme) = perf optim,
+later, once A is validated at 5000 words.
 
-Référence (vérité) : `transformers/models/glm_moe_dsa/modular_glm_moe_dsa.py`.
-Corps de `__call__` recopié verbatim du port mlx-lm `deepseek_v32` (validé line-accurate).
+Reference (truth): `transformers/models/glm_moe_dsa/modular_glm_moe_dsa.py`.
+Body of `__call__` copied verbatim from the mlx-lm `deepseek_v32` port (validated line-accurate).
 """
 
 import sys
@@ -36,16 +36,16 @@ from mlx_lm.models import glm_moe_dsa as _glm
 
 @dataclass
 class ModelArgs(_glm.ModelArgs):
-    # deepseek_v32/glm_moe_dsa ModelArgs ne déclarent PAS ces champs → BaseModelArgs.
-    # from_dict les DROP. Sans ça le patch lirait indexer_types=None partout.
+    # deepseek_v32/glm_moe_dsa ModelArgs do NOT declare these fields → BaseModelArgs.
+    # from_dict DROPS them. Without this the patch would read indexer_types=None everywhere.
     indexer_types: Optional[list] = None
     index_topk_freq: int = 1
     index_skip_topk_offset: int = 0
 
     def __post_init__(self):
         super().__post_init__()
-        # Synthèse par défaut (officiel) si absent : couche 0 full, puis une tous les
-        # index_topk_freq, le reste shared.
+        # Default synthesis (official) if absent: layer 0 full, then one every
+        # index_topk_freq, the rest shared.
         if self.indexer_types is None:
             freq = max(1, self.index_topk_freq)
             self.indexer_types = [
@@ -55,9 +55,9 @@ class ModelArgs(_glm.ModelArgs):
 
 
 class Attention(_dsv32.DeepseekV32Attention):
-    """DeepseekV32Attention + connaissance de son `layer_idx` / `skip_topk`. Corps de
-    `__call__` recopié verbatim du port mlx-lm, avec UNIQUEMENT la branche indexer
-    (shared → dense) et le guard du `mx.depends` modifiés."""
+    """DeepseekV32Attention + knowledge of its `layer_idx` / `skip_topk`. Body of
+    `__call__` copied verbatim from the mlx-lm port, with ONLY the indexer branch
+    (shared → dense) and the `mx.depends` guard modified."""
 
     def __init__(self, config: ModelArgs, layer_idx: int):
         super().__init__(config)
@@ -94,12 +94,12 @@ class Attention(_dsv32.DeepseekV32Attention):
         else:
             cache = [None] * 2
 
-        # === SEUL changement vs deepseek_v32 (Option A) ===
-        # On RUN l'indexer sur TOUTES les couches → `cache[1]` (KVCache de l'indexer) reste
-        # consistant pour BatchGenerator (qui lit les offsets de cache) — c'est EXACTEMENT ce
-        # que fait le modèle non-patché, qui sert correctement. Mais pour une couche `shared`
-        # on IGNORE le top-k retourné (poids indexer aléatoires) → topk=None → attention DENSE
-        # (superset correct). Sauter l'indexer cassait cache[1] → 0-token (le bug v1).
+        # === ONLY change vs deepseek_v32 (Option A) ===
+        # We RUN the indexer on ALL layers → `cache[1]` (the indexer's KVCache) stays
+        # consistent for BatchGenerator (which reads cache offsets) — this is EXACTLY what
+        # the unpatched model does, and it serves correctly. But for a `shared` layer
+        # top-k returned is IGNORED (random indexer weights) → topk=None → DENSE attention
+        # (correct superset). Skipping the indexer broke cache[1] → 0-token (the v1 bug).
         topk_indices = self.indexer(x, qr, mask, cache=cache[1])
         if self.skip_topk:
             topk_indices = None
@@ -129,8 +129,8 @@ class Attention(_dsv32.DeepseekV32Attention):
                 if mask is not None:
                     sparse_mask = sparse_mask & mask
                 mask = sparse_mask
-        # Garder l'indexer-cache évalué (toutes les couches appellent l'indexer maintenant
-        # → cache[1] peuplé partout, comme le non-patché).
+        # Keep the indexer cache evaluated (all layers call the indexer now
+        # → cache[1] populated everywhere, like the unpatched version).
         if cache is not None and cache[0] is not None:
             cache[0].keys = mx.depends(cache[0].keys, (cache[1].keys, cache[1].values))
 
@@ -160,8 +160,8 @@ class Attention(_dsv32.DeepseekV32Attention):
 
 
 class DecoderLayer(_dsv32.DeepseekV32DecoderLayer):
-    """Identique à DeepseekV32DecoderLayer mais avec l'Attention patchée (qui connaît son
-    layer_idx). `__call__` NON surchargé (hérité = original)."""
+    """Same as DeepseekV32DecoderLayer but with the patched Attention (which knows its
+    layer_idx). `__call__` NOT overridden (inherited = original)."""
 
     def __init__(self, config: ModelArgs, layer_idx: int):
         super().__init__(config, layer_idx)
@@ -169,12 +169,12 @@ class DecoderLayer(_dsv32.DeepseekV32DecoderLayer):
 
 
 class _GlmModel(_dsv32.DeepseekV32Model):
-    """Reconstruit les couches avec notre DecoderLayer (Option A, dense fallback →
-    forward 3-arg `layer(h, mask, cache)`, PAS le 4-arg DSA de GlmMoeDsaModel).
-    `__call__` = celui de DeepseekV32Model + support `inputs_embeds`, requis par le
-    forward pipeline (rangs non-premiers reçoivent les embeddings du rang précédent).
-    Sans ça: crash `unexpected keyword argument 'inputs_embeds'` sur tout load
-    multi-node (glm-5-3-q8h16, 2026-08-29). Une seule ligne diffère du parent :
+    """Rebuilds the layers with our DecoderLayer (Option A, dense fallback →
+    3-arg forward `layer(h, mask, cache)`, NOT the 4-arg DSA of GlmMoeDsaModel).
+    `__call__` = the one from DeepseekV32Model + `inputs_embeds` support, required by the
+    pipeline forward (non-first ranks receive the embeddings from the previous rank).
+    Without it: crash `unexpected keyword argument 'inputs_embeds'` on any multi-node
+    load (glm-5-3-q8h16, 2026-08-29). Only one line differs from the parent:
     `h = embed_tokens(x) if inputs_embeds is None else inputs_embeds`."""
 
     def __init__(self, config: ModelArgs):
@@ -189,8 +189,8 @@ class _GlmModel(_dsv32.DeepseekV32Model):
         cache: Optional[Any] = None,
         inputs_embeds: Optional[mx.array] = None,
     ) -> mx.array:
-        # Identique à DeepseekV32Model.__call__ SAUF la 1re ligne (skip embed si
-        # inputs_embeds fourni). Réplique le forward pipeline dense complet.
+        # Same as DeepseekV32Model.__call__ EXCEPT the 1st line (skip embed if
+        # inputs_embeds provided). Replicates the full dense pipeline forward.
         h = self.embed_tokens(x) if inputs_embeds is None else inputs_embeds
 
         pipeline_rank = self.pipeline_rank
@@ -226,7 +226,7 @@ class Model(_glm.Model):
 
 
 def apply_glm_dsa() -> None:
-    """Enregistre ce module patché comme `mlx_lm.models.glm_moe_dsa` AVANT que le loader
-    (`_get_classes`) ne l'importe. Même mécanique que apply_bailing_hybrid /
-    apply_minimax_m3 : remplace l'entrée sys.modules."""
+    """Registers this patched module as `mlx_lm.models.glm_moe_dsa` BEFORE the loader
+    (`_get_classes`) imports it. Same mechanism as apply_bailing_hybrid /
+    apply_minimax_m3: replaces the sys.modules entry."""
     sys.modules["mlx_lm.models.glm_moe_dsa"] = sys.modules[__name__]

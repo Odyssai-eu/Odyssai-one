@@ -1,4 +1,4 @@
-"""Tests du moteur externe Splash : detection, pont JSONL/SSE, chat/Anthropic, et routage Engine."""
+"""Tests for the external Splash engine: detection, JSONL/SSE bridge, chat/Anthropic, and Engine routing."""
 
 from __future__ import annotations
 
@@ -58,7 +58,7 @@ def test_detect_family_uses_engine_model_check_and_fallback(tmp_path):
     model_dir = _make_model(tmp_path / "m", {"model_type": "qwen3_8"})
     assert splash.detect_family(model_dir, launcher) == "Qwen3.8-27B"
 
-    # Repli pur Python sans binaire natif
+    # Pure Python fallback without a native binary
     inkling = _make_model(tmp_path / "ink", {"model_type": "inkling2_loop"})
     assert splash.detect_family(inkling, launcher=None) == "Inkling-2-Mini"
     qwen4 = _make_model(tmp_path / "q4", {"model_type": "qwen4_moe"})
@@ -69,7 +69,7 @@ def test_detect_family_uses_engine_model_check_and_fallback(tmp_path):
 
 def test_find_draft_priority_and_mtp_ignored(tmp_path):
     model_dir = _make_model(tmp_path / "models" / "Inkling-2-Mini", {"model_type": "inkling2_loop"})
-    # Un drafter MTP embarque n'est PAS un drafter DFlash2
+    # An embedded MTP drafter is NOT a DFlash2 drafter
     mtp = model_dir / "drafter"
     mtp.mkdir()
     (mtp / "config.json").write_text(json.dumps({"model_type": "qwen3_mtp"}), encoding="utf-8")
@@ -82,7 +82,7 @@ def test_find_draft_priority_and_mtp_ignored(tmp_path):
     env = {"ODYSSAI_ONE_SPLASH_DRAFTS_DIR": str(drafts_root), "HF_HUB_CACHE": str(tmp_path / "hf")}
     assert splash.find_draft(model_dir, "Inkling-2-Mini", env=env) == dflash.resolve()
 
-    # Si le drafter embarque est un DFlash2, il a la priorite
+    # If the embedded drafter is a DFlash2, it takes priority
     (mtp / "config.json").write_text(json.dumps({"model_type": "dflash2"}), encoding="utf-8")
     assert splash.find_draft(model_dir, "Inkling-2-Mini", env=env) == mtp.resolve()
 
@@ -135,7 +135,7 @@ def test_splash_backend_streams_reasoning_content_tools_and_cache():
             self.end_headers()
             chunks = [
                 {"choices": [{"delta": {"reasoning_content": "plan"}, "finish_reason": None}]},
-                {"choices": [{"delta": {"content": "Bonjour"}, "finish_reason": None}]},
+                {"choices": [{"delta": {"content": "Hello"}, "finish_reason": None}]},
                 {
                     "choices": [
                         {
@@ -191,7 +191,7 @@ def test_splash_backend_streams_reasoning_content_tools_and_cache():
 
     tokens = [e for e in events if e["event"] == "token"]
     assert tokens[0]["reasoning"] == "plan"
-    assert tokens[1]["content"] == "Bonjour"
+    assert tokens[1]["content"] == "Hello"
     tool_deltas = [e for e in events if e["event"] == "tool_delta"]
     assert len(tool_deltas) == 2
     done = events[-1]
@@ -224,7 +224,7 @@ def test_splash_400_keeps_status_message_type_and_code():
         "type": "invalid_request_error",
         "code": "context_length_exceeded",
     }
-    assert http_error_event("r", 400, "pas du json")["status"] == 400
+    assert http_error_event("r", 400, "not json")["status"] == 400
     assert http_error_event("r", 500, body) == {
         "event": "error",
         "id": "r",
@@ -235,7 +235,7 @@ def test_splash_400_keeps_status_message_type_and_code():
 def test_chat_and_anthropic_accept_presplit_splash_tokens():
     events = [
         {"event": "token", "id": "r1", "reasoning": "reflexion", "ntoks": 1},
-        {"event": "token", "id": "r1", "content": "reponse", "ntoks": 2},
+        {"event": "token", "id": "r1", "content": "answer", "ntoks": 2},
         {
             "event": "done",
             "id": "r1",
@@ -249,12 +249,12 @@ def test_chat_and_anthropic_accept_presplit_splash_tokens():
     resp = chat.build_response("r1", "m", events, created=1, splitter=splitter)
     msg = resp["choices"][0]["message"]
     assert msg["reasoning_content"] == "reflexion"
-    assert msg["content"] == "reponse"
+    assert msg["content"] == "answer"
     assert resp["usage"]["prompt_tokens_details"]["cached_tokens"] == 480
 
     anth = anthropic.build_message("msg_1", "m", events, reasoning.Splitter("Qwen4-35B-A3B", True))
     assert anth["content"][0] == {"type": "thinking", "thinking": "reflexion", "signature": ""}
-    assert anth["content"][1] == {"type": "text", "text": "reponse"}
+    assert anth["content"][1] == {"type": "text", "text": "answer"}
     assert anth["usage"]["cache_read_input_tokens"] == 480
     assert anth["usage"]["input_tokens"] == 20
 
@@ -313,7 +313,7 @@ def test_engine_routes_supported_model_to_splash_and_falls_back(tmp_path):
         splash_runner_factory=splash_factory,
         splash_resolver=resolver,
         ram_bytes=lambda: 64 * 1024**3,
-        decision_pythons={"mlx": sys.executable},  # volontairement sans mlxvlm !
+        decision_pythons={"mlx": sys.executable},  # deliberately without mlxvlm!
     )
     try:
         engine.load("thinkingmachines/Inkling-2-Mini")
@@ -357,7 +357,7 @@ def test_concurrent_slots_in_supervisor_with_fake_runner():
         assert not os.path.exists("/nonexistent-splash-check")
 
 
-# --- mort de Splash en service ---------------------------------------------------------------------
+# --- Splash death in service ---------------------------------------------------------------------
 
 
 def _wait_until(predicate, what: str, limit: float = 10) -> None:
@@ -366,7 +366,7 @@ def _wait_until(predicate, what: str, limit: float = 10) -> None:
         if predicate():
             return
         time.sleep(0.02)
-    raise AssertionError(f"{what} non atteint en {limit} s")
+    raise AssertionError(f"{what} not reached in {limit} s")
 
 
 def _gone(pid: int) -> bool:
@@ -400,13 +400,13 @@ def test_splash_death_ends_the_runner_without_waiting_for_a_request(fake_splash)
         native = fake_splash.pids()[1]
 
         fake_splash.kill()
-        _wait_until(lambda: runner.state == "error", "runner en erreur")
-        _wait_until(lambda: not runner.alive, "processus runner sorti")
-        _wait_until(lambda: "splash est mort" in (runner.error or ""), "cause publiee")
+        _wait_until(lambda: runner.state == "error", "runner in error")
+        _wait_until(lambda: not runner.alive, "runner process exited")
+        _wait_until(lambda: "splash died" in (runner.error or ""), "cause published")
         assert "code -9" in runner.error
-        assert "faux splash : requete servie" in runner.error  # dernieres lignes de stderr de Splash
-        # Le moteur natif ne survit pas a son serveur : il garderait la memoire du modele.
-        _wait_until(lambda: _gone(native), "moteur natif arrete")
+        assert "fake splash: request served" in runner.error  # last lines of Splash stderr
+        # The native engine does not survive its server: it would keep the model's memory.
+        _wait_until(lambda: _gone(native), "native engine stopped")
         assert _gen(runner, "b") == [{"event": "error", "id": "b", "error": "runner died"}]
 
         runner.start(20)
@@ -425,12 +425,12 @@ def test_a_requested_stop_is_not_a_splash_death(fake_splash):
     assert runner.returncode == 0
     assert runner.error is None
     assert runner.events[-1] == {"event": "bye"}
-    _wait_until(lambda: _gone(server) and _gone(native), "groupe Splash arrete")
+    _wait_until(lambda: _gone(server) and _gone(native), "Splash group stopped")
 
 
 def test_sigterm_to_the_runner_stops_splash_before_it_exits(fake_splash):
-    # Cas mesure le 2026-12-20 : quitter l'app envoie SIGTERM au serveur et a ses sous-processus
-    # (`Process.terminate`), donc au runner. Il doit arreter Splash, qui vit dans son propre groupe.
+    # Case measured on 2026-12-20: quitting the app sends SIGTERM to the server and its subprocesses
+    # (`Process.terminate`), so to the runner. It must stop Splash, which lives in its own group.
     runner = fake_splash.runner()
     runner.start(20)
     server, native = fake_splash.pids()
@@ -438,7 +438,7 @@ def test_sigterm_to_the_runner_stops_splash_before_it_exits(fake_splash):
     try:
         os.kill(proc.pid, signal.SIGTERM)
         proc.wait(timeout=20)
-        _wait_until(lambda: _gone(server) and _gone(native), "groupe Splash arrete")
+        _wait_until(lambda: _gone(server) and _gone(native), "Splash group stopped")
     finally:
         for pid in (server, native):
             if not _gone(pid):
@@ -457,20 +457,20 @@ def test_splash_death_is_published_and_requests_get_503(fake_splash, serve):
         assert (status["runner"], status["error"]) == ("ready", None)
 
         fake_splash.kill()
-        _wait_until(lambda: _http(f"{base}/v1/status")[1]["runner"] == "error", "etat publie")
-        _wait_until(lambda: "code -9" in (_http(f"{base}/v1/status")[1]["error"] or ""), "cause publiee")
+        _wait_until(lambda: _http(f"{base}/v1/status")[1]["runner"] == "error", "state published")
+        _wait_until(lambda: "code -9" in (_http(f"{base}/v1/status")[1]["error"] or ""), "cause published")
         assert _http(f"{base}/v1/models")[1]["data"] == []
-        # 503, et non 500 : c'est le statut que le master rejoue sur une autre machine.
+        # 503, not 500: this is the status the master replays on another machine.
         code, payload = _http(f"{base}/v1/chat/completions", body)
         assert (code, payload["error"]["type"]) == (503, "no_model_loaded")
     finally:
         runner.stop()
 
 
-# --- recette splash.json ---------------------------------------------------------------------------
+# --- splash.json recipe ----------------------------------------------------------------------------
 
-# Recette validee a la main sur un Mac mini M6 16 Go (Splash 1.8.2, 2026-12-19) : options de `splash serve`
-# hors `--model`, `--host`, `--port` et `--no-webui` (fixes par le pont), dans l'ordre de la reference.
+# Recipe validated by hand on a Mac mini M6 16 GB (Splash 1.8.2, 2026-12-19): options of `splash serve`
+# excluding `--model`, `--host`, `--port` and `--no-webui` (fixed by the bridge), in reference order.
 QWEN4_HUB = "unsloth/Qwen4-35B-A3B-GGUF:UD-IQ4_XS"
 QWEN4_SERVE = [
     "--max-context",
@@ -501,7 +501,7 @@ def _make_recipe(folder: Path, recipe: dict) -> Path:
 
 
 def _without(cmd: list[str], *options: str) -> list[str]:
-    """`cmd` sans les options nommees ni leur valeur."""
+    """`cmd` without the named options or their value."""
     out: list[str] = []
     skip = False
     for arg in cmd:
@@ -524,16 +524,16 @@ def test_hub_recipe_builds_the_reference_splash_command(tmp_path):
     cmd = backend._build_command(8000)
 
     assert cmd[0] == "/opt/splash"
-    # La ligne de reference, au loopback du pont pres (hote, port, cle, liberation au repos).
+    # The reference line, apart from the bridge loopback (host, port, key, idle release).
     assert _without(cmd[1:], "--host", "--port", "--api-key", "--idle-release") == _without(
         QWEN4_REFERENCE, "--host", "--port"
     )
     assert cmd[cmd.index("--host") + 1] == "127.0.0.1"
-    # Une seule concurrence (celle de la recette), aucun cache SSD, ni poids ni brouillon locaux.
+    # A single concurrency (the recipe's), no SSD cache, no local weights or draft.
     assert cmd.count("--max-concurrent-requests") == 1 and cmd.count("--max-cache-disk") == 1
     for absent in ("--model-dir", "--draft-model", "--persistent-cache", "--cache-dir"):
         assert absent not in cmd
-    # Splash repond sous l'id du Hub : c'est lui que le pont lui demande.
+    # Splash answers under the Hub id: that is what the bridge asks it for.
     assert build_splash_body({"messages": []}, backend.model_id)["model"] == QWEN4_HUB
 
 
@@ -571,14 +571,14 @@ def test_recipe_refusals(tmp_path):
             splash.read_recipe(folder)
         except splash.RecipeError as err:
             return str(err)
-        raise AssertionError(f"recette acceptee : {recipe}")
+        raise AssertionError(f"recipe accepted: {recipe}")
 
     assert "--port" in refused({"serve": ["--port", "8000"]})
     assert "--model-dir" in refused({"serve": ["--model-dir=/x"]})
-    assert "--max-concurrent-requests" in refused({"serve": ["--max-concurrent-requests", "deux"]})
+    assert "--max-concurrent-requests" in refused({"serve": ["--max-concurrent-requests", "two"]})
     assert "OWNER/REPO" in refused({"model": "qwen4"})
     assert '"serve"' in refused({"serve": "--language-only"})
-    assert '"model" et "serve"' in refused({"modele": QWEN4_HUB})
+    assert '"model" and "serve"' in refused({"models": QWEN4_HUB})
     assert splash.read_recipe(tmp_path / "absent") is None
     assert splash.SplashRecipe(serve_args=("--max-concurrent-requests=2",)).slots == 2
 
@@ -593,7 +593,7 @@ def test_hub_recipe_resolves_without_weights_family_or_draft(tmp_path):
     assert target is not None
     assert (target.family, target.draft_dir, target.slots) == (None, None, 1)
     assert target.recipe.hub_model == QWEN4_HUB
-    # La recette seule fait un modele de la liste : le master la propage aux replicas comme tout modele.
+    # The recipe alone makes a model in the list: the master propagates it to replicas like any model.
     from one import models
 
     assert [item["id"] for item in models.scan(models_root)] == ["unsloth/Qwen4-35B-A3B-GGUF"]
@@ -635,8 +635,8 @@ def test_engine_loads_a_hub_recipe_through_splash_or_refuses_it(tmp_path):
     from one.app import SplashRecipeRefused
 
     for resolver in (
-        lambda _path, _models_dir: None,  # Splash absent de ce Mac
-        lambda _path, _models_dir: (_ for _ in ()).throw(splash.RecipeError("recette fausse")),
+        lambda _path, _models_dir: None,  # Splash not present on this Mac
+        lambda _path, _models_dir: (_ for _ in ()).throw(splash.RecipeError("bad recipe")),
     ):
         engine = make(resolver)
         try:
@@ -645,7 +645,7 @@ def test_engine_loads_a_hub_recipe_through_splash_or_refuses_it(tmp_path):
             except SplashRecipeRefused:
                 pass
             else:
-                raise AssertionError("chargement accepte")
+                raise AssertionError("load accepted")
         finally:
             engine.shutdown()
 

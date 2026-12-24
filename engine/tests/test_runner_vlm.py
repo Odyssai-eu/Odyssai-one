@@ -1,7 +1,7 @@
-"""Runner mlx-vlm (engine/vlm/runner_vlm.py) : protocole JSONL, sans mlx ni modele.
+"""mlx-vlm runner (engine/vlm/runner_vlm.py): JSONL protocol, without mlx or model.
 
-`serve` tourne dans un fil, avec un stdin et un stdout de test. Aucun sleep : les attentes sont
-des evenements (`wait_for`) ou un compteur de lectures de stdin (`wait_read`).
+`serve` runs in a thread, with a test stdin and stdout. No sleep: waits are
+events (`wait_for`) or a stdin read counter (`wait_read`).
 """
 
 import io
@@ -22,7 +22,7 @@ TOOLS = [{"type": "function", "function": {"name": "get", "parameters": {"type":
 
 
 class FakeBackend:
-    """Faux moteur : sortie scriptee. `gate` bloque avant le 2e morceau, jusqu'au set du test."""
+    """Fake engine: scripted output. `gate` blocks before the 2nd chunk, until the test sets it."""
 
     def __init__(
         self, script=("a", "b", "c"), drafter=None, load_error=None, gate=None, parser=True, fail_next=False
@@ -49,15 +49,15 @@ class FakeBackend:
         return ("<tool_call>", "</tool_call>") if self.parser else None
 
     def parse_tools(self, text, tools):
-        # Forme brute, avec `index` : le runner doit la ramener a la forme du runner mlx-lm.
+        # Raw form, with `index`: the runner must bring it back to the mlx-lm runner form.
         return [
             {
                 "id": "x",
                 "type": "function",
                 "index": 0,
-                "function": {"name": nom, "arguments": json.dumps({"arg": arg})},
+                "function": {"name": name_, "arguments": json.dumps({"arg": arg})},
             }
-            for nom, arg in re.findall(r"<tool_call>(\w+)\((.*?)\)</tool_call>", text)
+            for name_, arg in re.findall(r"<tool_call>(\w+)\((.*?)\)</tool_call>", text)
         ]
 
     def generate(self, prompt, max_tokens, temperature, top_p, images=None):
@@ -72,37 +72,40 @@ class FakeBackend:
         )
         if self.fail_next:
             self.fail_next = False
-            raise RuntimeError("moteur en panne")
-        textes = self.script[:max_tokens]
-        fin = "length" if len(textes) < len(self.script) else "stop"
-        for i, texte in enumerate(textes):
+            raise RuntimeError("engine down")
+        text_list = self.script[:max_tokens]
+        ending = "length" if len(text_list) < len(self.script) else "stop"
+        for i, text_ in enumerate(text_list):
             if i == 1 and self.gate is not None:
                 self.gate.wait(TIMEOUT)
-            morceau = {"text": texte}
-            if i == len(textes) - 1:
-                morceau.update(
-                    prompt_tokens=7, generation_tokens=len(textes), generation_tps=12.5, finish_reason=fin
+            piece = {"text": text_}
+            if i == len(text_list) - 1:
+                piece.update(
+                    prompt_tokens=7,
+                    generation_tokens=len(text_list),
+                    generation_tps=12.5,
+                    finish_reason=ending,
                 )
-            yield morceau
+            yield piece
 
 
 class Lines:
-    """stdin de test : le test pousse les lignes, et chaque lecture du lecteur est comptee.
+    """Test stdin: the test pushes lines, and each read by the reader is counted.
 
-    `push` rend le numero de la ligne (1 pour la premiere). Le lecteur ne demande la ligne suivante
-    qu'une fois la precedente traitee : `wait_read(k + 1)` garantit donc que la ligne k est traitee.
+    `push` returns the line number (1 for the first). The reader only asks for the next line
+    once the previous one is processed: `wait_read(k + 1)` therefore guarantees line k is processed.
     """
 
     def __init__(self):
         self._file = queue.Queue()
         self._cond = threading.Condition()
         self._lues = 0
-        self._poussees = 0
+        self._pushed = 0
 
     def push(self, obj) -> int:
-        self._poussees += 1
+        self._pushed += 1
         self._file.put(obj if isinstance(obj, str) else json.dumps(obj) + "\n")
-        return self._poussees
+        return self._pushed
 
     def close(self) -> None:
         self._file.put(None)
@@ -125,11 +128,11 @@ class Lines:
     def wait_read(self, n: int) -> None:
         with self._cond:
             if not self._cond.wait_for(lambda: self._lues >= n, TIMEOUT):
-                pytest.fail(f"le lecteur de stdin n'a pas depasse la lecture {n}")
+                pytest.fail(f"the stdin reader did not get past read {n}")
 
 
 class Out:
-    """stdout de test : chaque ligne ecrite est gardee ; `wait_for` attend un evenement precis."""
+    """test stdout: every written line is kept; `wait_for` waits for a specific event."""
 
     def __init__(self):
         self.lines = []
@@ -154,13 +157,13 @@ class Out:
             try:
                 event = json.loads(self._new.get(timeout=TIMEOUT))
             except queue.Empty:
-                pytest.fail("evenement attendu absent")
+                pytest.fail("expected event missing")
             if predicate(event):
                 return event
 
 
 class Session:
-    """Fait tourner `serve` dans un fil, avec les faux flux."""
+    """Runs `serve` in a thread, with the fake streams."""
 
     def __init__(self, backend):
         self.lines = Lines()
@@ -174,13 +177,13 @@ class Session:
     def _run(self, backend) -> None:
         try:
             self._rc = runner_vlm.serve(backend, self.lines, self.out, self.err)
-        except BaseException as exc:  # remonte au test dans join()
+        except BaseException as exc:  # propagates to the test in join()
             self._exc = exc
 
     def join(self) -> int:
         self._thread.join(TIMEOUT)
         if self._thread.is_alive():
-            pytest.fail("serve ne rend pas la main")
+            pytest.fail("serve does not return")
         if self._exc is not None:
             raise self._exc
         return self._rc
@@ -201,7 +204,7 @@ def run():
 
 
 def gen(rid, **extra):
-    return {"cmd": "gen", "id": rid, "messages": [{"role": "user", "content": "salut"}], **extra}
+    return {"cmd": "gen", "id": rid, "messages": [{"role": "user", "content": "hello"}], **extra}
 
 
 def kinds(events):
@@ -212,19 +215,19 @@ def tokens_of(events, rid):
     return [e["text"] for e in events if e["event"] == "token" and e["id"] == rid]
 
 
-def test_gen_emet_les_tokens_puis_done(run):
-    backend = FakeBackend(script=["Bon", "jour"])
+def test_gen_emits_the_tokens_then_done(run):
+    backend = FakeBackend(script=["Hel", "lo"])
     s = run(backend)
     s.lines.push(gen("r1", max_tokens=10, temperature=0.3, top_p=0.9))
     s.lines.push({"cmd": "stop"})
     assert s.join() == 0
-    evs = s.out.events()
-    assert kinds(evs) == ["ready", "token", "token", "done", "bye"]
-    ready = evs[0]
+    event_list = s.out.events()
+    assert kinds(event_list) == ["ready", "token", "token", "done", "bye"]
+    ready = event_list[0]
     assert ready["rank"] == 0 and ready["size"] == 1 and ready["load_s"] >= 0
     assert ready["speculative"] is False and ready["drafter"] is None
-    assert tokens_of(evs, "r1") == ["Bon", "jour"]
-    done = evs[3]
+    assert tokens_of(event_list, "r1") == ["Hel", "lo"]
+    done = event_list[3]
     assert done["id"] == "r1"
     assert done["ntoks"] == 2
     assert done["prompt_tokens"] == 7
@@ -241,20 +244,26 @@ def test_gen_emet_les_tokens_puis_done(run):
     }
 
 
-def test_gen_annonce_la_taille_du_prompt_avant_le_premier_jeton(run):
-    backend = FakeBackend(script=["Bon", "jour"])
+def test_gen_announces_the_prompt_size_before_the_first_token(run):
+    backend = FakeBackend(script=["Hel", "lo"])
     backend.count_tokens = lambda prompt: 2123 if prompt == "PROMPT" else 0
     s = run(backend)
     s.lines.push(gen("r1", max_tokens=10))
     s.lines.push({"cmd": "stop"})
     assert s.join() == 0
-    evs = s.out.events()
-    assert kinds(evs) == ["ready", "progress", "token", "token", "done", "bye"]
-    assert evs[1] == {"event": "progress", "id": "r1", "phase": "prefill", "processed": 0, "total": 2123}
+    event_list = s.out.events()
+    assert kinds(event_list) == ["ready", "progress", "token", "token", "done", "bye"]
+    assert event_list[1] == {
+        "event": "progress",
+        "id": "r1",
+        "phase": "prefill",
+        "processed": 0,
+        "total": 2123,
+    }
 
 
-def test_gen_sans_compte_de_jetons_n_annonce_rien(run):
-    backend = FakeBackend(script=["Bon"])
+def test_gen_without_token_count_announces_nothing(run):
+    backend = FakeBackend(script=["Hel"])
     backend.count_tokens = lambda prompt: None
     s = run(backend)
     s.lines.push(gen("r1", max_tokens=10))
@@ -263,18 +272,18 @@ def test_gen_sans_compte_de_jetons_n_annonce_rien(run):
     assert kinds(s.out.events()) == ["ready", "token", "done", "bye"]
 
 
-def test_max_tokens_atteint_donne_length(run):
+def test_reaching_max_tokens_gives_length(run):
     s = run(FakeBackend(script=["a", "b", "c"]))
     s.lines.push(gen("r1", max_tokens=2))
     s.lines.push({"cmd": "stop"})
     s.join()
-    evs = s.out.events()
-    assert tokens_of(evs, "r1") == ["a", "b"]
-    done = next(e for e in evs if e["event"] == "done")
+    event_list = s.out.events()
+    assert tokens_of(event_list, "r1") == ["a", "b"]
+    done = next(e for e in event_list if e["event"] == "done")
     assert done["finish_reason"] == "length" and done["ntoks"] == 2
 
 
-def test_max_tokens_absent_ne_plafonne_pas(run):
+def test_missing_max_tokens_sets_no_cap(run):
     backend = FakeBackend(script=["a"])
     s = run(backend)
     s.lines.push(gen("r1"))
@@ -283,50 +292,50 @@ def test_max_tokens_absent_ne_plafonne_pas(run):
     assert backend.calls[0]["max_tokens"] == runner_vlm.NO_CAP
 
 
-def test_cancel_pendant_une_generation(run):
+def test_cancel_during_a_generation(run):
     gate = threading.Event()
     s = run(FakeBackend(script=["a", "b", "c"], gate=gate))
     s.lines.push(gen("r1"))
-    s.out.wait_for(lambda e: e["event"] == "token")  # "a" est emis, la generation attend le gate
+    s.out.wait_for(lambda e: e["event"] == "token")  # "a" is emitted, generation waits on the gate
     k = s.lines.push({"cmd": "cancel", "id": "r1"})
-    s.lines.wait_read(k + 1)  # le cancel est traite
+    s.lines.wait_read(k + 1)  # the cancel is processed
     gate.set()
     s.lines.push(gen("r2"))
     s.lines.push({"cmd": "stop"})
     assert s.join() == 0
-    evs = s.out.events()
-    assert tokens_of(evs, "r1") == ["a"]
-    done1 = next(e for e in evs if e["event"] == "done" and e["id"] == "r1")
+    event_list = s.out.events()
+    assert tokens_of(event_list, "r1") == ["a"]
+    done1 = next(e for e in event_list if e["event"] == "done" and e["id"] == "r1")
     assert done1["finish_reason"] == "cancelled"
-    # La generation suivante est servie normalement.
-    assert tokens_of(evs, "r2") == ["a", "b", "c"]
-    done2 = next(e for e in evs if e["event"] == "done" and e["id"] == "r2")
+    # The following generation is served normally.
+    assert tokens_of(event_list, "r2") == ["a", "b", "c"]
+    done2 = next(e for e in event_list if e["event"] == "done" and e["id"] == "r2")
     assert done2["finish_reason"] == "stop"
 
 
-def test_cancel_d_une_requete_en_file(run):
+def test_cancel_of_a_queued_request(run):
     gate = threading.Event()
     backend = FakeBackend(script=["a", "b"], gate=gate)
     s = run(backend)
     s.lines.push(gen("r1"))
     s.out.wait_for(lambda e: e["event"] == "token")
     kb = s.lines.push(gen("r2"))
-    s.lines.wait_read(kb + 1)  # r2 est en file
+    s.lines.wait_read(kb + 1)  # r2 is queued
     kc = s.lines.push({"cmd": "cancel", "id": "r2"})
-    s.lines.wait_read(kc + 1)  # le cancel est traite avant que r1 ne reprenne
+    s.lines.wait_read(kc + 1)  # the cancel is processed before r1 resumes
     gate.set()
     s.lines.push({"cmd": "stop"})
     assert s.join() == 0
-    evs = s.out.events()
-    done2 = next(e for e in evs if e["event"] == "done" and e["id"] == "r2")
+    event_list = s.out.events()
+    done2 = next(e for e in event_list if e["event"] == "done" and e["id"] == "r2")
     assert done2["ntoks"] == 0 and done2["finish_reason"] == "cancelled"
-    assert tokens_of(evs, "r2") == []
-    assert len(backend.calls) == 1  # r2 n'a jamais touche au moteur
-    done1 = next(e for e in evs if e["event"] == "done" and e["id"] == "r1")
+    assert tokens_of(event_list, "r2") == []
+    assert len(backend.calls) == 1  # r2 never touched the engine
+    done1 = next(e for e in event_list if e["event"] == "done" and e["id"] == "r1")
     assert done1["finish_reason"] == "stop"
 
 
-def test_stop_au_repos_et_eof_rendent_bye(run):
+def test_stop_at_rest_and_eof_give_bye(run):
     s = run()
     s.lines.push({"cmd": "stop"})
     assert s.join() == 0
@@ -337,17 +346,17 @@ def test_stop_au_repos_et_eof_rendent_bye(run):
     assert kinds(s2.out.events()) == ["ready", "bye"]
 
 
-def test_outils_jamais_emis_meme_marqueur_coupe(run):
-    backend = FakeBackend(script=["Voici ", "<tool_", "call>get(x)</tool_call>"])
+def test_tool_markup_never_emitted_even_with_a_split_marker(run):
+    backend = FakeBackend(script=["Here is ", "<tool_", "call>get(x)</tool_call>"])
     s = run(backend)
     s.lines.push(gen("r1", tools=TOOLS))
     s.lines.push({"cmd": "stop"})
     s.join()
-    evs = s.out.events()
-    texts = tokens_of(evs, "r1")
-    assert texts == ["Voici "]
+    event_list = s.out.events()
+    texts = tokens_of(event_list, "r1")
+    assert texts == ["Here is "]
     assert not any("<tool" in t or "call>" in t for t in texts)
-    done = next(e for e in evs if e["event"] == "done")
+    done = next(e for e in event_list if e["event"] == "done")
     assert done["markup_withheld"] is True
     assert done["finish_reason"] == "stop"
     calls = done["tool_calls"]
@@ -358,48 +367,49 @@ def test_outils_jamais_emis_meme_marqueur_coupe(run):
     assert json.loads(calls[0]["function"]["arguments"]) == {"arg": "x"}
 
 
-def test_appel_d_outil_retenu_donne_un_progress_par_jeton(run):
-    """Un appel long ne laisse pas le flux muet : chaque jeton retenu dit que la generation avance."""
-    s = run(FakeBackend(script=["Voici ", "<tool_call>", "get(", "x)", "</tool_call>"]))
+def test_a_held_tool_call_gives_one_progress_per_token(run):
+    """A long call does not leave the stream silent: each withheld token says the generation is
+    progressing."""
+    s = run(FakeBackend(script=["Here is ", "<tool_call>", "get(", "x)", "</tool_call>"]))
     s.lines.push(gen("r1", tools=TOOLS))
     s.lines.push({"cmd": "stop"})
     s.join()
-    evs = [e for e in s.out.events() if e.get("id") == "r1"]
-    decode = [e for e in evs if e["event"] == "progress" and e["phase"] == "decode"]
+    event_list = [e for e in s.out.events() if e.get("id") == "r1"]
+    decode = [e for e in event_list if e["event"] == "progress" and e["phase"] == "decode"]
     assert [e["ntoks"] for e in decode] == [2, 3, 4, 5]
-    assert tokens_of(evs, "r1") == ["Voici "]
-    assert evs[-1]["event"] == "done" and len(evs[-1]["tool_calls"]) == 1
+    assert tokens_of(event_list, "r1") == ["Here is "]
+    assert event_list[-1]["event"] == "done" and len(event_list[-1]["tool_calls"]) == 1
 
 
-def test_outils_sans_appel_tout_le_texte_part(run):
-    s = run(FakeBackend(script=["Bonjour", " monde"]))
+def test_tools_without_a_call_send_all_the_text(run):
+    s = run(FakeBackend(script=["Hello", " world"]))
     s.lines.push(gen("r1", tools=TOOLS))
     s.lines.push({"cmd": "stop"})
     s.join()
-    evs = s.out.events()
-    assert tokens_of(evs, "r1") == ["Bonjour", " monde"]
-    done = next(e for e in evs if e["event"] == "done")
+    event_list = s.out.events()
+    assert tokens_of(event_list, "r1") == ["Hello", " world"]
+    done = next(e for e in event_list if e["event"] == "done")
     assert "tool_calls" not in done and "markup_withheld" not in done
 
 
-def test_sans_parseur_le_marqueur_reste_du_texte(run):
+def test_without_parser_the_marker_stays_text(run):
     s = run(FakeBackend(script=["<tool_call>get(x)</tool_call>"], parser=False))
     s.lines.push(gen("r1", tools=TOOLS))
     s.lines.push({"cmd": "stop"})
     s.join()
-    evs = s.out.events()
-    assert tokens_of(evs, "r1") == ["<tool_call>get(x)</tool_call>"]
-    assert "tool_calls" not in next(e for e in evs if e["event"] == "done")
+    event_list = s.out.events()
+    assert tokens_of(event_list, "r1") == ["<tool_call>get(x)</tool_call>"]
+    assert "tool_calls" not in next(e for e in event_list if e["event"] == "done")
 
 
-def test_chargement_en_echec_pas_de_ready(run):
-    s = run(FakeBackend(load_error=RuntimeError("poids introuvables")))
+def test_failed_load_gives_no_ready(run):
+    s = run(FakeBackend(load_error=RuntimeError("weights not found")))
     assert s.join() == 1
     assert s.out.events() == []
-    assert "poids introuvables" in s.err.getvalue()
+    assert "weights not found" in s.err.getvalue()
 
 
-def test_drafter_annonce_dans_ready(run):
+def test_drafter_announced_in_ready(run):
     s = run(FakeBackend(drafter="mtp"))
     s.lines.push({"cmd": "stop"})
     s.join()
@@ -410,40 +420,40 @@ def test_drafter_annonce_dans_ready(run):
     assert ready["mtp"] is False
 
 
-def test_erreur_pendant_une_generation_puis_suite(run):
+def test_error_during_a_generation_then_the_next_one_runs(run):
     s = run(FakeBackend(script=["x"], fail_next=True))
     s.lines.push(gen("r1"))
     s.lines.push(gen("r2"))
     s.lines.push({"cmd": "stop"})
     assert s.join() == 0
-    evs = s.out.events()
-    err = next(e for e in evs if e["event"] == "error")
-    assert err["id"] == "r1" and "moteur en panne" in err["error"]
-    assert not any(e["event"] == "done" and e["id"] == "r1" for e in evs)
-    assert tokens_of(evs, "r2") == ["x"]
-    assert next(e for e in evs if e["event"] == "done" and e["id"] == "r2")["finish_reason"] == "stop"
+    event_list = s.out.events()
+    err = next(e for e in event_list if e["event"] == "error")
+    assert err["id"] == "r1" and "engine down" in err["error"]
+    assert not any(e["event"] == "done" and e["id"] == "r1" for e in event_list)
+    assert tokens_of(event_list, "r2") == ["x"]
+    assert next(e for e in event_list if e["event"] == "done" and e["id"] == "r2")["finish_reason"] == "stop"
 
 
-def test_stop_coupe_le_texte_sans_l_emettre(run):
+def test_stop_cuts_the_text_without_emitting_it(run):
     s = run(FakeBackend(script=["ab", "cSTOPd", "ef"]))
     s.lines.push(gen("r1", stop=["STOP"]))
     s.lines.push({"cmd": "stop"})
     s.join()
-    evs = s.out.events()
-    texts = tokens_of(evs, "r1")
+    event_list = s.out.events()
+    texts = tokens_of(event_list, "r1")
     assert texts == ["ab", "c"]
     assert "STOP" not in "".join(texts) and "d" not in "".join(texts)
-    done = next(e for e in evs if e["event"] == "done")
+    done = next(e for e in event_list if e["event"] == "done")
     assert done["finish_reason"] == "stop"
 
 
-def test_messages_aplatis_et_options_de_modele(run):
+def test_flattened_messages_and_model_options(run):
     backend = FakeBackend()
     s = run(backend)
     content = [
-        {"type": "text", "text": "Bonjour "},
+        {"type": "text", "text": "Hello "},
         {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
-        {"type": "text", "text": "toi"},
+        {"type": "text", "text": "you"},
     ]
     s.lines.push(
         {
@@ -458,29 +468,29 @@ def test_messages_aplatis_et_options_de_modele(run):
     s.lines.push({"cmd": "stop"})
     s.join()
     messages, tools, template_kwargs, num_images = backend.renders[0]
-    assert messages == [{"role": "user", "content": "Bonjour toi"}]
+    assert messages == [{"role": "user", "content": "Hello you"}]
     assert tools is None
     assert template_kwargs == {"enable_thinking": False}
     assert num_images == 1
     assert backend.calls[0]["images"] == ["data:image/png;base64,AAAA"]
 
 
-def test_ligne_invalide_et_commande_inconnue_ignorees(run):
+def test_invalid_line_and_unknown_command_ignored(run):
     s = run()
-    s.lines.push("pas du json\n")
+    s.lines.push("not json\n")
     s.lines.push({"cmd": "inconnu"})
     s.lines.push(gen("r1"))
     s.lines.push({"cmd": "stop"})
     assert s.join() == 0
-    evs = s.out.events()  # chaque ligne de stdout doit etre du JSON valide
-    assert kinds(evs)[0] == "ready" and kinds(evs)[-1] == "bye"
-    assert tokens_of(evs, "r1") == ["a", "b", "c"]
+    event_list = s.out.events()  # every stdout line must be valid JSON
+    assert kinds(event_list)[0] == "ready" and kinds(event_list)[-1] == "bye"
+    assert tokens_of(event_list, "r1") == ["a", "b", "c"]
     notes = s.err.getvalue()
-    assert "pas du JSON" in notes and "inconnu" in notes
+    assert "not JSON" in notes and "inconnu" in notes
     assert all(line.startswith("{") for line in s.out.lines)
 
 
-def test_images_user_passees_dans_l_ordre_et_messages_assistant_ignores(run):
+def test_user_images_passed_in_order_and_assistant_messages_ignored(run):
     backend = FakeBackend()
     s = run(backend)
     s.lines.push(
@@ -498,7 +508,7 @@ def test_images_user_passees_dans_l_ordre_et_messages_assistant_ignores(run):
                 {
                     "role": "user",
                     "content": [
-                        {"type": "text", "text": "Quelle couleur ?"},
+                        {"type": "text", "text": "What color?"},
                         {"type": "input_image", "image_url": "data:image/jpeg;base64,B"},
                     ],
                 },
@@ -512,13 +522,13 @@ def test_images_user_passees_dans_l_ordre_et_messages_assistant_ignores(run):
     assert messages == [
         {"role": "user", "content": ""},
         {"role": "assistant", "content": ""},
-        {"role": "user", "content": "Quelle couleur ?"},
+        {"role": "user", "content": "What color?"},
     ]
     assert backend.calls[0]["images"] == ["data:image/png;base64,A", "data:image/jpeg;base64,B"]
     assert kinds(s.out.events())[-2] == "done"
 
 
-def test_image_http_donne_un_evenement_error(run):
+def test_http_image_gives_an_error_event(run):
     backend = FakeBackend()
     s = run(backend)
     s.lines.push(
@@ -531,25 +541,25 @@ def test_image_http_donne_un_evenement_error(run):
     )
     s.lines.push({"cmd": "stop"})
     assert s.join() == 0
-    evs = s.out.events()
-    err = next(e for e in evs if e["event"] == "error")
+    event_list = s.out.events()
+    err = next(e for e in event_list if e["event"] == "error")
     assert err["id"] == "r1" and "data:" in err["error"]
     assert backend.renders == [] and backend.calls == []
 
 
-def test_sans_image_les_appels_restent_ceux_d_avant(run):
+def test_without_image_the_calls_are_unchanged(run):
     backend = FakeBackend(script=["a"])
     s = run(backend)
     s.lines.push(gen("r1", max_tokens=5))
     s.lines.push({"cmd": "stop"})
     s.join()
     messages, tools, template_kwargs, num_images = backend.renders[0]
-    assert messages == [{"role": "user", "content": "salut"}]
+    assert messages == [{"role": "user", "content": "hello"}]
     assert (tools, template_kwargs, num_images) == (None, {}, 0)
     assert backend.calls[0]["images"] == []
 
 
-def test_import_sans_mlx_ni_transformers():
+def test_import_without_mlx_or_transformers():
     code = (
         "import sys; from vlm import runner_vlm; "
         "lourds = [k for k in sys.modules if k.split('.')[0] in ('mlx', 'mlx_vlm', 'transformers')]; "
@@ -562,24 +572,24 @@ def test_import_sans_mlx_ni_transformers():
     assert res.stdout.strip() == "[]"
 
 
-# --- appel d'outil au fil de la generation --------------------------------------------------
+# --- tool call during generation --------------------------------------------------
 
 
 class FakeStream:
     """Analyseur incremental de test : `<tool_call>nom(valeur)</tool_call>` donne {"arg": "valeur"}."""
 
     def __init__(self, refuse=False):
-        self.texte = ""
-        self.sent = None  # arguments deja rendus, None avant l'ouverture de l'appel
+        self.text_ = ""
+        self.sent = None  # arguments already emitted, None before the call opens
         self.refuse = refuse
 
-    def feed(self, texte):
-        self.texte += texte
-        vu = re.search(r"<tool_call>(\w+)\(([^)]*)(\))?", self.texte)
+    def feed(self, text_):
+        self.text_ += text_
+        vu = re.search(r"<tool_call>(\w+)\(([^)]*)(\))?", self.text_)
         if not vu:
             return []
         if self.refuse and vu.group(3):
-            raise ValueError("appel invalide")
+            raise ValueError("invalid call")
         arguments = '{"arg": "' + vu.group(2) + ('"}' if vu.group(3) else "")
         if self.sent is None:
             self.sent = arguments
@@ -590,7 +600,7 @@ class FakeStream:
 
 
 class StreamingBackend(FakeBackend):
-    """Faux moteur dont le marqueur ouvre aussi des messages qui ne sont pas des appels (Inkling)."""
+    """Fake engine whose marker also opens messages that are not calls (Inkling)."""
 
     def __init__(self, *args, refuse=False, **kwargs):
         super().__init__(*args, **kwargs)
@@ -599,10 +609,10 @@ class StreamingBackend(FakeBackend):
     def tool_markers(self, tools):
         return ("<m>", "</m>")
 
-    def is_tool_call(self, texte):
-        if texte.startswith("<tool_call>"):
+    def is_tool_call(self, text_):
+        if text_.startswith("<tool_call>"):
             return True
-        return None if "<tool_call>".startswith(texte) else False
+        return None if "<tool_call>".startswith(text_) else False
 
     def tool_stream(self, tools):
         return FakeStream(self.refuse)
@@ -616,62 +626,62 @@ def run_gen(run, backend):
     return [e for e in s.out.events() if e.get("id") == "r1"]
 
 
-def test_la_reflexion_sort_en_flux_et_l_appel_part_par_morceaux(run):
+def test_reasoning_is_streamed_and_the_call_goes_out_in_pieces(run):
     script = ["<m>pense", "</m>", "<m><tool_", "call>get(", "ab", "cd", ")</tool_call></m>"]
-    evs = run_gen(run, StreamingBackend(script=script))
-    # Le message qui n'est pas un appel n'est ni retenu ni perdu.
-    assert "".join(tokens_of(evs, "r1")) == "<m>pense</m>"
-    deltas = [e["call"] for e in evs if e["event"] == "tool_delta"]
+    event_list = run_gen(run, StreamingBackend(script=script))
+    # The message that is not a call is neither held back nor lost.
+    assert "".join(tokens_of(event_list, "r1")) == "<m>pense</m>"
+    deltas = [e["call"] for e in event_list if e["event"] == "tool_delta"]
     assert deltas[0]["function"]["name"] == "get" and deltas[0]["id"].startswith("call_")
     assert all(set(d) == {"index", "function"} for d in deltas[1:])
-    done = evs[-1]
+    done = event_list[-1]
     assert done["event"] == "done" and done["tool_calls_streamed"] == 1
     call = done["tool_calls"][0]
-    # Ce qui est parti par morceaux est exactement l'appel final, sous le meme id.
+    # What went out in pieces is exactly the final call, under the same id.
     assert call["id"] == deltas[0]["id"]
     assert "".join(d["function"]["arguments"] for d in deltas) == call["function"]["arguments"]
     assert json.loads(call["function"]["arguments"]) == {"arg": "abcd"}
 
 
-def test_appel_coupe_par_max_tokens_finit_sans_appel_ni_erreur(run):
+def test_call_cut_by_max_tokens_ends_without_call_or_error(run):
     s = run(StreamingBackend(script=["<m><tool_call>get(", "ab", "cd", ")</tool_call></m>"]))
     s.lines.push(gen("r1", tools=TOOLS, max_tokens=2))
     s.lines.push({"cmd": "stop"})
     s.join()
-    evs = [e for e in s.out.events() if e.get("id") == "r1"]
-    assert any(e["event"] == "tool_delta" for e in evs)
-    assert evs[-1]["event"] == "done" and evs[-1]["finish_reason"] == "length"
-    assert "tool_calls" not in evs[-1]
+    event_list = [e for e in s.out.events() if e.get("id") == "r1"]
+    assert any(e["event"] == "tool_delta" for e in event_list)
+    assert event_list[-1]["event"] == "done" and event_list[-1]["finish_reason"] == "length"
+    assert "tool_calls" not in event_list[-1]
 
 
-def test_appel_invalide_apres_diffusion_est_une_erreur(run):
-    evs = run_gen(
+def test_an_invalid_call_after_streaming_is_an_error(run):
+    event_list = run_gen(
         run, StreamingBackend(script=["<m><tool_call>get(", "ab", ")</tool_call></m>"], refuse=True)
     )
-    assert evs[-1]["event"] == "error" and "diffusion" in evs[-1]["error"]
+    assert event_list[-1]["event"] == "error" and "streamed" in event_list[-1]["error"]
 
 
-class ObjetSansAccolade(FakeStream):
-    """Comme qwen3_coder : chaque valeur fermee part, l'accolade finale n'arrive qu'a la fermeture."""
+class ObjectWithoutBrace(FakeStream):
+    """Like qwen3_coder: each closed value goes out, the final brace only arrives at close."""
 
-    def feed(self, texte):
-        self.texte += texte
-        vu = re.search(r"<tool_call>(\w+)\(([^)]*)\)", self.texte)
+    def feed(self, text_):
+        self.text_ += text_
+        vu = re.search(r"<tool_call>(\w+)\(([^)]*)\)", self.text_)
         if not vu or self.sent is not None:
             return []
         self.sent = '{"arg": "' + vu.group(2) + '"'
-        fonction = {"name": vu.group(1), "arguments": self.sent}
-        return [{"index": 0, "id": "u", "type": "function", "function": fonction}]
+        function = {"name": vu.group(1), "arguments": self.sent}
+        return [{"index": 0, "id": "u", "type": "function", "function": function}]
 
 
-def test_appel_diffuse_refuse_a_la_fin_est_termine(run):
-    # Le modele finit sans balise fermante : l'analyse finale ne voit aucun appel, mais il est deja parti.
+def test_a_streamed_call_refused_at_the_end_is_closed(run):
+    # The model finishes without a closing tag: the final parse sees no call, but it has already gone out.
     backend = StreamingBackend(script=["<m><tool_call>get(", "ab", ")"])
-    backend.tool_stream = lambda tools: ObjetSansAccolade()
-    evs = run_gen(run, backend)
-    deltas = [e["call"] for e in evs if e["event"] == "tool_delta"]
+    backend.tool_stream = lambda tools: ObjectWithoutBrace()
+    event_list = run_gen(run, backend)
+    deltas = [e["call"] for e in event_list if e["event"] == "tool_delta"]
     assert deltas[-1] == {"index": 0, "function": {"arguments": "}"}}
-    done = evs[-1]
+    done = event_list[-1]
     assert done["event"] == "done" and done["tool_calls_streamed"] == 1
     call = done["tool_calls"][0]
     assert call["id"] == deltas[0]["id"]
@@ -679,25 +689,25 @@ def test_appel_diffuse_refuse_a_la_fin_est_termine(run):
     assert json.loads(call["function"]["arguments"]) == {"arg": "ab"}
 
 
-def test_zone_d_appel_attend_l_en_tete_du_message():
-    def charge_utile(texte):
-        vu = re.match(r"[^<]*<\|content_invoke_tool_json\|>", texte)
-        return texte[vu.end() :] if vu else None
+def test_call_zone_waits_for_the_message_header():
+    def payload_of(text_):
+        vu = re.match(r"[^<]*<\|content_invoke_tool_json\|>", text_)
+        return text_[vu.end() :] if vu else None
 
-    assert runner_vlm.zone_d_appel(charge_utile, "get<|content_inv") is None
-    assert runner_vlm.zone_d_appel(charge_utile, 'get<|content_invoke_tool_json|>{"na') is True
-    assert runner_vlm.zone_d_appel(charge_utile, "<|content_thinking|>je pense") is False
-    assert runner_vlm.zone_d_appel(charge_utile, "x" * 300) is False
+    assert runner_vlm.call_zone(payload_of, "get<|content_inv") is None
+    assert runner_vlm.call_zone(payload_of, 'get<|content_invoke_tool_json|>{"na') is True
+    assert runner_vlm.call_zone(payload_of, "<|content_thinking|>je pense") is False
+    assert runner_vlm.call_zone(payload_of, "x" * 300) is False
 
 
-def test_le_cache_de_tampons_mlx_est_plafonne():
-    # La boucle speculative de mlx-vlm ne vide jamais ce cache : sans plafond il remplit la memoire du GPU.
-    class FauxMx:
+def test_the_mlx_buffer_cache_is_capped():
+    # The speculative loop of mlx-vlm never clears this cache: without a cap it fills the GPU memory.
+    class FakeMx:
         limite = None
 
         def set_cache_limit(self, octets):
             self.limite = octets
 
-    mx = FauxMx()
-    runner_vlm.borner_cache_mlx(mx)
+    mx = FakeMx()
+    runner_vlm.limit_mlx_cache(mx)
     assert mx.limite == 2 * 1024**3

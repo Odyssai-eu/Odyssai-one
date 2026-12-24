@@ -1,12 +1,12 @@
 import Foundation
 
-/// Mise en forme pure des réglages. Aucun accès réseau ni système.
+/// Pure formatting of settings. No network or system access.
 public enum SettingsFormat {
-    /// Nombre fixe de points masquant le début de la clé : la longueur réelle n'apparaît pas.
+    /// Fixed number of dots masking the start of the key: the real length does not show.
     private static let mask = String(repeating: "•", count: 12)
 
-    /// « •••••••••••• » suivi des 4 derniers caractères. Une clé de moins de 8 caractères est entièrement masquée.
-    /// Une clé vide reste vide : il n'y a alors rien à masquer.
+    /// "••••••••••••" followed by the last 4 characters. A key shorter than 8 characters is fully masked.
+    /// An empty key stays empty: there is then nothing to mask.
     public static func maskedKey(_ key: String) -> String {
         guard !key.isEmpty else {
             return ""
@@ -17,7 +17,7 @@ public enum SettingsFormat {
         return mask + String(key.suffix(4))
     }
 
-    /// Aide affichée sous l'interrupteur de lancement au démarrage ; nil quand il n'y a rien à dire.
+    /// Help text shown under the launch-at-login toggle; nil when there is nothing to say.
     public static func loginText(_ status: LoginItemStatus) -> String? {
         switch status {
         case .requiresApproval: Copy.loginNeedsApproval

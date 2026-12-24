@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Faux `splash serve` : serveur HTTP sur `--port`, avec un enfant qui joue le moteur natif.
+"""Fake `splash serve`: HTTP server on `--port`, with a child that plays the native engine.
 
-Comme le vrai, il tourne en deux processus du meme groupe : ce serveur, et un enfant qui herite de ses
-sorties. Les deux pids sont ecrits dans `FAKE_SPLASH_PIDS` (une ligne : serveur, enfant).
+Like the real one, it runs as two processes in the same group: this server, and a child that inherits its
+outputs. Both pids are written to `FAKE_SPLASH_PIDS` (one line: server, child).
 """
 
 import json
@@ -24,11 +24,11 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         self.rfile.read(int(self.headers.get("Content-Length", "0")))
-        print("faux splash : requete servie", file=sys.stderr, flush=True)
+        print("fake splash: request served", file=sys.stderr, flush=True)
         self.send_response(200)
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
-        chunk = {"choices": [{"delta": {"content": "salut"}, "finish_reason": "stop"}]}
+        chunk = {"choices": [{"delta": {"content": "hello"}, "finish_reason": "stop"}]}
         self.wfile.write(f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode())
 
 

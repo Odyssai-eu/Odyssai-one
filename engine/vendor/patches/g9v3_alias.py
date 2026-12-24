@@ -2,9 +2,9 @@
 
 Seeds sys.modules["mlx_lm.models.g9v3"] with our vendored module so
 mlx_lm.utils._get_classes' importlib.import_module() resolves the model_type
-`g9v3`. G9v3 = DeepSeek-V3 MoE + GQA + gated attention — voir g9v3_model.py.
+`g9v3`. G9v3 = DeepSeek-V3 MoE + GQA + gated attention — see g9v3_model.py.
 
-Drop ce patch quand upstream mlx-lm ajoute g9v3.
+Drop this patch when upstream mlx-lm adds g9v3.
 """
 
 from __future__ import annotations

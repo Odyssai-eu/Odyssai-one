@@ -1,5 +1,5 @@
 public enum AppVersion {
-    /// "0.1.0 (42)" à partir d'un dictionnaire Info.plist ; "dev" si la version courte manque.
+    /// "0.1.0 (42)" from an Info.plist dictionary; "dev" if the short version is missing.
     public static func display(info: [String: Any]?) -> String {
         guard let short = nonEmptyString(info?["CFBundleShortVersionString"]) else {
             return "dev"
@@ -10,7 +10,7 @@ public enum AppVersion {
         return "\(short) (\(build))"
     }
 
-    /// Une valeur utilisable est une chaîne non vide ; tout autre type est traité comme absent.
+    /// A usable value is a non-empty string; any other type is treated as absent.
     private static func nonEmptyString(_ value: Any?) -> String? {
         guard let string = value as? String, !string.isEmpty else {
             return nil

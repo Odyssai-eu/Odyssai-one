@@ -1,8 +1,8 @@
-"""Mode decision : sonde, serveur de decision, refus de chargement, routes, mode et decouverte.
+"""Decision mode: probe, decision server, load refusal, routes, mode and discovery.
 
-Le faux `fake_decision_serve.py` prend la place de `decision_serve.py` (meme ligne de commande) ; la sonde
-passe aussi par lui. Aucun modele n'est charge, aucun paquet mlx ou torch n'est importe. Une seule exception :
-`test_real_probe_refuses_empty_folder` lance le vrai `decision_serve.py --probe` (bibliotheque standard).
+The fake `fake_decision_serve.py` stands in for `decision_serve.py` (same command line); the probe
+also goes through it. No model is loaded, no mlx or torch package is imported. One exception:
+`test_real_probe_refuses_empty_folder` runs the real `decision_serve.py --probe` (standard library).
 """
 
 import http.client
@@ -29,10 +29,10 @@ FAKE = TESTS / "fake_decision_serve.py"
 FAKE_RUNNER = TESTS / "fake_runner.py"
 FAKE_DNS = TESTS / "fake_dns_sd.py"
 TIMEOUT = 5
-MESSAGES = [{"role": "user", "content": "salut"}]
+MESSAGES = [{"role": "user", "content": "hello"}]
 
 
-# --- outils ----------------------------------------------------------------------------------
+# --- helpers ---------------------------------------------------------------------------------
 
 
 def free_port() -> int:
@@ -42,7 +42,7 @@ def free_port() -> int:
 
 
 def make_dir(root: Path, name: str, mode: str = "ok", probe: dict | str | None = None) -> str:
-    """Dossier de modele factice. `probe` : contenu de `probe.json` (dict ou texte brut), absent si None."""
+    """Fake model folder. `probe`: contents of `probe.json` (dict or raw text), absent if None."""
     folder = root / name
     folder.mkdir(parents=True)
     (folder / "mode.txt").write_text(mode, encoding="utf-8")
@@ -74,7 +74,7 @@ def chat_factory(path: str) -> Runner:
 
 
 def recording_factory(calls: list):
-    """Fabrique de serveurs de decision : note ses arguments, lance le faux (le python recu est ignore)."""
+    """Decision server factory: records its arguments, launches the fake (the python received is ignored)."""
 
     def factory(python: str, path: str, port: int, name: str) -> DecisionServer:
         calls.append({"python": python, "path": path, "port": port, "name": name})
@@ -84,7 +84,7 @@ def recording_factory(calls: list):
 
 
 def new_engine(tmp_path: Path, calls: list | None = None, mode: str = "decision", pythons=None, **config_kw):
-    """Engine sur le faux runner de chat et le faux serveur de decision ."""
+    """Engine on the fake chat runner and the fake decision server."""
     config = Config(mode=mode, port=free_port() - 1, models_dir=tmp_path / "models", **config_kw)
     return Engine(
         config,
@@ -124,12 +124,12 @@ def wait_until(predicate, what: str) -> None:
         if predicate():
             return
         time.sleep(0.01)
-    raise AssertionError(f"{what} non atteint en {TIMEOUT} s")
+    raise AssertionError(f"{what} not reached within {TIMEOUT} s")
 
 
 @pytest.fixture
 def made(serve):
-    """Construit un Engine et son serveur HTTP ; arrete chaque Engine (et son processus) a la fin du test."""
+    """Builds an Engine and its HTTP server; stops each Engine (and its process) at the end of the test."""
     engines: list[Engine] = []
 
     def build(tmp_path: Path, calls: list | None = None, **kw):
@@ -142,7 +142,7 @@ def made(serve):
         engine.shutdown()
 
 
-# --- sonde -----------------------------------------------------------------------------------
+# --- probe -----------------------------------------------------------------------------------
 
 
 def test_probe_recognized_folder(tmp_path):
@@ -161,34 +161,34 @@ def test_probe_unknown_folder(tmp_path):
 
 
 def test_probe_unreadable_output_is_refused(tmp_path):
-    folder = make_dir(tmp_path, "casse", probe="pas du json")
+    folder = make_dir(tmp_path, "broken", probe="not json")
     result = decision.probe(sys.executable, folder, script=FAKE)
     assert result["ok"] is False and result["error"]
 
 
 def test_probe_missing_script_is_refused(tmp_path):
     folder = make_dir(tmp_path, "d", probe=probe_json())
-    result = decision.probe(sys.executable, folder, script=tmp_path / "absent.py")
+    result = decision.probe(sys.executable, folder, script=tmp_path / "missing.py")
     assert result["ok"] is False and result["error"]
 
 
 def test_probe_missing_python_is_refused(tmp_path):
     folder = make_dir(tmp_path, "d", probe=probe_json())
-    result = decision.probe(str(tmp_path / "absent-python"), folder, script=FAKE)
+    result = decision.probe(str(tmp_path / "missing-python"), folder, script=FAKE)
     assert result["ok"] is False and result["error"]
 
 
 def test_real_probe_refuses_empty_folder(tmp_path):
-    """Prouve que la ligne de commande reelle (`--probe <dossier>`) est la bonne."""
+    """Proves that the real command line (`--probe <folder>`) is the right one."""
     assert DECISION_SERVE.name == "decision_serve.py" and DECISION_SERVE.is_file()
-    empty = tmp_path / "vide"
+    empty = tmp_path / "empty"
     empty.mkdir()
     result = decision.probe(sys.executable, str(empty))
     assert result["ok"] is False
     assert isinstance(result["error"], str) and result["error"]
 
 
-# --- serveur de decision ---------------------------------------------------------------------
+# --- decision server -------------------------------------------------------------------------
 
 
 def test_server_loads_then_ready_then_stops(tmp_path):
@@ -206,7 +206,7 @@ def test_server_loads_then_ready_then_stops(tmp_path):
     srv.stop()
     assert srv.state == "absent" and not srv.alive
     assert srv.returncode is not None
-    srv.stop()  # une seconde fois : sans effet, sans erreur
+    srv.stop()  # a second time: no effect, no error
     assert srv.state == "absent"
 
 
@@ -231,7 +231,7 @@ def test_server_load_failure_raises_message_and_leaves_no_process(tmp_path):
 def test_server_dying_before_listening_raises_stderr_tail(tmp_path):
     folder = make_dir(tmp_path, "die", mode="die")
     srv = DecisionServer(sys.executable, folder, free_port(), "x", script=FAKE)
-    with pytest.raises(DecisionError, match="erreur au demarrage"):
+    with pytest.raises(DecisionError, match="startup error"):
         srv.start(TIMEOUT)
     assert srv.state == "error" and not srv.alive
 
@@ -239,20 +239,20 @@ def test_server_dying_before_listening_raises_stderr_tail(tmp_path):
 def test_server_timeout_kills_the_process(tmp_path):
     folder = make_dir(tmp_path, "slow", mode="slow")
     srv = DecisionServer(sys.executable, folder, free_port(), "x", script=FAKE)
-    with pytest.raises(DecisionError, match="délai"):
+    with pytest.raises(DecisionError, match="timeout"):
         srv.start(0.6)
     assert srv.state == "error" and not srv.alive
 
 
 def test_server_missing_python_is_an_error(tmp_path):
     folder = make_dir(tmp_path, "ok", mode="ok")
-    srv = DecisionServer(str(tmp_path / "absent-python"), folder, free_port(), "x", script=FAKE)
+    srv = DecisionServer(str(tmp_path / "missing-python"), folder, free_port(), "x", script=FAKE)
     with pytest.raises(DecisionError):
         srv.start(TIMEOUT)
     assert srv.state == "error"
 
 
-# --- chargement via l'Engine et HTTP ----------------------------------------------------------
+# --- loading via the Engine and HTTP -----------------------------------------------------------
 
 
 def test_decision_model_loads_and_is_served(made, tmp_path):
@@ -334,7 +334,7 @@ def test_unrecognized_folder_is_refused_in_decision_mode(made, tmp_path):
 
 def test_mlxvlm_backend_without_interpreter_is_refused(made, tmp_path, monkeypatch):
     monkeypatch.delenv(PYTHON_MLXVLM_ENV, raising=False)
-    _, base = made(tmp_path)  # pythons par defaut : pas de mlxvlm
+    _, base = made(tmp_path)  # default pythons: no mlxvlm
     folder = make_dir(tmp_path, "d1", probe=probe_json(install="mlxvlm", backend="d1"))
     status, obj = js(base, "POST", "/admin/load", {"model": folder})
     assert (status, obj["error"]["type"]) == (422, "decision_backend_not_installed")
@@ -399,7 +399,8 @@ def test_autoload_refusal_is_recorded_not_raised(tmp_path):
 
 
 def test_non_decision_folder_still_loads_in_normal_mode(serve, tmp_path):
-    """Non-regression : sans sonde injectee, le vrai decision_serve.py rend ok: false, le runner charge."""
+    """Non-regression: without an injected probe, the real decision_serve.py returns ok: false, the runner
+    loads."""
     engine = Engine(
         Config(mode="normal", models_dir=tmp_path / "models"),
         runner_factory=chat_factory,
@@ -442,7 +443,7 @@ def test_admin_mode_is_busy_with_a_loaded_model(serve, runner, tmp_path):
     base = serve(engine)
     status, obj = js(base, "POST", "/admin/mode", {"mode": "decision"})
     assert (status, obj["error"]["type"]) == (409, "busy")
-    assert "décharger" in obj["error"]["message"]
+    assert "unload" in obj["error"]["message"]
     assert engine.config.mode == "normal"
 
 
@@ -457,7 +458,7 @@ def test_admin_mode_is_refused_from_outside_loopback(serve, tmp_path, monkeypatc
 
 @pytest.fixture
 def fake_dns(tmp_path, monkeypatch):
-    """Lanceur `dns-sd` factice (script sh qui fait `exec` du faux). Rend (lanceur, dossier d'etat)."""
+    """Fake `dns-sd` launcher (sh script that `exec`s the fake). Returns (launcher, state folder)."""
     state_dir = tmp_path / "dns-state"
     state_dir.mkdir()
     monkeypatch.setenv("FAKE_DNS_SD_DIR", str(state_dir))
@@ -467,7 +468,7 @@ def fake_dns(tmp_path, monkeypatch):
     )
     launcher.chmod(0o755)
     yield str(launcher), state_dir
-    for pid in alive_pids(state_dir):  # filet de securite : rien ne survit a un test
+    for pid in alive_pids(state_dir):  # safety net: nothing survives a test
         try:
             os.kill(pid, signal.SIGKILL)
         except ProcessLookupError:
@@ -475,7 +476,7 @@ def fake_dns(tmp_path, monkeypatch):
 
 
 def alive_pids(state_dir: Path, kind: str | None = None) -> list[int]:
-    """Pids encore vivants des faux `dns-sd` (R, B ou L ; tous si `kind` vaut None)."""
+    """Still-alive pids of the fake `dns-sd` (R, B or L; all if `kind` is None)."""
     folder = state_dir / "pids"
     if not folder.exists():
         return []
@@ -498,22 +499,22 @@ def test_admin_mode_replica_starts_and_leaves_discovery(serve, tmp_path, fake_dn
     base = serve(engine)
     try:
         assert js(base, "POST", "/admin/mode", {"mode": "replica"}) == (200, {"mode": "replica"})
-        wait_until(lambda: len(alive_pids(state_dir, "R")) == 1, "annonce Bonjour lancee")
-        wait_until(lambda: len(alive_pids(state_dir, "B")) == 1, "navigation Bonjour lancee")
+        wait_until(lambda: len(alive_pids(state_dir, "R")) == 1, "Bonjour advertisement started")
+        wait_until(lambda: len(alive_pids(state_dir, "B")) == 1, "Bonjour browsing started")
 
         assert js(base, "POST", "/admin/mode", {"mode": "normal"}) == (200, {"mode": "normal"})
         assert engine.advertiser is None and engine.browser is None
-        wait_until(lambda: alive_pids(state_dir) == [], "plus aucun faux dns-sd")
+        wait_until(lambda: alive_pids(state_dir) == [], "no more fake dns-sd")
     finally:
         engine.shutdown()
 
 
 def test_d3_folder_with_python_files_loads_without_code_confirmation(made, tmp_path):
-    """Le chargeur d3 n'execute aucun fichier du dossier du modele : pas de 428 pour ses `.py`."""
+    """The d3 loader executes no file from the model folder: no 428 for its `.py` files."""
     calls: list = []
     engine, base = made(tmp_path, calls=calls, pythons={"mlx": sys.executable, "mlxvlm": sys.executable})
     folder = make_dir(tmp_path, "d3-x", probe=probe_json(install="mlxvlm", backend="d3"))
-    (Path(folder) / "d3_engine.py").write_text("raise SystemExit('jamais importe')\n", encoding="utf-8")
+    (Path(folder) / "d3_engine.py").write_text("raise SystemExit('never imported')\n", encoding="utf-8")
     status, _ = js(base, "POST", "/admin/load", {"model": folder})
     assert status == 202
     assert engine.wait_loaded(5)
@@ -530,7 +531,7 @@ def test_other_decision_backends_with_python_files_still_need_confirmation(made,
 
 
 def test_score_answer_carries_its_legend():
-    """Le contrat systemone d'un score porte `legend` (niveau -> critere) : LiteLLM le refuse sans."""
+    """The systemone contract of a score carries `legend` (level -> criterion): LiteLLM rejects it without."""
     sys.path.insert(0, str(Path(DECISION_SERVE).parent))
     try:
         import decision_serve
@@ -540,5 +541,5 @@ def test_score_answer_carries_its_legend():
     a = decision_serve.format_answer(q, {"0": 0.1, "1": 0.2, "2": 0.7})
     assert a["legend"] == {"0": "mauvaise", "1": "moyenne", "2": "bonne"}
     assert a["score"] == 2 and a["probabilities"] == {"0": 0.1, "1": 0.2, "2": 0.7}
-    choice = decision_serve.format_answer({"type": "choice"}, {"oui": 0.9, "non": 0.1})
-    assert "legend" not in choice and choice["choice"] == "oui"
+    choice = decision_serve.format_answer({"type": "choice"}, {"yes": 0.9, "no": 0.1})
+    assert "legend" not in choice and choice["choice"] == "yes"

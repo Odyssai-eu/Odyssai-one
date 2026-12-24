@@ -1,6 +1,6 @@
-"""Recherche d'un lanceur externe (`splash`, `fermion`) : variable d'environnement, PATH, emplacements usuels.
+"""Lookup of an external launcher (`splash`, `fermion`): environment variable, PATH, usual locations.
 
-Bibliotheque standard seule. Aucune requete reseau.
+Standard library only. No network requests.
 """
 
 from __future__ import annotations
@@ -10,7 +10,7 @@ import shutil
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
-# Valeurs de la variable d'environnement qui desactivent un moteur externe.
+# Values of the environment variable that disable an external engine.
 DISABLED_VALUES = frozenset({"0", "off", "false", "no", "none"})
 
 
@@ -20,9 +20,9 @@ def find_executable(
     default_paths: Iterable[Path],
     env: Mapping[str, str] | None = None,
 ) -> Path | None:
-    """Chemin executable du lanceur `name`, ou None s'il est absent ou desactive.
+    """Executable path of the `name` launcher, or None if it is absent or disabled.
 
-    `env_var` : chemin explicite, ou `off`/`0`/`false` pour desactiver. Sans elle : le PATH, puis
+    `env_var`: explicit path, or `off`/`0`/`false` to disable. Without it: the PATH, then
     `default_paths`.
     """
     environ = os.environ if env is None else env

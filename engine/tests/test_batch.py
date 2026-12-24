@@ -1,7 +1,7 @@
-"""Lot continu : le runner de conversation sert jusqu'a BATCH_SIZE requetes a la fois (reglage `batch`).
+"""Continuous batching: the conversation runner serves up to BATCH_SIZE requests at once (setting `batch`).
 
-Faux runners seulement (`fake_runner.py`, mode gen, qui sait garder plusieurs generations ouvertes) : aucun
-modele n'est charge. Les variables du mode lot sont celles que pose `runner_command`.
+Fake runners only (`fake_runner.py`, gen mode, which can keep several generations open): no
+model is loaded. The batch mode variables are the ones set by `runner_command`.
 """
 
 import http.client
@@ -30,7 +30,7 @@ CONFIG_TEXT = json.dumps({"model_type": "qwen3", "quantization": {"group_size": 
 DRAFTER_TEXT = json.dumps({"model_type": "qwen3_mtp"})
 
 
-# --- outils ------------------------------------------------------------------------------------
+# --- helpers -----------------------------------------------------------------------------------
 
 
 def batch_runner() -> Runner:
@@ -42,14 +42,14 @@ def single_runner() -> Runner:
 
 
 def start_gen(runner: Runner, request: dict):
-    """Consomme `generate` dans un thread. Rend (thread, boite) ; la boite porte les evenements."""
+    """Consumes `generate` in a thread. Returns (thread, box); the box carries the events."""
     box = {"events": [], "error": None}
 
     def run():
         try:
             for event in runner.generate(request):
                 box["events"].append(event)
-        except Exception as exc:  # remonte au test dans finish()
+        except Exception as exc:  # propagates to the test in finish()
             box["error"] = exc
 
     thread = threading.Thread(target=run, daemon=True)
@@ -60,7 +60,7 @@ def start_gen(runner: Runner, request: dict):
 def finish(handle) -> list[dict]:
     thread, box = handle
     thread.join(TIMEOUT)
-    assert not thread.is_alive(), f"iterateur bloque, recu : {box['events']}"
+    assert not thread.is_alive(), f"iterator blocked, received: {box['events']}"
     if box["error"] is not None:
         raise box["error"]
     return box["events"]
@@ -72,11 +72,11 @@ def wait_for(predicate, what: str) -> None:
         if predicate():
             return
         time.sleep(0.01)
-    pytest.fail(f"{what} non atteint en {TIMEOUT} s")
+    pytest.fail(f"{what} not reached in {TIMEOUT} s")
 
 
 def gens_started(runner: Runner) -> list[str]:
-    """Identifiants des `gen` que le faux runner a recus, dans l'ordre."""
+    """IDs of the `gen` commands the fake runner received, in order."""
     return [e["id"] for e in runner.events if e.get("event") == "got" and e.get("cmd") == "gen"]
 
 
@@ -92,7 +92,7 @@ def runners():
         runner.stop(grace_s=2)
 
 
-# --- commande et etat du runner ------------------------------------------------------------------
+# --- runner command and state --------------------------------------------------------------------
 
 
 def test_runner_command_sets_the_batch_mode_and_its_size(tmp_path):
@@ -116,7 +116,7 @@ def test_the_default_batch_factory_builds_a_runner_in_batch_mode(tmp_path):
     assert runner.command[1].endswith("runner.py")
 
 
-# --- file de generation ------------------------------------------------------------------------
+# --- generation queue -------------------------------------------------------------------------
 
 
 def test_batch_runs_eight_generations_at_once_and_queues_the_ninth(runners):
@@ -124,8 +124,8 @@ def test_batch_runs_eight_generations_at_once_and_queues_the_ninth(runners):
     runners.append(r)
     r.start(timeout_s=10)
     handles = [start_gen(r, {"id": f"r{i}", "n_tokens": 50, "delay": 0.05}) for i in range(9)]
-    wait_for(lambda: len(gens_started(r)) == 8, "8 generations lancees")
-    wait_for(lambda: r.queue_depth == 1, "la 9e requete en file")
+    wait_for(lambda: len(gens_started(r)) == 8, "8 generations started")
+    wait_for(lambda: r.queue_depth == 1, "9th request queued")
     assert sorted(gens_started(r)) == [f"r{i}" for i in range(8)]
     assert any(e.get("event") == "overlap" for e in r.events)
     assert r.state == "busy"
@@ -133,7 +133,7 @@ def test_batch_runs_eight_generations_at_once_and_queues_the_ninth(runners):
     r.cancel()
     for i in range(8):
         assert finish(handles[i])[-1] == cancelled(f"r{i}")
-    wait_for(lambda: "r8" in gens_started(r), "la 9e requete demarre")
+    wait_for(lambda: "r8" in gens_started(r), "9th request starts")
     r.cancel("r8")
     assert finish(handles[8])[-1] == cancelled("r8")
     assert r.state == "ready"
@@ -144,9 +144,9 @@ def test_without_batch_only_one_generation_runs(runners):
     runners.append(r)
     r.start(timeout_s=10)
     a = start_gen(r, {"id": "a", "n_tokens": 20, "delay": 0.05})
-    wait_for(lambda: gens_started(r) == ["a"], "a lancee")
+    wait_for(lambda: gens_started(r) == ["a"], "a started")
     b = start_gen(r, {"id": "b", "n_tokens": 2})
-    wait_for(lambda: r.queue_depth == 1, "b en file")
+    wait_for(lambda: r.queue_depth == 1, "b queued")
     assert gens_started(r) == ["a"]
     assert not any(e.get("event") == "overlap" for e in r.events)
     assert finish(a)[-1]["finish_reason"] == "stop"
@@ -159,13 +159,13 @@ def test_cancel_of_an_active_request_in_batch_lets_the_waiting_one_start(runners
     runners.append(r)
     r.start(timeout_s=10)
     handles = [start_gen(r, {"id": f"r{i}", "n_tokens": 50, "delay": 0.05}) for i in range(8)]
-    wait_for(lambda: len(gens_started(r)) == 8, "8 generations lancees")
+    wait_for(lambda: len(gens_started(r)) == 8, "8 generations started")
     late = start_gen(r, {"id": "late", "n_tokens": 2})
-    wait_for(lambda: r.queue_depth == 1, "late en file")
+    wait_for(lambda: r.queue_depth == 1, "late queued")
 
     r.cancel("r3")
     assert finish(handles[3])[-1] == cancelled("r3")
-    wait_for(lambda: "late" in gens_started(r), "late demarre a la place de r3")
+    wait_for(lambda: "late" in gens_started(r), "late starts in place of r3")
     assert finish(late)[-1]["finish_reason"] == "stop"
 
     r.cancel()
@@ -178,9 +178,9 @@ def test_cancel_of_a_waiting_request_in_batch_gives_a_single_done_cancelled(runn
     runners.append(r)
     r.start(timeout_s=10)
     handles = [start_gen(r, {"id": f"r{i}", "n_tokens": 50, "delay": 0.05}) for i in range(8)]
-    wait_for(lambda: len(gens_started(r)) == 8, "8 generations lancees")
+    wait_for(lambda: len(gens_started(r)) == 8, "8 generations started")
     z = start_gen(r, {"id": "z", "n_tokens": 3})
-    wait_for(lambda: r.queue_depth == 1, "z en file")
+    wait_for(lambda: r.queue_depth == 1, "z queued")
 
     r.cancel("z")
     assert r.queue_depth == 0
@@ -198,7 +198,7 @@ def test_cancel_without_id_in_batch_cancels_every_active_request(runners):
     runners.append(r)
     r.start(timeout_s=10)
     handles = [start_gen(r, {"id": f"r{i}", "n_tokens": 50, "delay": 0.05}) for i in range(3)]
-    wait_for(lambda: len(gens_started(r)) == 3, "3 generations lancees")
+    wait_for(lambda: len(gens_started(r)) == 3, "3 generations started")
 
     r.cancel()
     for i in range(3):
@@ -213,14 +213,14 @@ def test_runner_death_in_batch_gives_every_request_its_error(runners):
     a = start_gen(r, {"id": "a", "n_tokens": 5, "delay": 0.3, "die_after": 1})
     b = start_gen(r, {"id": "b", "n_tokens": 5, "delay": 0.3})
     c = start_gen(r, {"id": "c", "n_tokens": 5, "delay": 0.3})
-    wait_for(lambda: len(gens_started(r)) == 3, "3 generations lancees")
+    wait_for(lambda: len(gens_started(r)) == 3, "3 generations started")
     for handle, rid in ((a, "a"), (b, "b"), (c, "c")):
         events = finish(handle)
         assert events[-1] == {"event": "error", "id": rid, "error": "runner died"}
     assert r.state == "error"
 
 
-# --- reglage, chargement et etat ------------------------------------------------------------------
+# --- settings, loading and state ------------------------------------------------------------------
 
 
 class Calls:
@@ -260,7 +260,7 @@ def engines():
 
 @pytest.fixture
 def build(tmp_path, serve, engines):
-    """`build(**options)` rend (base, engine, root, calls) pour un Engine aux fabriques enregistrees."""
+    """`build(**options)` returns (base, engine, root, calls) for an Engine with registered factories."""
 
     def make(*, batch=False, role="replica", config_path=None, cluster_secret=None):
         calls = Calls()
@@ -288,7 +288,7 @@ def build(tmp_path, serve, engines):
             load_timeout_s=TIMEOUT,
             ram_bytes=lambda: BIG_RAM,
             decision_pythons={"mlx": sys.executable},
-            decision_probe=lambda path: {"ok": False, "error": "pas un modele de decision"},
+            decision_probe=lambda path: {"ok": False, "error": "not a decision model"},
         )
         engines.append(engine)
         return serve(engine), engine, root, calls
@@ -322,7 +322,7 @@ def signed_post(base: str, path: str, payload: dict, secret: str) -> tuple[int, 
 def test_batch_setting_defaults_to_false_and_must_be_a_boolean(tmp_path):
     assert Config().batch is False
     path = tmp_path / "config.json"
-    path.write_text(json.dumps({"batch": "oui"}), encoding="utf-8")
+    path.write_text(json.dumps({"batch": "yes"}), encoding="utf-8")
     with pytest.raises(ValueError):
         config_module.load(path)
     path.write_text(json.dumps({"batch": True}), encoding="utf-8")
@@ -338,7 +338,7 @@ def test_update_config_saves_batch_and_is_a_no_op_for_the_same_value(build, tmp_
     model(root / "qwen")
     engine.load("qwen")
     assert engine.wait_loaded(TIMEOUT)
-    engine.update_config(batch=True)  # meme valeur : pas d'erreur, meme charge
+    engine.update_config(batch=True)  # same value: no error, same load
     with pytest.raises(Busy):
         engine.update_config(batch=False)
     assert engine.config.batch is True
@@ -348,7 +348,7 @@ def test_update_config_saves_batch_and_is_a_no_op_for_the_same_value(build, tmp_
 def test_update_config_refuses_a_non_boolean_batch_and_an_empty_request(build):
     _, engine, _, _ = build()
     with pytest.raises(ValueError, match="batch"):
-        engine.update_config(batch="oui")
+        engine.update_config(batch="yes")
     with pytest.raises(ValueError, match="batch"):
         engine.update_config()
     assert engine.config.batch is False
@@ -362,7 +362,7 @@ def test_admin_config_answers_409_while_a_model_is_loaded(build):
     status, body = js(base, "POST", "/admin/config", {"batch": True})
     assert (status, body["error"]["type"]) == (409, "busy")
     assert engine.config.batch is False
-    assert js(base, "POST", "/admin/config", {"batch": "oui"})[0] == 400
+    assert js(base, "POST", "/admin/config", {"batch": "yes"})[0] == 400
 
 
 def test_load_in_batch_uses_the_batch_factory_and_skips_the_drafter(build):
@@ -414,7 +414,7 @@ def test_cluster_load_takes_the_batch_mode_sent_by_the_master(build):
     assert engine.wait_loaded(TIMEOUT)
     assert calls.runner == [str(folder.resolve())] and engine.runner.batch is False
 
-    status, body = signed_post(base, "/cluster/load", {"id": "qwen", "batch": "oui"}, SECRET)
+    status, body = signed_post(base, "/cluster/load", {"id": "qwen", "batch": "yes"}, SECRET)
     assert (status, body["error"]["type"]) == (400, "invalid_request_error")
 
 

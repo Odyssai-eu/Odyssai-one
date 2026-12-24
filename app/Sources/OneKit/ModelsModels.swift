@@ -1,6 +1,6 @@
 import Foundation
 
-/// Quantification d'un modèle local : `{"group_size": 64, "bits": 4}`, ou `null`.
+/// Quantization of a local model: `{"group_size": 64, "bits": 4}`, or `null`.
 public struct Quantization: Codable, Sendable, Equatable {
     public var bits: Int?
     public var groupSize: Int?
@@ -16,8 +16,8 @@ public struct Quantization: Codable, Sendable, Equatable {
     }
 }
 
-/// Un modèle présent sur le disque, tel que `GET /admin/models/local` le décrit.
-/// Décodage tolérant : une clé absente ou `null` prend une valeur par défaut, une clé en plus est ignorée.
+/// A model present on disk, as described by `GET /admin/models/local`.
+/// Tolerant decoding: a missing or `null` key takes a default value, an extra key is ignored.
 public struct LocalModel: Codable, Sendable, Equatable {
     public var id: String
     public var path: String
@@ -25,9 +25,9 @@ public struct LocalModel: Codable, Sendable, Equatable {
     public var modelType: String?
     public var quantization: Quantization?
     public var customCode: Bool
-    /// Absent : traité comme non approuvé.
+    /// Missing: treated as not trusted.
     public var trusted: Bool
-    /// `"embeddings"` pour un modèle d'embeddings, nil pour un modèle de chat.
+    /// `"embeddings"` for an embeddings model, nil for a chat model.
     public var kind: String?
 
     public init(id: String, path: String = "", sizeBytes: Int64? = nil, modelType: String? = nil,
@@ -63,8 +63,8 @@ public struct LocalModel: Codable, Sendable, Equatable {
     }
 }
 
-/// Une synchronisation ou un transfert en cours (`GET /admin/downloads`), lu par `ReplicaStore`.
-/// `state` : `verifying`, `running`, `done`, `error` ou `cancelled`.
+/// A sync or transfer in progress (`GET /admin/downloads`), read by `ReplicaStore`.
+/// `state`: `verifying`, `running`, `done`, `error` or `cancelled`.
 public struct DownloadStatus: Codable, Sendable, Equatable {
     public var id: String
     public var state: String
@@ -95,13 +95,13 @@ public struct DownloadStatus: Codable, Sendable, Equatable {
         error = try container.decodeIfPresent(String.self, forKey: .error)
     }
 
-    /// Le téléchargement n'est pas fini : il faut continuer à le suivre.
+    /// The download is not finished: it must keep being tracked.
     public var isActive: Bool {
         state == "verifying" || state == "running"
     }
 }
 
-/// Listes enveloppées, telles que le serveur les renvoie.
+/// Wrapped lists, as returned by the server.
 struct LocalModelsPage: Decodable {
     let models: [LocalModel]
 }
@@ -110,7 +110,7 @@ struct DownloadsPage: Decodable {
     let downloads: [DownloadStatus]
 }
 
-/// Corps d'erreur du serveur : `{"error": {"type": …, "message": …}}`, avec des champs propres à chaque `type`.
+/// Server error body: `{"error": {"type": …, "message": …}}`, with fields specific to each `type`.
 struct ServerErrorBody: Decodable {
     struct Detail: Decodable {
         let type: String?
@@ -128,7 +128,7 @@ struct ServerErrorBody: Decodable {
 
     let error: Detail?
 
-    /// Détail d'un corps d'erreur ; `nil` si le corps n'a pas la forme attendue.
+    /// Detail of an error body; `nil` if the body does not have the expected shape.
     static func detail(in body: Data) -> Detail? {
         (try? JSONDecoder().decode(ServerErrorBody.self, from: body))?.error
     }

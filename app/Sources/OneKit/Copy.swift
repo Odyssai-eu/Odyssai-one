@@ -1,19 +1,19 @@
 import Foundation
 import os
 
-/// Table des textes de l'interface. Chaque texte a sa paire (français, anglais) au même endroit ; `t` rend la
-/// langue courante. Les textes à paramètre sont des fonctions. Les symboles purs (s, min, tok/s, %, ⌘Q) restent
-/// en dur ailleurs : ils sont identiques dans les deux langues.
+/// UI text table. Each text has its (French, English) pair in the same place; `t` returns the
+/// current language. Parameterized texts are functions. Pure symbols (s, min, tok/s, %, ⌘Q) stay
+/// hardcoded elsewhere: they are identical in both languages.
 public enum Copy {
-    /// Langue de l'app, écrite par `LanguageStore` et lue à chaque rendu. Protégée par un verrou : lue depuis
-    /// n'importe quel fil (formats d'activité, moteur), écrite depuis le menu.
+    /// App language, written by `LanguageStore` and read on every render. Protected by a lock: read from
+    /// any thread (activity formats, engine), written from the menu.
     private static let appLanguage = OSAllocatedUnfairLock(initialState: Language.fr)
 
-    /// Langue fixée pour la tâche courante, prioritaire sur celle de l'app. Réservée aux tests : une tâche de test
-    /// qui la fixe ne voit pas les autres tests, même en parallèle.
+    /// Language fixed for the current task, taking precedence over the app's. Reserved for tests: a test task
+    /// that pins it does not see other tests, even in parallel.
     @TaskLocal public static var pinnedLanguage: Language?
 
-    /// Langue effective, `fr` ou `en`.
+    /// Effective language, `fr` or `en`.
     public static var language: Language {
         if let pinnedLanguage {
             return pinnedLanguage
@@ -21,17 +21,17 @@ public enum Copy {
         return appLanguage.withLock { $0 }
     }
 
-    /// Fixe la langue de l'app. Appelé par `LanguageStore`, jamais par une vue.
+    /// Sets the app language. Called by `LanguageStore`, never by a view.
     public static func setLanguage(_ language: Language) {
         appLanguage.withLock { $0 = language }
     }
 
-    /// Texte de la langue courante.
+    /// Text in the current language.
     public static func t(_ fr: String, _ en: String) -> String {
         language == .fr ? fr : en
     }
 
-    // MARK: - Commun
+    // MARK: - Common
 
     public static var ok: String { t("OK", "OK") }
     public static var cancel: String { t("Annuler", "Cancel") }
@@ -56,14 +56,14 @@ public enum Copy {
     public static var expired: String { t("expiré", "expired") }
     public static var ready: String { t("Prêt", "Ready") }
     public static var suspended: String { t("Service suspendu", "Service suspended") }
-    /// Unité de taille, en gibioctets et en décimal : « Go », « GB ».
+    /// Size unit, in gibibytes and decimal: "Go", "GB".
     public static var gigabyte: String { t("Go", "GB") }
-    /// Unité de taille inférieure : « Mo », « MB ».
+    /// Smaller size unit: "Mo", "MB".
     public static var megabyte: String { t("Mo", "MB") }
-    /// Séparateur décimal des nombres affichés : « 31,5 » ou « 31.5 ».
+    /// Decimal separator for displayed numbers: "31,5" or "31.5".
     public static var decimalSeparator: String { t(",", ".") }
 
-    // MARK: - Moteur et état
+    // MARK: - Engine and state
 
     public static var engineUnreachable: String { t("Moteur injoignable", "Engine unreachable") }
     public static var noModel: String { t("Aucun modèle", "No model") }
@@ -110,7 +110,7 @@ public enum Copy {
         t("Erreur : \(message)", "Error: \(message)")
     }
 
-    // MARK: - Tableau de bord
+    // MARK: - Dashboard
 
     public static var sectionOverview: String { t("Vue d'ensemble", "Overview") }
     public static var sectionModels: String { t("Modèles", "Models") }
@@ -136,7 +136,7 @@ public enum Copy {
         t("Déchargez le modèle pour changer ce réglage.", "Unload the model to change this setting.")
     }
 
-    // MARK: - Modèles
+    // MARK: - Models
 
     public static var searchModels: String { t("Rechercher un modèle", "Search models") }
     public static var noResults: String { t("Aucun résultat", "No results") }
@@ -178,11 +178,11 @@ public enum Copy {
 
     // MARK: - Embeddings
 
-    /// Le modèle d'embeddings, à côté du modèle de chat : carte, ligne du menu, étiquette des modèles.
+    /// The embeddings model, next to the chat model: card, menu row, models label.
     public static var embeddings: String { t("Embeddings", "Embeddings") }
     public static var state: String { t("État", "State") }
 
-    // MARK: - Activité
+    // MARK: - Activity
 
     public static var request: String { t("Requête", "Request") }
     public static var requestCancelled: String { t("Requête annulée", "Request cancelled") }
@@ -200,28 +200,28 @@ public enum Copy {
         t("Erreur : \(message)", "Error: \(message)")
     }
 
-    // MARK: - Activité en direct
+    // MARK: - Live activity
 
     public static var journal: String { t("Journal", "Log") }
     public static var liveRunning: String { t("En cours", "Running") }
     public static var liveWaiting: String { t("En file", "Waiting") }
     public static var livePrefill: String { t("Préremplissage", "Prefill") }
     public static var liveGeneration: String { t("Génération", "Generation") }
-    /// Séparateur de milliers : espace fine insécable en français, virgule en anglais.
+    /// Thousands separator: narrow no-break space in French, comma in English.
     public static var thousandsSeparator: String { t("\u{202F}", ",") }
 
-    /// « En cours · 3 requêtes » ; au singulier, « 1 requête ».
+    /// "Running · 3 requests"; singular, "1 request".
     public static func runningRequests(_ count: Int) -> String {
         t("En cours · \(count) \(count == 1 ? "requête" : "requêtes")",
           "Running · \(count) \(count == 1 ? "request" : "requests")")
     }
 
-    /// « 1 240 / 3 000 jetons », les nombres déjà groupés.
+    /// "1 240 / 3 000 tokens", the numbers already grouped.
     public static func prefillValue(_ done: String, _ total: String) -> String {
         t("\(done) / \(total) jetons", "\(done) / \(total) tokens")
     }
 
-    /// « 412 jetons » ; au singulier, « 1 jeton ». `text` est le nombre déjà groupé.
+    /// "412 tokens"; singular, "1 token". `text` is the number already grouped.
     public static func generatedTokens(_ count: Int, _ text: String) -> String {
         if count == 1 {
             return t("\(text) jeton", "\(text) token")
@@ -229,7 +229,7 @@ public enum Copy {
         return t("\(text) jetons", "\(text) tokens")
     }
 
-    /// « 3 requêtes dans la grappe » ; au singulier, « 1 requête dans la grappe ».
+    /// "3 requests in the cluster"; singular, "1 request in the cluster".
     public static func requestsInCluster(_ count: Int) -> String {
         if count == 1 {
             return t("1 requête dans la grappe", "1 request in the cluster")
@@ -237,7 +237,7 @@ public enum Copy {
         return t("\(count) requêtes dans la grappe", "\(count) requests in the cluster")
     }
 
-    // MARK: - Grappe
+    // MARK: - Cluster
 
     public static var replicaNone: String { t("Aucun replica", "No replica") }
     public static var replicaVerifying: String { t("Vérification…", "Verifying…") }
@@ -290,7 +290,7 @@ public enum Copy {
     public static var errLoadTimeout: String { t("chargement trop long", "loading took too long") }
     public static var errNotEnoughDisk: String { t("espace disque insuffisant", "not enough disk space") }
 
-    // MARK: - Réglages
+    // MARK: - Settings
 
     public static var languageTitle: String { t("Langue", "Language") }
     public static var languageSystem: String { t("Système", "System") }

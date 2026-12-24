@@ -5,9 +5,9 @@ private func state(server: String, runner: String) -> ServerState {
     ServerState(server: server, runner: runner)
 }
 
-@Suite("Commands : règles pures")
+@Suite("Commands: pure rules")
 struct CommandsTests {
-    @Test("commandes disponibles selon server x runner", arguments: [
+    @Test("available commands by server x runner", arguments: [
         ("running", "absent", Set<Command>([.stop])),
         ("running", "loading", Set<Command>([.stop])),
         ("running", "ready", Set<Command>([.stop, .unload])),
@@ -25,12 +25,12 @@ struct CommandsTests {
         #expect(Commands.available(for: state(server: server, runner: runner)) == expected)
     }
 
-    @Test("serveur injoignable : aucune commande")
+    @Test("unreachable server: no command")
     func unreachableHasNoCommand() {
         #expect(Commands.available(for: nil).isEmpty)
     }
 
-    @Test("changement de rôle seulement sans modèle chargé")
+    @Test("role change only without a loaded model")
     func canChangeRole() {
         #expect(Commands.canChangeRole(for: nil) == false)
         #expect(Commands.canChangeRole(for: state(server: "running", runner: "absent")))
@@ -39,7 +39,7 @@ struct CommandsTests {
         }
     }
 
-    @Test("lot continu seulement sans modèle chargé, comme le rôle")
+    @Test("continuous batching only without a loaded model, like the role")
     func canChangeBatch() {
         #expect(Commands.canChangeBatch(for: nil) == false)
         #expect(Commands.canChangeBatch(for: state(server: "running", runner: "absent")))
@@ -48,7 +48,7 @@ struct CommandsTests {
         }
     }
 
-    @Test("changement de mode seulement sans modèle chargé")
+    @Test("mode change only without a loaded model")
     func canChangeMode() {
         #expect(Commands.canChangeMode(for: nil) == false)
         #expect(Commands.canChangeMode(for: state(server: "running", runner: "absent")))
@@ -58,7 +58,7 @@ struct CommandsTests {
         }
     }
 
-    @Test("chemin de la route POST")
+    @Test("POST route path")
     func paths() {
         #expect(Commands.path(for: .start) == "/admin/start")
         #expect(Commands.path(for: .stop) == "/admin/stop")
@@ -66,7 +66,7 @@ struct CommandsTests {
         #expect(Commands.path(for: .unload) == "/admin/unload")
     }
 
-    @Test("libellés français")
+    @Test("French labels")
     func labels() {
         #expect(Commands.label(for: .start) == "Reprendre")
         #expect(Commands.label(for: .stop) == "Suspendre")
@@ -74,7 +74,7 @@ struct CommandsTests {
         #expect(Commands.label(for: .unload) == "Décharger")
     }
 
-    @Test("symboles SF")
+    @Test("SF symbols")
     func symbols() {
         #expect(Commands.symbol(for: .start) == "play.fill")
         #expect(Commands.symbol(for: .stop) == "pause.fill")

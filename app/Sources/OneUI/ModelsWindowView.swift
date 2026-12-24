@@ -1,11 +1,11 @@
 import OneKit
 import SwiftUI
 
-/// Contenu de l'onglet Modèles, qui remplit sa zone. Alimenté par des valeurs et des fermetures : aucun objet observable dedans.
+/// Content of the Models tab, which fills its area. Driven by values and closures: no observable object inside.
 public struct ModelsWindowView: View {
     public var rows: [ModelRow]
     public var search: String
-    /// Dossier des modèles ; nil tant que le moteur ne l'a pas rendu.
+    /// Models folder; nil until the engine has returned it.
     public var modelsDir: String?
     public var isUnreachable: Bool
     public var prompt: Prompt?
@@ -63,7 +63,7 @@ public struct ModelsWindowView: View {
         }
     }
 
-    /// Liste, ou état vide avec le dossier ; le pied de page ne s'affiche qu'avec la liste.
+    /// List, or empty state with the folder; the footer is only shown with the list.
     @ViewBuilder
     private var content: some View {
         if rows.isEmpty {
@@ -134,7 +134,7 @@ public struct ModelsWindowView: View {
     }
 }
 
-/// Chemin du dossier des modèles, tronqué au milieu, et le bouton « Ouvrir le dossier ».
+/// Path to the models folder, truncated in the middle, and the "Open Folder" button.
 struct FolderLine: View {
     let path: String?
     let onOpenFolder: () -> Void
@@ -156,7 +156,7 @@ struct FolderLine: View {
     }
 }
 
-/// Une ligne : nom à gauche, action selon le statut à droite.
+/// One row: name on the left, action according to status on the right.
 private struct ModelRowView: View {
     let row: ModelRow
     let onLoad: (String) -> Void
@@ -216,7 +216,7 @@ private struct ModelRowView: View {
     }
 }
 
-/// Contenu de la feuille de confirmation (code non approuvé, modèle trop gros) ; utilisable seul.
+/// Content of the confirmation sheet (unapproved code, model too large); usable on its own.
 public struct ModelPromptView: View {
     public let prompt: Prompt
     public let onCancel: () -> Void
@@ -279,7 +279,7 @@ public struct ModelPromptView: View {
         .frame(width: 380, alignment: .leading)
     }
 
-    /// Une espace insécable avant l'unité : « 32,0 Go » ne se coupe jamais entre le nombre et « Go ».
+    /// A non-breaking space before the unit: "32.0 GB" never breaks between the number and "GB".
     private func unbroken(_ size: String) -> String {
         size.replacingOccurrences(of: " " + Copy.gigabyte, with: "\u{00A0}" + Copy.gigabyte)
             .replacingOccurrences(of: " " + Copy.megabyte, with: "\u{00A0}" + Copy.megabyte)

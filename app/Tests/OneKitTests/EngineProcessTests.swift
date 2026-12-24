@@ -2,8 +2,8 @@ import Foundation
 import Testing
 import OneKit
 
-/// Faux moteur : un dossier temporaire, un « python » shell exécutable et un petit serveur HTTP
-/// qui répond 200 sur /health. Les scripts écrivent leur pid, leurs lancements et leur environnement.
+/// Fake engine: a temporary folder, an executable shell "python" and a small HTTP server
+/// that responds 200 on /health. The scripts write their pid, their launches and their environment.
 private struct FakeEngine {
     let directory: URL
 
@@ -26,7 +26,7 @@ private struct FakeEngine {
         EngineLocation(python: python, engine: directory, mlxvlmPython: mlxvlm)
     }
 
-    /// Remplace le « python » par `script` (exécutable). Sans effet sur un processus déjà lancé.
+    /// Replaces the "python" with `script` (executable). No effect on an already launched process.
     func install(_ script: String) throws {
         try writeText(script, to: python)
     }
@@ -45,8 +45,8 @@ private struct FakeEngine {
         return text.split(separator: "\n").count
     }
 
-    /// Tue le processus enregistré (s'il tourne encore), puis supprime le dossier. Sans cela, un test qui sort
-    /// avant son `stop()` laisse un serveur vivant dont la ligne de commande contient ce dossier.
+    /// Kills the recorded process (if it is still running), then deletes the folder. Without this, a test that exits
+    /// before its `stop()` leaves a live server whose command line contains this folder.
     func remove() {
         if let pid = readPID(), kill(pid, 0) == 0 {
             kill(pid, SIGKILL)
@@ -59,7 +59,7 @@ private struct FakeEngine {
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: url.path)
     }
 
-    /// Lance le faux serveur : écrit pid, lancement et environnement, puis remplace le shell par le serveur.
+    /// Launches the fake server: writes pid, launch and environment, then replaces the shell with the server.
     func healthyScript() -> String {
         let dir = directory.path
         return """
@@ -75,7 +75,7 @@ private struct FakeEngine {
         """
     }
 
-    /// Écrit trois lignes sur stderr et sort avec le code 1, à chaque lancement.
+    /// Writes three lines to stderr and exits with code 1, on every launch.
     func crashingScript() -> String {
         let dir = directory.path
         return """
@@ -89,7 +89,7 @@ private struct FakeEngine {
         """
     }
 
-    /// Ne écoute jamais. Avec `ignoringTerm`, ignore SIGTERM (le processus exec'd garde l'ignorance).
+    /// Never listens. With `ignoringTerm`, ignores SIGTERM (the exec'd process keeps the ignorance).
     func silentScript(ignoringTerm: Bool) -> String {
         let dir = directory.path
         let trap = ignoringTerm ? "trap '' TERM" : ""
@@ -153,9 +153,9 @@ private func freePort() -> Int {
 }
 
 @MainActor
-@Suite("EngineProcess avec faux serveur", .serialized)
+@Suite("EngineProcess with fake server", .serialized)
 struct EngineProcessTests {
-    @Test("démarrage jusqu'à running, arrêt : le processus enfant est mort")
+    @Test("start up to running, stop: the child process is dead")
     func startThenStop() async throws {
         let fake = try FakeEngine.make()
         defer { fake.remove() }
@@ -173,7 +173,7 @@ struct EngineProcessTests {
         #expect(kill(pid, 0) != 0)
     }
 
-    @Test("PYTHONPATH, ODYSSAI_ONE_PYTHON_MLXVLM et PYTHONDONTWRITEBYTECODE reçus par l'enfant")
+    @Test("PYTHONPATH, ODYSSAI_ONE_PYTHON_MLXVLM and PYTHONDONTWRITEBYTECODE received by the child")
     func childEnvironment() async throws {
         let fake = try FakeEngine.make()
         defer { fake.remove() }
@@ -191,12 +191,12 @@ struct EngineProcessTests {
         #expect(lines.count >= 2)
         #expect(lines.first == fake.directory.path)
         #expect(lines.dropFirst().first == "/opt/mlx/python")
-        // Sans cette variable, Python écrit des `.pyc` dans le bundle et casse le sceau de signature.
+        // Without this variable, Python writes `.pyc` files into the bundle and breaks the signature seal.
         #expect(lines.dropFirst(2).first == "1")
         await engine.stop()
     }
 
-    @Test("l'enfant ne reçoit pas --host : le serveur lit son hôte dans sa configuration")
+    @Test("the child does not receive --host: the server reads its host from its configuration")
     func childGetsNoHostArgument() async throws {
         let fake = try FakeEngine.make()
         defer { fake.remove() }
@@ -216,7 +216,7 @@ struct EngineProcessTests {
         await engine.stop()
     }
 
-    @Test("crash répété : restarting, puis failed avec stderr, puis plus aucune relance")
+    @Test("repeated crash: restarting, then failed with stderr, then no more relaunches")
     func crashLoopGivesUp() async throws {
         let fake = try FakeEngine.make()
         defer { fake.remove() }
@@ -236,7 +236,7 @@ struct EngineProcessTests {
         #expect(sawRestarting)
 
         guard case .failed(let text) = engine.state else {
-            Issue.record("failed attendu, reçu \(engine.state)")
+            Issue.record("failed expected, got \(engine.state)")
             return
         }
         #expect(text.contains("boom 1"))
@@ -248,7 +248,7 @@ struct EngineProcessTests {
         #expect(fake.launchCount() == 3)
     }
 
-    @Test("exécutable introuvable : failed immédiatement, sans relance")
+    @Test("executable not found: failed immediately, without relaunch")
     func missingExecutable() {
         let location = EngineLocation(
             python: URL(fileURLWithPath: "/nonexistent/odyssai-python"),
@@ -260,7 +260,7 @@ struct EngineProcessTests {
         #expect(isFailed(engine.state))
     }
 
-    @Test("enfant tué de l'extérieur : relancé, puis running")
+    @Test("child killed externally: relaunched, then running")
     func restartsAfterExternalKill() async throws {
         let fake = try FakeEngine.make()
         defer { fake.remove() }
@@ -284,7 +284,7 @@ struct EngineProcessTests {
         await engine.stop()
     }
 
-    @Test("restart() après failed : relancé avec le serveur corrigé, puis running")
+    @Test("restart() after failed: relaunched with the fixed server, then running")
     func restartAfterFailed() async throws {
         let fake = try FakeEngine.make()
         defer { fake.remove() }
@@ -303,7 +303,7 @@ struct EngineProcessTests {
         await engine.stop()
     }
 
-    @Test("stop() sur un enfant qui ignore SIGTERM : SIGKILL après le délai de grâce")
+    @Test("stop() on a child that ignores SIGTERM: SIGKILL after the grace period")
     func stopEscalatesToKill() async throws {
         let fake = try FakeEngine.make()
         defer { fake.remove() }

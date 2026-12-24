@@ -1,25 +1,25 @@
 # Copyright © 2026 Apple Inc. / Blaizzy (mlx-vlm) — Apache-2.0 / MIT lineage
 #
-# VENDORISÉ — adaptation mlx-lm du module glm5_next de mlx-vlm main
-# (Blaizzy/mlx-vlm, mlx_vlm/models/glm5_next/, récupéré 2026-08-26 soir —
-# l'implémentation MLX de référence pour zai-org/GLM-5.3-Flash).
-# Transformation appliquée (documentée, reproductible) :
-#   - corps du modèle (RMSNormGated → Glm5NextModel) repris VERBATIM de
+# VENDORED — mlx-lm adaptation of the glm5_next module from mlx-vlm main
+# (Blaizzy/mlx-vlm, mlx_vlm/models/glm5_next/, retrieved 2026-08-26 evening —
+# the reference MLX implementation for zai-org/GLM-5.3-Flash).
+# Transformation applied (documented, reproducible):
+#   - model body (RMSNormGated → Glm5NextModel) taken VERBATIM from
 #     language.py ; TextConfig → ModelArgs ; DeepseekMLP → DeepseekV32MLP
-#     (signature identique, même lignée DeepSeek) ;
-#   - imports re-basés sur mlx-lm : deepseek_v32 (MoE + sanitize MLA/fp8),
-#     dsv4_hyper_connection (fichier IDENTIQUE ligne à ligne à celui de
+#     (identical signature, same DeepSeek lineage);
+#   - imports re-based on mlx-lm: deepseek_v32 (MoE + sanitize MLA/fp8),
+#     dsv4_hyper_connection (file IDENTICAL line by line to the one in
 #     mlx-vlm), gated_delta, mla.MultiLinear ;
-#   - wrapper Model style mlx-lm ; sanitize = remap container
-#     (model.language_model.* → model.*, vision droppée, mtp.* droppé) puis
-#     le sanitize langage de la référence — qui inclut le DEQUANT FP8
-#     BLOCKWISE via deepseek_v32.Model.sanitize (mx.from_fp8, blocs 128,
-#     weight_scale_inv) : le checkpoint fp8 officiel se charge/convertit tel
-#     quel, sans driver dédié.
-#   - swiglu_limit réappliqué (Glm5NextMLP, Glm5NextMoE) : la substitution
-#     DeepseekMLP → DeepseekV32MLP l'avait perdu ; la référence borne le MLP
-#     dense, l'expert partagé et les experts routés (#115, 2026-10-17).
-# Si mlx-vlm ou mlx-lm publient une version amont, re-vendoriser et re-diff.
+#   - mlx-lm style Model wrapper; sanitize = container remap
+#     (model.language_model.* → model.*, vision dropped, mtp.* dropped) then
+#     the reference language sanitize — which includes BLOCKWISE FP8
+#     DEQUANT via deepseek_v32.Model.sanitize (mx.from_fp8, 128 blocks,
+#     weight_scale_inv): the official fp8 checkpoint loads/converts as
+#     is, with no dedicated driver.
+#   - swiglu_limit reapplied (Glm5NextMLP, Glm5NextMoE): the DeepseekMLP
+#     → DeepseekV32MLP substitution had lost it; the reference bounds the
+#     dense MLP, the shared expert and the routed experts (#115, 2026-10-17).
+# If mlx-vlm or mlx-lm publish an upstream version, re-vendor and re-diff.
 
 from dataclasses import dataclass, field
 from functools import partial
@@ -121,8 +121,8 @@ class ModelArgs(BaseModelArgs):
 
     @classmethod
     def from_dict(cls, params):
-        # Le config HF de GLM-5.3-Flash imbrique le texte sous text_config ;
-        # le model_type au top-level (glm5_next) prime sur celui du nested.
+        # The HF config of GLM-5.3-Flash nests the text under text_config;
+        # the top-level model_type (glm5_next) takes precedence over the nested one.
         tc = params.get("text_config", params)
         merged = {**params, **tc}
         merged["model_type"] = params.get("model_type", merged.get("model_type"))
@@ -896,7 +896,7 @@ class Model(nn.Module):
         return self.lm_head(out)
 
     def sanitize(self, weights):
-        # 1. Remap container VLM (référence glm5_next.py) : texte seul.
+        # 1. Remap the VLM container (reference glm5_next.py): text only.
         remapped = {}
         for k, v in weights.items():
             if k.startswith("model.visual.") or k.startswith("visual."):
@@ -908,7 +908,7 @@ class Model(nn.Module):
             remapped[k] = v
         weights = {k: v for k, v in remapped.items() if "mtp." not in k}
 
-        # 2. Sanitize langage de la référence (verbatim) — inclut dequant fp8
+        # 2. Sanitize language of the reference (verbatim) — includes fp8 dequant
         #    blockwise + trim MTP + stack experts via deepseek_v32.
         weights = DSV32Model.sanitize(self, weights)
 

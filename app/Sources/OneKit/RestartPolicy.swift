@@ -1,12 +1,12 @@
 import Foundation
 
-/// Décide si le serveur qui vient de mourir doit être relancé. Type pur : ni horloge ni effet.
+/// Decides whether the server that just died should be restarted. Pure type: no clock, no side effects.
 public struct RestartPolicy: Sendable, Equatable {
-    /// Nombre maximal de morts tolérées dans la fenêtre, la mort courante incluse.
+    /// Maximum number of deaths tolerated within the window, including the current death.
     public var maxRestarts: Int
-    /// Largeur de la fenêtre, en secondes, qui se termine à la mort la plus récente.
+    /// Width of the window, in seconds, ending at the most recent death.
     public var window: TimeInterval
-    /// Délai avant la relance, en secondes.
+    /// Delay before restarting, in seconds.
     public var delay: TimeInterval
 
     public enum Decision: Sendable, Equatable {
@@ -20,12 +20,12 @@ public struct RestartPolicy: Sendable, Equatable {
         self.delay = delay
     }
 
-    /// `deaths` : dates des morts du serveur, la plus récente incluse. Rend la décision pour cette dernière mort.
+    /// `deaths`: dates of the server deaths, including the most recent one. Returns the decision for that last death.
     public func decide(deaths: [Date]) -> Decision {
         guard let latest = deaths.max() else {
             return .restart(after: delay)
         }
-        // Bornes incluses : une mort à exactement `window` secondes de la dernière compte.
+        // Bounds inclusive: a death exactly `window` seconds before the latest one counts.
         let inWindow = deaths.filter { latest.timeIntervalSince($0) <= window }
         return inWindow.count > maxRestarts ? .giveUp : .restart(after: delay)
     }

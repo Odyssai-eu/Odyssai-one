@@ -1,13 +1,13 @@
 import Foundation
 import Observation
 
-/// Choix de langue de l'interface, tel que le réglage « Langue » le présente.
-/// `system` suit la liste des langues préférées de macOS ; `fr` et `en` s'imposent.
+/// Interface language choice, as presented by the "Language" setting.
+/// `system` follows the list of macOS preferred languages; `fr` and `en` override it.
 public enum Language: String, CaseIterable, Sendable {
     case system, fr, en
 
-    /// Langue effective d'un choix : `fr` ou `en`, jamais `system`.
-    /// `system` vaut `fr` seulement si la première langue préférée commence par « fr » ; sinon `en`.
+    /// Effective language for a choice: `fr` or `en`, never `system`.
+    /// `system` resolves to `fr` only if the first preferred language starts with "fr"; otherwise `en`.
     public static func resolve(_ choice: Language, preferred: [String]) -> Language {
         switch choice {
         case .fr, .en:
@@ -18,22 +18,22 @@ public enum Language: String, CaseIterable, Sendable {
     }
 }
 
-/// Choix de langue de l'app, persisté dans `UserDefaults`. Observable : les vues qui le lisent se redessinent
-/// au changement. Ce réglage ne touche pas au moteur : aucune requête HTTP.
+/// The app's language choice, persisted in `UserDefaults`. Observable: views that read it redraw
+/// on change. This setting does not touch the engine: no HTTP request.
 @MainActor
 @Observable
 public final class LanguageStore {
-    /// Clé `UserDefaults` du choix. Une seule, pour tout l'app.
+    /// `UserDefaults` key for the choice. A single one, for the whole app.
     public static let defaultsKey = "interfaceLanguage"
 
-    /// Choix de l'utilisateur ; `system` tant que rien n'a été choisi.
+    /// The user's choice; `system` until something has been chosen.
     public private(set) var choice: Language
 
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let preferredLanguages: @Sendable () -> [String]
     @ObservationIgnored private let apply: @Sendable (Language) -> Void
 
-    /// `apply` reçoit la langue effective (`fr` ou `en`) à chaque changement et au démarrage : l'app y branche `Copy`.
+    /// `apply` receives the effective language (`fr` or `en`) on every change and at startup: the app wires `Copy` there.
     public init(
         defaults: UserDefaults = .standard,
         preferredLanguages: @escaping @Sendable () -> [String] = { Locale.preferredLanguages },
@@ -47,12 +47,12 @@ public final class LanguageStore {
         apply(Language.resolve(choice, preferred: preferredLanguages()))
     }
 
-    /// Langue effective, `fr` ou `en`.
+    /// Effective language, `fr` or `en`.
     public var resolved: Language {
         Language.resolve(choice, preferred: preferredLanguages())
     }
 
-    /// Enregistre le choix, l'applique tout de suite et le garde pour le lancement suivant.
+    /// Saves the choice, applies it immediately and keeps it for the next launch.
     public func setChoice(_ newChoice: Language) {
         choice = newChoice
         defaults.set(newChoice.rawValue, forKey: Self.defaultsKey)

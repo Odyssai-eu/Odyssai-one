@@ -1,11 +1,11 @@
 # DeepSeek-V4-Flash -- `model_type: deepseek_v4`.
-# Derive du fork ivanfioravanti/mlx-lm branche ds4 (2026-08-03), qui est la
-# seule implementation validee end-to-end sur le checkpoint q4kx-q8 (33.5
-# tok/s pipeline-2 Argo, saga dv_c1/dv_e). Remplace la v1 OdyssAI du
-# 2026-06-07 (archivee dans ref-deepseek-v4/deepseek_v4_odyssai_v1.py),
-# jamais elucidee au-dela de 0.32 tok/s. Depend de dsv4_cache.py
-# (PoolingCache) et dsv4_hyper_connection.py, installes cote a cote par
-# install-model-modules.sh. Pipeline-only: use_ap=False force cote api
+# Derived from the ivanfioravanti/mlx-lm fork, ds4 branch (2026-08-03), which is the
+# only implementation validated end-to-end on the q4kx-q8 checkpoint (33.5
+# tok/s pipeline-2 Argo, saga dv_c1/dv_e). Replaces the OdyssAI v1 from
+# 2026-06-07 (archived in ref-deepseek-v4/deepseek_v4_odyssai_v1.py),
+# never figured out beyond 0.32 tok/s. Depends on dsv4_cache.py
+# (PoolingCache) and dsv4_hyper_connection.py, installed side by side by
+# install-model-modules.sh. Pipeline-only: use_ap=False forced on the api side
 # (FORCE_NO_AP_MODEL_TYPES).
 # Copyright © 2026 Apple Inc.
 
@@ -1042,13 +1042,13 @@ class DeepseekV4Model(PipelineMixin, nn.Module):
         pipeline_rank = self.pipeline_rank
         pipeline_size = self.pipeline_size
 
-        # A ps=2 le graphe lazy recv->layers->send->all_gather s'evalue sans
-        # accroc (une seule paire send/recv). A ps>2 la chaine de collectives
-        # peut se desynchroniser a l'evaluation paresseuse -> deadlock (le
-        # forward pend, aucun token). On force alors un mx.eval APRES chaque
-        # collective et apres le bloc de couches : lockstep explicite, tous les
-        # rangs progressent en meme temps. Le chemin ps<=2 (Flash, prouve
-        # rapide) reste lazy et intact.
+        # With ps=2 the lazy recv->layers->send->all_gather graph evaluates without
+        # a hitch (a single send/recv pair). With ps>2 the chain of collectives
+        # can desynchronize under lazy evaluation -> deadlock (the
+        # forward hangs, no token). We then force an mx.eval AFTER each
+        # collective and after the layer block: explicit lockstep, all
+        # ranks progress at the same time. The ps<=2 path (Flash, proven
+        # fast) stays lazy and intact.
         _lock = pipeline_size > 2
         _trace = _lock and bool(os.environ.get("ODYSSEUS_FWD_TRACE"))
         _t0 = _time.time()

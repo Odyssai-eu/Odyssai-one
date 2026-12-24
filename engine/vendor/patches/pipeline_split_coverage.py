@@ -1,10 +1,10 @@
-"""Corrige PipelineMixin.pipeline : des couches n'etaient calculees par PERSONNE.
+"""Fixes PipelineMixin.pipeline: some layers were computed by NOBODY.
 
-Bug amont (mlx-lm 0.31.3 ET le fork ds4 — les deux fichiers sont identiques).
-`pipeline()` repartit les couches a l'envers (rank 0 = les DERNIERES) et donne
-une couche de plus aux `extra` premiers rangs quand le total n'est pas
-divisible. Mais il calcule la borne avec le `layers_per_rank` DEJA incremente
-du rang courant :
+Upstream bug (mlx-lm 0.31.3 AND the ds4 fork — both files are identical).
+`pipeline()` distributes layers backwards (rank 0 = the LAST ones) and gives
+one extra layer to the first `extra` ranks when the total is not
+divisible. But it computes the bound with the `layers_per_rank` ALREADY incremented
+for the current rank:
 
     layers_per_rank = len(self.layers) // self.pipeline_size
     extra = len(self.layers) - layers_per_rank * self.pipeline_size
@@ -12,22 +12,22 @@ du rang courant :
         layers_per_rank += 1
     self.start_idx = (self.pipeline_size - self.pipeline_rank - 1) * layers_per_rank
 
-Les rangs n'ont alors pas tous le meme pas, les tranches ne se raccordent plus,
-et un trou apparait entre la tranche du rang 0 et celle du rang 1. Le modele
-tourne quand meme (aucune exception : les couches orphelines sont juste
-absentes des deux cotes) et produit du texte fluide — la panne est SILENCIEUSE.
+The ranks then do not all have the same stride, the slices no longer line up,
+and a gap appears between rank 0's slice and rank 1's. The model
+still runs (no exception: the orphan layers are simply
+absent on both sides) and produces fluent text — the failure is SILENT.
 
-Verifie a l'execution sur les vraies classes, 2026-08-03 :
-  * DeepSeek-V4-Flash, 43 couches / 2 rangs -> couche 21 jamais calculee (42/43)
-  * DeepSeek-V4-Pro,   61 couches / 5 rangs -> couches 48..51 jamais calculees (57/61)
-  * un total divisible (60/5) est correct — d'ou le fait que ca soit passe
-    inapercu sur les modeles a compte de couches rond.
+Verified at runtime on the real classes, 2026-08-03:
+  * DeepSeek-V4-Flash, 43 layers / 2 ranks -> layer 21 never computed (42/43)
+  * DeepSeek-V4-Pro,   61 layers / 5 ranks -> layers 48..51 never computed (57/61)
+  * a divisible total (60/5) is correct — hence why it went
+    unnoticed on models with a round layer count.
 
-Le correctif enchaine les bornes de facon cumulative depuis la fin, ce qui
-garantit par construction : union des tranches = toutes les couches, et
-intersection vide. Conserve la convention amont (rang 0 = dernieres couches),
-donc rien d'autre ne bouge : les taps DSpark restent locaux a rank0 et le
-sens du send/recv est inchange.
+The fix chains the bounds cumulatively from the end, which
+guarantees by construction: union of slices = all layers, and
+empty intersection. Keeps the upstream convention (rank 0 = last layers),
+so nothing else moves: the DSpark taps stay local to rank0 and the
+send/recv direction is unchanged.
 """
 
 from mlx_lm.models.pipeline import PipelineMixin
@@ -38,10 +38,10 @@ def _pipeline_fixed(self, group):
     self.pipeline_size = group.size()
     n = len(self.layers)
     base, extra = divmod(n, self.pipeline_size)
-    # Taille de chaque rang : les `extra` premiers en portent une de plus.
+    # Size of each rank: the first `extra` carry one more.
     sizes = [base + (1 if r < extra else 0) for r in range(self.pipeline_size)]
-    # Rang 0 prend le bloc de fin, rang 1 le precedent, etc. En chainant les
-    # bornes on ne peut ni laisser de trou ni se chevaucher.
+    # Rank 0 takes the final block, rank 1 the previous one, etc. By chaining the
+    # bounds we can neither leave a gap nor overlap.
     end = n - sum(sizes[: self.pipeline_rank])
     start = end - sizes[self.pipeline_rank]
     self.start_idx = start

@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 
-/// Mémoire d'une machine : octets utilisés et octets physiques totaux.
+/// Memory of a machine: used bytes and total physical bytes.
 public struct MemoryUsage: Sendable, Equatable {
     public var usedBytes: UInt64
     public var totalBytes: UInt64
@@ -13,7 +13,7 @@ public struct MemoryUsage: Sendable, Equatable {
 }
 
 public enum SystemMemory {
-    /// Mémoire courante. Utilisée = pages actives + câblées + compressées. Rend nil si l'appel système échoue.
+    /// Current memory. Used = active + wired + compressed pages. Returns nil if the system call fails.
     public static func current() -> MemoryUsage? {
         var stats = vm_statistics64_data_t()
         var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.stride / MemoryLayout<integer_t>.stride)
@@ -39,7 +39,7 @@ public enum SystemMemory {
         return MemoryUsage(usedBytes: min(used, total), totalBytes: total)
     }
 
-    /// Fonction pure : (pages actives + câblées + compressées) × taille de page.
+    /// Pure function: (active + wired + compressed pages) × page size.
     public static func used(active: UInt64, wired: UInt64, compressed: UInt64, pageSize: UInt64) -> UInt64 {
         (active + wired + compressed) * pageSize
     }

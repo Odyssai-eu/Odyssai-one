@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
-# Assemble le dmg distribuable de l'app : signe, notarise, agrafe (app puis dmg), verifie Gatekeeper.
+# Assemble the distributable dmg of the app: sign, notarize, staple (app then dmg), verify Gatekeeper.
 #
-#   scripts/package_dmg.sh [--dry-run] [--app <chemin>] [--out <dossier>] [--skip-notarize]
+#   scripts/package_dmg.sh [--dry-run] [--app <path>] [--out <folder>] [--skip-notarize]
 #
-#   --dry-run        affiche les dix etapes, n'execute rien, ne soumet rien a Apple
-#   --app <chemin>   app a empaqueter (defaut : dist/Odyssai-one.app)
-#   --out <dossier>  dossier du dmg (defaut : dist/ ; un chemin relatif part de la racine du depot)
-#   --skip-notarize  dmg signe mais non notarise : essais locaux seulement, Gatekeeper le refusera
+#   --dry-run        prints the ten steps, runs nothing, submits nothing to Apple
+#   --app <path>     app to package (default: dist/Odyssai-one.app)
+#   --out <folder>   folder for the dmg (default: dist/ ; a relative path starts from the repo root)
+#   --skip-notarize  dmg signed but not notarized: local tests only, Gatekeeper will reject it
 #
-# Variables :
-#   CODESIGN_IDENTITY  identite de signature (defaut : l'identite Developer ID de Sophie)
-#   AC_API_KEY_DIR     dossier de la cle App Store Connect (defaut : ~/.appstoreconnect),
-#                      avec AuthKey_<ID>.p8 et un fichier ids qui contient l'UUID de l'emetteur
-#   AC_NOTARY_PROFILE  profil trousseau notarytool : utilise seulement si la cle est absente
+# Variables:
+#   CODESIGN_IDENTITY  signing identity (default: Sophie's Developer ID identity)
+#   AC_API_KEY_DIR     App Store Connect key folder (default: ~/.appstoreconnect),
+#                      with AuthKey_<ID>.p8 and an ids file containing the issuer UUID
+#   AC_NOTARY_PROFILE  notarytool keychain profile: used only if the key is absent
 #
-# La version et le build viennent de Contents/Info.plist de l'app, jamais du compteur de build du depot.
-# Aucun secret n'est affiche : ni le chemin de la cle, ni son identifiant, ni l'UUID de l'emetteur.
+# The version and build come from the app's Contents/Info.plist, never from the repo's build counter.
+# No secret is displayed: neither the key path, nor its identifier, nor the issuer UUID.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -34,7 +34,7 @@ while [ "$#" -gt 0 ]; do
     --skip-notarize) SKIP_NOTARIZE=1 ;;
     --app)
       if [ "$#" -lt 2 ]; then
-        echo "--app demande un chemin" >&2
+        echo "--app requires a path" >&2
         exit 2
       fi
       APP="$2"
@@ -42,14 +42,14 @@ while [ "$#" -gt 0 ]; do
       ;;
     --out)
       if [ "$#" -lt 2 ]; then
-        echo "--out demande un dossier" >&2
+        echo "--out requires a folder" >&2
         exit 2
       fi
       OUT="$2"
       shift
       ;;
     -h | --help) sed -n '2,20p' "$0"; exit 0 ;;
-    *) echo "option inconnue : $1" >&2; exit 2 ;;
+    *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
   shift
 done
@@ -76,13 +76,13 @@ cleanup() {
     rm -rf "$TMP"
   fi
   if [ "$rc" -ne 0 ]; then
-    echo "ECHEC a l'etape $STEP (code de sortie $rc)" >&2
+    echo "FAILED at step $STEP (exit code $rc)" >&2
   fi
 }
 trap cleanup EXIT
 
 die() {
-  echo "ERREUR : $*" >&2
+  echo "ERROR: $*" >&2
   exit 1
 }
 
@@ -95,7 +95,7 @@ say() {
   echo "    $*"
 }
 
-# Commande externe sans secret : affichee et executee, ou seulement affichee en --dry-run.
+# External command without secrets: displayed and executed, or only displayed in --dry-run.
 run() {
   if [ "$DRY_RUN" -eq 1 ]; then
     echo "    [dry-run] $*"
@@ -105,16 +105,16 @@ run() {
   "$@"
 }
 
-# Soumission a la notarisation. Les identifiants ne sont jamais affiches. Pose SUB_ID.
+# Submission for notarization. Credentials are never displayed. Sets SUB_ID.
 notarize() {
   local archive="$1" label="$2" log rc=0 status
   log="$TMP/notary-$(basename "$archive").txt"
-  say "soumission de $label a Apple, attente du verdict (identifiants masques)"
+  say "submitting $label to Apple, waiting for the verdict (credentials masked)"
   xcrun notarytool submit "$archive" "${NOTARY_ARGS[@]}" --wait 2>&1 | tee "$log" || rc=$?
   SUB_ID="$(sed -n 's/^[[:space:]]*id: *//p' "$log" | head -1)"
   status="$(sed -n 's/^[[:space:]]*status: *//p' "$log" | tail -1)"
   if [ "$rc" -ne 0 ] || [ "$status" != "Accepted" ]; then
-    echo "ECHEC de la notarisation de $label : statut '${status:-inconnu}'" >&2
+    echo "Notarization FAILED for $label: status '${status:-unknown}'" >&2
     if [ -n "$SUB_ID" ]; then
       echo "--- notarytool log $SUB_ID ---" >&2
       xcrun notarytool log "$SUB_ID" "${NOTARY_ARGS[@]}" || true
@@ -125,43 +125,43 @@ notarize() {
 }
 
 if [ "$DRY_RUN" -eq 1 ]; then
-  echo "MODE --dry-run : aucune commande n'est executee, rien n'est soumis a Apple."
+  echo "--dry-run MODE: no command is executed, nothing is submitted to Apple."
 elif [ "$SKIP_NOTARIZE" -eq 1 ]; then
-  echo "AVERTISSEMENT : --skip-notarize : dmg non notarise, a ne pas distribuer." >&2
+  echo "WARNING: --skip-notarize: dmg not notarized, do not distribute." >&2
   TMP="$(mktemp -d)"
 else
   TMP="$(mktemp -d)"
 fi
 
-step 1 "Version, build et signature de l'app"
+step 1 "Version, build and app signing"
 if [ "$DRY_RUN" -eq 1 ]; then
-  say "[dry-run] lit CFBundleShortVersionString et CFBundleVersion dans $APP/Contents/Info.plist"
-  say "[dry-run] codesign --verify --deep --strict ; refuse une signature ad hoc sauf avec --skip-notarize"
+  say "[dry-run] reads CFBundleShortVersionString and CFBundleVersion from $APP/Contents/Info.plist"
+  say "[dry-run] codesign --verify --deep --strict ; rejects an ad hoc signature unless --skip-notarize"
 else
-  [ -d "$APP" ] || die "app introuvable : $APP"
+  [ -d "$APP" ] || die "app not found: $APP"
   PLIST="$APP/Contents/Info.plist"
-  [ -f "$PLIST" ] || die "Info.plist absent dans $APP"
+  [ -f "$PLIST" ] || die "Info.plist missing in $APP"
   VERSION="$(plutil -extract CFBundleShortVersionString raw -o - "$PLIST")"
   BUILD="$(plutil -extract CFBundleVersion raw -o - "$PLIST")"
-  [ -n "$VERSION" ] && [ -n "$BUILD" ] || die "version ou build absent de $PLIST"
-  codesign --verify --deep --strict "$APP" || die "signature de $APP invalide"
+  [ -n "$VERSION" ] && [ -n "$BUILD" ] || die "version or build missing from $PLIST"
+  codesign --verify --deep --strict "$APP" || die "invalid signature for $APP"
   AUTHORITY="$(codesign -dvv "$APP" 2>&1 || true)"
   if ! grep -q "Authority=Developer ID Application" <<<"$AUTHORITY"; then
     if [ "$SKIP_NOTARIZE" -eq 0 ]; then
-      die "$APP n'est pas signee Developer ID (signature ad hoc) : non distribuable. Reconstruire avec CODESIGN_IDENTITY, ou --skip-notarize pour un essai local"
+      die "$APP is not Developer ID signed (ad hoc signature): not distributable. Rebuild with CODESIGN_IDENTITY, or --skip-notarize for a local test"
     fi
-    echo "AVERTISSEMENT : $APP n'est pas signee Developer ID : dmg d'essai uniquement." >&2
+    echo "WARNING: $APP is not Developer ID signed: test dmg only." >&2
   fi
   DMG="$OUT/Odyssai-one-$VERSION.dmg"
   say "version $VERSION, build $BUILD"
 fi
 
-step 2 "Identifiants de notarisation"
+step 2 "Notarization credentials"
 if [ "$DRY_RUN" -eq 1 ]; then
-  say "[dry-run] cle AuthKey_<ID>.p8 et issuer (fichier ids) dans $KEY_DIR, sinon AC_NOTARY_PROFILE"
-  say "[dry-run] sans identifiant : arret avant toute soumission"
+  say "[dry-run] AuthKey_<ID>.p8 key and issuer (ids file) in $KEY_DIR, otherwise AC_NOTARY_PROFILE"
+  say "[dry-run] without credentials: stop before any submission"
 elif [ "$SKIP_NOTARIZE" -eq 1 ]; then
-  say "notarisation sautee (--skip-notarize)"
+  say "notarization skipped (--skip-notarize)"
 else
   KEY_FILE="$(ls "$KEY_DIR"/AuthKey_*.p8 2>/dev/null | head -1 || true)"
   ISSUER="$(grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}' "$KEY_DIR/ids" 2>/dev/null | head -1 || true)"
@@ -169,39 +169,39 @@ else
     KEY_ID="$(basename "$KEY_FILE" .p8)"
     KEY_ID="${KEY_ID#AuthKey_}"
     NOTARY_ARGS=(--key "$KEY_FILE" --key-id "$KEY_ID" --issuer "$ISSUER")
-    say "identifiants : cle App Store Connect de $KEY_DIR"
+    say "credentials: App Store Connect key from $KEY_DIR"
   elif [ -n "$PROFILE" ]; then
     NOTARY_ARGS=(--keychain-profile "$PROFILE")
-    say "identifiants : profil trousseau AC_NOTARY_PROFILE"
+    say "credentials: keychain profile AC_NOTARY_PROFILE"
   else
-    die "aucun identifiant de notarisation : deposer AuthKey_<ID>.p8 et son fichier ids dans $KEY_DIR, ou definir AC_NOTARY_PROFILE. Rien n'a ete soumis."
+    die "no notarization credentials: place AuthKey_<ID>.p8 and its ids file in $KEY_DIR, or set AC_NOTARY_PROFILE. Nothing was submitted."
   fi
 fi
 
-step 3 "Notarisation de l'app (zip puis soumission)"
+step 3 "Notarization of the app (zip then submission)"
 if [ "$DRY_RUN" -eq 1 ]; then
-  say "[dry-run] ditto -c -k --keepParent $APP <dossier temporaire>/app.zip"
-  say "[dry-run] xcrun notarytool submit <zip> --wait (identifiants masques), statut attendu : Accepted"
+  say "[dry-run] ditto -c -k --keepParent $APP <temp folder>/app.zip"
+  say "[dry-run] xcrun notarytool submit <zip> --wait (credentials masked), expected status: Accepted"
 elif [ "$SKIP_NOTARIZE" -eq 1 ]; then
-  say "sautee (--skip-notarize)"
+  say "skipped (--skip-notarize)"
 else
   ditto -c -k --keepParent "$APP" "$TMP/app.zip"
-  notarize "$TMP/app.zip" "l'app"
+  notarize "$TMP/app.zip" "the app"
 fi
 
-step 4 "Agrafage du ticket sur l'app"
+step 4 "Stapling the ticket to the app"
 if [ "$DRY_RUN" -eq 1 ]; then
   say "[dry-run] xcrun stapler staple $APP"
 elif [ "$SKIP_NOTARIZE" -eq 1 ]; then
-  say "sautee (--skip-notarize)"
+  say "skipped (--skip-notarize)"
 else
   run xcrun stapler staple "$APP"
 fi
 
-step 5 "Creation du dmg (app et lien Applications)"
+step 5 "Creating the dmg (app and Applications link)"
 if [ "$DRY_RUN" -eq 1 ]; then
-  say "[dry-run] dossier temporaire : copie de l'app + lien Applications vers /Applications"
-  say "[dry-run] hdiutil create -volname \"Odyssai-one <VERSION>\" -srcfolder <dossier> -ov -format UDZO <out>/Odyssai-one-<VERSION>.dmg"
+  say "[dry-run] temporary folder: copy of the app + Applications link to /Applications"
+  say "[dry-run] hdiutil create -volname \"Odyssai-one <VERSION>\" -srcfolder <folder> -ov -format UDZO <out>/Odyssai-one-<VERSION>.dmg"
 else
   STAGE="$TMP/dmg"
   mkdir -p "$STAGE" "$OUT"
@@ -211,59 +211,59 @@ else
   run hdiutil create -volname "Odyssai-one $VERSION" -srcfolder "$STAGE" -ov -format UDZO "$DMG"
 fi
 
-step 6 "Signature du dmg"
+step 6 "Signing the dmg"
 if [ "$DRY_RUN" -eq 1 ]; then
-  say "[dry-run] codesign --force --timestamp --sign <identite> <dmg>"
+  say "[dry-run] codesign --force --timestamp --sign <identity> <dmg>"
 else
   IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null || true)"
   if grep -qF "\"$IDENTITY\"" <<<"$IDENTITIES"; then
     run codesign --force --timestamp --sign "$IDENTITY" "$DMG"
   elif [ "$SKIP_NOTARIZE" -eq 1 ]; then
-    echo "AVERTISSEMENT : identite absente du trousseau : dmg signe ad hoc (essai local)." >&2
+    echo "WARNING: identity missing from keychain: dmg signed ad hoc (local test)." >&2
     run codesign --force --sign - "$DMG"
   else
-    die "identite '$IDENTITY' absente du trousseau : impossible de signer le dmg"
+    die "identity '$IDENTITY' missing from keychain: cannot sign the dmg"
   fi
 fi
 
-step 7 "Notarisation du dmg, agrafage et validation"
+step 7 "Notarizing the dmg, stapling and validation"
 if [ "$DRY_RUN" -eq 1 ]; then
-  say "[dry-run] soumission du dmg (identifiants masques) ; xcrun stapler staple et xcrun stapler validate <dmg>"
+  say "[dry-run] submitting the dmg (credentials masked); xcrun stapler staple and xcrun stapler validate <dmg>"
 elif [ "$SKIP_NOTARIZE" -eq 1 ]; then
-  say "sautee (--skip-notarize)"
+  say "skipped (--skip-notarize)"
 else
-  notarize "$DMG" "le dmg"
+  notarize "$DMG" "the dmg"
   run xcrun stapler staple "$DMG"
   run xcrun stapler validate "$DMG"
 fi
 
-step 8 "Verification finale (Gatekeeper)"
+step 8 "Final check (Gatekeeper)"
 if [ "$DRY_RUN" -eq 1 ]; then
   say "[dry-run] spctl --assess --type open --context context:primary-signature -v <dmg>"
   say "[dry-run] spctl --assess --type execute -v $APP"
 elif [ "$SKIP_NOTARIZE" -eq 1 ]; then
   spctl --assess --type open --context context:primary-signature -v "$DMG" ||
-    say "(informatif) Gatekeeper refuse le dmg non notarise"
-  spctl --assess --type execute -v "$APP" || say "(informatif) Gatekeeper refuse l'app non notarisee"
+    say "(informational) Gatekeeper rejects the non-notarized dmg"
+  spctl --assess --type execute -v "$APP" || say "(informational) Gatekeeper rejects the non-notarized app"
 else
   spctl --assess --type open --context context:primary-signature -v "$DMG"
   spctl --assess --type execute -v "$APP"
 fi
 
-step 9 "Taille et empreinte du dmg"
+step 9 "Size and fingerprint of the dmg"
 if [ "$DRY_RUN" -eq 1 ]; then
   say "[dry-run] du -h <dmg> ; shasum -a 256 <dmg>"
 else
-  say "taille : $(du -h "$DMG" | cut -f1)"
+  say "size: $(du -h "$DMG" | cut -f1)"
   shasum -a 256 "$DMG"
 fi
 
-step 10 "Resume"
+step 10 "Summary"
 if [ "$DRY_RUN" -eq 1 ]; then
-  say "[dry-run] la ligne OK serait affichee ici"
+  say "[dry-run] the OK line would be displayed here"
   exit 0
 fi
 if [ "$SKIP_NOTARIZE" -eq 1 ]; then
-  echo "AVERTISSEMENT : dmg non notarise (--skip-notarize)."
+  echo "WARNING: dmg not notarized (--skip-notarize)."
 fi
 echo "OK -> $DMG (build $BUILD)"

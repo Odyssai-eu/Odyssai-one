@@ -18,7 +18,7 @@ def make_runner(mode, extra=None):
 
 
 def spy_popen(monkeypatch) -> list[subprocess.Popen]:
-    """Garde chaque `Popen` cree pendant le test. Rend la liste, dont le dernier est le plus recent."""
+    """Keep every `Popen` created during the test. Returns the list, whose last item is the most recent."""
     made: list[subprocess.Popen] = []
     real = subprocess.Popen
 
@@ -51,7 +51,7 @@ def test_death_before_ready_raises_with_stderr():
     r = make_runner("die")
     with pytest.raises(RunnerError) as exc:
         r.start(timeout_s=10)
-    assert "faux runner erreur" in str(exc.value)
+    assert "fake runner error" in str(exc.value)
     assert r.state == "error"
 
 
@@ -59,7 +59,7 @@ def test_timeout_before_ready():
     r = make_runner("hang")
     with pytest.raises(RunnerError) as exc:
         r.start(timeout_s=0.5)
-    assert "delai depasse" in str(exc.value)
+    assert "timeout" in str(exc.value)
     assert r.state == "error"
     assert not r.alive
 
@@ -82,8 +82,8 @@ def test_death_before_ready_is_seen_at_once():
 
 
 def test_late_ready_within_the_deadline_is_not_killed():
-    # Le delai couvre le demarrage de l'interpreteur plus les 0,3 s du faux runner : une marge
-    # de 20 ms faisait echouer ce test des que la machine etait chargee.
+    # The deadline covers interpreter startup plus the fake runner's 0.3 s: a 20 ms margin
+    # made this test fail as soon as the machine was loaded.
     r = make_runner("lateready")
     event = r.start(timeout_s=5)
     assert event["event"] == "ready"
@@ -95,7 +95,7 @@ def test_stop_lets_the_runner_exit_by_itself_after_bye():
     r = make_runner("slowbye")
     r.start(timeout_s=10)
     r.stop(grace_s=5)
-    assert r.returncode == 0  # sorti de lui-meme, pas par SIGTERM
+    assert r.returncode == 0  # exited on its own, not via SIGTERM
 
 
 def test_stop_ignores_stop_killed_after_grace():
@@ -104,7 +104,7 @@ def test_stop_ignores_stop_killed_after_grace():
     t0 = time.monotonic()
     r.stop(grace_s=0.5)
     elapsed = time.monotonic() - t0
-    assert 0.5 <= elapsed < 5  # pas avant la grace, pas longtemps apres
+    assert 0.5 <= elapsed < 5  # not before the grace period, not long after
     assert r.returncode == -15
     assert not r.alive
     assert r.state == "absent"
@@ -119,12 +119,12 @@ def test_non_json_line_ignored():
 
 
 def test_runner_command_env():
-    command, env = runner_command("/usr/bin/python3", "/tmp/modele-test")
+    command, env = runner_command("/usr/bin/python3", "/tmp/model-test")
     assert command[0] == "/usr/bin/python3"
     assert command[1].endswith("runner.py")
     assert env["MLX_WORLD_SIZE"] == "1"
     assert env["MLX_RANK"] == "0"
-    assert env["RUNNER_MODEL"] == str(Path("/tmp/modele-test").resolve())
+    assert env["RUNNER_MODEL"] == str(Path("/tmp/model-test").resolve())
     assert env["RUNNER_MODE"] == "tensor"
     assert env["RUNNER_BATCH"] == "0"
     assert env["HF_HUB_OFFLINE"] == "1"
@@ -152,7 +152,7 @@ def test_tubes_closed_after_stop_kills_the_runner(monkeypatch):
     r.start(timeout_s=10)
     proc = r._proc
     r.stop(grace_s=0.5)
-    assert proc.returncode == -15  # tue par le superviseur, pas sorti seul
+    assert proc.returncode == -15  # killed by the supervisor, not exited on its own
     assert_tubes_closed(proc)
 
 
@@ -161,13 +161,13 @@ def test_tubes_closed_after_death_before_ready(monkeypatch):
     r = make_runner("die")
     with pytest.raises(RunnerError) as exc:
         r.start(timeout_s=10)
-    assert "faux runner erreur" in str(exc.value)  # la fin de stderr a bien ete lue avant fermeture
+    assert "fake runner error" in str(exc.value)  # the end of stderr was indeed read before closing
     assert_tubes_closed(made[-1])
 
 
 def test_a_runner_that_survives_sigkill_is_reported_not_awaited(monkeypatch):
-    # Vu le 2026-12-11 : un runner bloque dans le noyau (etat `E`) apres un travail Metal sans fin.
-    # `stop` ne doit pas l'attendre sans limite : il leve, l'etat passe a `error`.
+    # Seen on 2026-12-11: a runner stuck in the kernel (state `E`) after endless Metal work.
+    # `stop` must not wait for it without limit: it raises, the state becomes `error`.
     import one.supervisor as supervisor
 
     monkeypatch.setattr(supervisor, "KILL_WAIT_S", 0.1)
@@ -177,12 +177,12 @@ def test_a_runner_that_survives_sigkill_is_reported_not_awaited(monkeypatch):
     real_wait, real_poll = proc.wait, proc.poll
 
     def wait(timeout=None):
-        assert timeout is not None, "attente sans limite d'un processus"
+        assert timeout is not None, "unbounded wait on a process"
         raise subprocess.TimeoutExpired(proc.args, timeout)
 
     proc.wait, proc.poll = wait, lambda: None
     try:
-        with pytest.raises(RunnerError, match="redemarrer le Mac"):
+        with pytest.raises(RunnerError, match="restart the Mac"):
             r.stop(grace_s=0.1)
         assert r.state == "error"
     finally:

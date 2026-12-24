@@ -17,12 +17,12 @@ private func dashboard(
     )
 }
 
-/// Espace fine insécable : séparateur de milliers français.
+/// Narrow no-break space: French thousands separator.
 private let nbsp = "\u{202F}"
 
-@Suite("Activité : décodage de /admin/state")
+@Suite("Activity: decoding /admin/state")
 struct ActivityDecodingTests {
-    @Test("bloc présent : tous les champs")
+    @Test("block present: all fields")
     func present() throws {
         let state = try decodeState("""
         {"runner": "busy", "activity": {"active": 3, "waiting": 2,
@@ -33,14 +33,14 @@ struct ActivityDecodingTests {
         ))
     }
 
-    @Test("bloc absent : repos")
+    @Test("block absent: idle")
     func absent() throws {
         let state = try decodeState(#"{"runner": "ready"}"#)
         #expect(state.activity == .rest)
         #expect(state.activity.tps == nil)
     }
 
-    @Test("bloc au repos tel que le serveur l'envoie")
+    @Test("idle block as sent by the server")
     func rest() throws {
         let state = try decodeState("""
         {"activity": {"active": 0, "waiting": 0, "prefill": null, "decode_tokens": 0, "tps": null}}
@@ -48,13 +48,13 @@ struct ActivityDecodingTests {
         #expect(state.activity == .rest)
     }
 
-    @Test("prefill absent ou null, et champs manquants : valeurs par défaut")
+    @Test("prefill absent or null, and missing fields: default values")
     func partial() throws {
         let state = try decodeState(#"{"activity": {"active": 1, "tps": 12.0}}"#)
         #expect(state.activity == ServerState.Activity(active: 1, waiting: 0, prefill: nil, decodeTokens: 0, tps: 12.0))
     }
 
-    @Test("bloc d'une forme inconnue : repos, l'état reste lisible")
+    @Test("block of unknown shape: idle, state stays readable")
     func malformed() throws {
         let state = try decodeState(#"{"runner": "ready", "activity": "n'importe quoi"}"#)
         #expect(state.runner == "ready")
@@ -62,9 +62,9 @@ struct ActivityDecodingTests {
     }
 }
 
-@Suite("Activité : textes du tableau de bord")
+@Suite("Activity: dashboard texts")
 struct ActivityTextTests {
-    @Test("au repos : rien de plus que le débit du dernier passage")
+    @Test("idle: nothing beyond the throughput of the last pass")
     func rest() {
         let board = dashboard(activity: .rest, tps: 31.5)
         #expect(!board.isRunning)
@@ -74,7 +74,7 @@ struct ActivityTextTests {
         #expect(board.throughputText == "31,5 tok/s")
     }
 
-    @Test("titre d'état au pluriel et au singulier, fr et en")
+    @Test("status title plural and singular, fr and en")
     func runningTitle() {
         let three = dashboard(activity: .init(active: 3))
         #expect(three.runningTitle == "En cours · 3 requêtes")
@@ -84,26 +84,26 @@ struct ActivityTextTests {
         #expect(Copy.$pinnedLanguage.withValue(.en) { one.runningTitle } == "Running · 1 request")
     }
 
-    @Test("préremplissage groupé, fr et en")
+    @Test("batched prefill, fr and en")
     func prefill() {
         let board = dashboard(activity: .init(active: 1, prefill: .init(done: 1240, total: 3000)))
         #expect(board.prefillText == "1\(nbsp)240 / 3\(nbsp)000 jetons")
         #expect(Copy.$pinnedLanguage.withValue(.en) { board.prefillText } == "1,240 / 3,000 tokens")
     }
 
-    @Test("préremplissage sans avancement connu : la taille du prompt seule")
+    @Test("prefill with no known progress: prompt size only")
     func prefillSansAvancement() {
         let board = dashboard(activity: .init(active: 1, prefill: .init(done: 0, total: 3000)))
         #expect(board.prefillText == "3\(nbsp)000 jetons")
         #expect(Copy.$pinnedLanguage.withValue(.en) { board.prefillText } == "3,000 tokens")
     }
 
-    @Test("préremplissage nul ou inconnu : pas de ligne")
+    @Test("null or unknown prefill: no line")
     func prefillAbsent() {
         #expect(dashboard(activity: .init(active: 1, prefill: .init(done: 0, total: 0))).prefillText == nil)
     }
 
-    @Test("génération avec débit instantané, singulier, sans débit connu")
+    @Test("generation with instantaneous throughput, singular, without known throughput")
     func generation() {
         let board = dashboard(activity: .init(active: 1, decodeTokens: 412, tps: 48.2))
         #expect(board.generationText == "412 jetons · 48,2 tok/s")
@@ -112,13 +112,13 @@ struct ActivityTextTests {
         #expect(dashboard(activity: .init(active: 1, decodeTokens: 0, tps: 9)).generationText == nil)
     }
 
-    @Test("file : affichée seulement quand elle n'est pas vide")
+    @Test("queue: shown only when it is not empty")
     func waiting() {
         #expect(dashboard(activity: .init(active: 1, waiting: 2)).waitingText == "2")
         #expect(dashboard(activity: .init(active: 1, waiting: 0)).waitingText == nil)
     }
 
-    @Test("débit de la tuile : instantané pendant une génération, le dernier débit sinon")
+    @Test("tile throughput: instantaneous during a generation, the last throughput otherwise")
     func throughput() {
         let generating = dashboard(activity: .init(active: 1, decodeTokens: 40, tps: 48.2), tps: 31.5)
         #expect(generating.throughputText == "48,2 tok/s")
@@ -126,7 +126,7 @@ struct ActivityTextTests {
         #expect(prefilling.throughputText == "31,5 tok/s")
     }
 
-    @Test("grappe : somme des files des cibles, absente hors master")
+    @Test("cluster: sum of target queues, absent outside master")
     func cluster() {
         let master = dashboard(activity: .rest, targets: [
             ServerState.Target(name: "local", queue: 2),
@@ -139,7 +139,7 @@ struct ActivityTextTests {
         #expect(dashboard(activity: .rest).clusterRequestsText == nil)
     }
 
-    @Test("groupement des milliers")
+    @Test("thousands grouping")
     func grouping() {
         #expect(NumberText.grouped(0) == "0")
         #expect(NumberText.grouped(999) == "999")

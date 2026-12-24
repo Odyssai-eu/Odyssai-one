@@ -1,7 +1,7 @@
-"""Tests du moteur externe Neutrino-2 (lanceur `fermion`) : detection, commande, routage Engine, pont.
+"""Tests for the external Neutrino-2 engine (launcher `fermion`): detection, command, Engine routing, bridge.
 
-Aucun modele, aucun reseau : un faux `fermion` (le faux `splash serve` de fake_splash.py, precede d'un
-enregistreur d'argv et d'environnement) derriere le vrai `runner_neutrino.py`.
+No model, no network: a fake `fermion` (the fake `splash serve` from fake_splash.py, preceded by an
+argv and environment recorder) behind the real `runner_neutrino.py`.
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ def _executable(path: Path, body: str) -> Path:
 
 
 def _neutrino_folder(folder: Path, drafts: tuple[str, ...] = ()) -> Path:
-    """Dossier Neutrino-2 : config, poids `.weights`, et `drafter/` (config et brouillons `drafts`)."""
+    """Neutrino-2 folder: config, `.weights` weights, and `drafter/` (config and `drafts` drafts)."""
     folder.mkdir(parents=True)
     (folder / "config.json").write_text(json.dumps({"model_type": "neutrino2"}), encoding="utf-8")
     (folder / neutrino.WEIGHTS).write_bytes(b"0" * 16)
@@ -54,8 +54,8 @@ def _neutrino_folder(folder: Path, drafts: tuple[str, ...] = ()) -> Path:
 
 
 def _fake_fermion(tmp_path: Path) -> Path:
-    """Faux lanceur `fermion` : note argv et environnement dans `FAKE_FERMION_RECORD`, puis devient le faux
-    serveur (`os.execv` garde le pid)."""
+    """Fake `fermion` launcher: records argv and environment in `FAKE_FERMION_RECORD`, then becomes the fake
+    server (`os.execv` keeps the pid)."""
     record_py = tmp_path / "record.py"
     record_py.write_text(
         "import json, os, sys\n"
@@ -72,7 +72,7 @@ def _fake_fermion(tmp_path: Path) -> Path:
 
 
 def _runner(tmp_path: Path, folder: Path, launcher: Path) -> Runner:
-    """Vrai runner Neutrino-2 sur le faux `fermion`, avec le lanceur et le brouillon du dossier."""
+    """Real Neutrino-2 runner on the fake `fermion`, with the launcher and the folder's draft."""
     target = neutrino.resolve_target(folder, launcher=launcher)
     cmd, env = neutrino_runner_command(
         sys.executable,
@@ -110,7 +110,7 @@ def _wait_until(predicate, what: str, limit: float = 10) -> None:
         if predicate():
             return
         time.sleep(0.02)
-    raise AssertionError(f"{what} non atteint en {limit} s")
+    raise AssertionError(f"{what} not reached within {limit} s")
 
 
 def _gen(runner: Runner, rid: str) -> list[dict]:
@@ -118,7 +118,7 @@ def _gen(runner: Runner, rid: str) -> list[dict]:
 
 
 def _no_splash(_path, _models_dir):
-    raise AssertionError("Splash ne doit pas etre consulte pour un Neutrino-2")
+    raise AssertionError("Splash must not be consulted for a Neutrino-2")
 
 
 def test_launcher_lookup_and_disable(tmp_path):
@@ -126,7 +126,7 @@ def test_launcher_lookup_and_disable(tmp_path):
     assert neutrino.find_launcher({"ODYSSAI_ONE_FERMION": str(exe)}) == exe
     for off in ("off", "0", "false"):
         assert neutrino.find_launcher({"ODYSSAI_ONE_FERMION": off}) is None
-    # Un chemin explicite absent ne retombe pas sur le PATH ni sur les emplacements usuels.
+    # An explicit missing path does not fall back to PATH or the usual locations.
     assert neutrino.find_launcher({"ODYSSAI_ONE_FERMION": str(tmp_path / "absent")}) is None
     assert neutrino.find_launcher({"PATH": str(exe.parent)}) == exe
 
@@ -196,7 +196,7 @@ def test_fermion_gets_the_reference_command_and_env_without_draft(tmp_path):
         "FERMION_HOME": str((tmp_path / "home").resolve()),
         "FERMION_NO_PREFIX_AUTOWARM": "1",
         "HF_HUB_OFFLINE": "1",
-        "PYTHONPATH": None,  # le Python de fermion n'herite pas de celui de l'app
+        "PYTHONPATH": None,  # fermion's Python does not inherit the app's
     }
 
 
@@ -239,7 +239,7 @@ def test_engine_routes_neutrino_before_batch_drafter_and_splash(tmp_path):
         return Runner([sys.executable, str(FAKE_RUNNER), "gen"], {})
 
     engine = Engine(
-        Config(models_dir=root, batch=True),  # le lot est demande : Neutrino-2 l'ignore
+        Config(models_dir=root, batch=True),  # batch is requested: Neutrino-2 ignores it
         runner_factory=plain,
         batch_runner_factory=batch,
         drafter_runner_factory=drafter,
@@ -247,7 +247,7 @@ def test_engine_routes_neutrino_before_batch_drafter_and_splash(tmp_path):
         neutrino_resolver=lambda path: neutrino.resolve_target(path, launcher=launcher),
         splash_resolver=_no_splash,
         ram_bytes=lambda: 64 * 1024**3,
-        decision_pythons={"mlx": sys.executable},  # sans mlxvlm : un drafter ferait refuser le chargement
+        decision_pythons={"mlx": sys.executable},  # no mlxvlm: a drafter would make the load fail
     )
     try:
         engine.load(MODEL_ID)
@@ -257,8 +257,12 @@ def test_engine_routes_neutrino_before_batch_drafter_and_splash(tmp_path):
         assert target.draft == (folder / "drafter" / DRAFT_V4).resolve()
         assert calls["plain"] == [] and calls["batch"] == [] and calls["drafter"] == []
         assert engine.vision is False
+        credit = "Powered by Neutrino, Fermion Research"
+        assert engine.state()["attribution"] == credit and engine.status()["attribution"] == credit
         loads = [event for event in engine.activity.since() if event["kind"] == "load"]
         assert loads[-1]["detail"]["backend"] == "neutrino"
+        engine.unload()
+        assert engine.state()["attribution"] is None
     finally:
         engine.shutdown()
 
@@ -291,12 +295,12 @@ def test_runner_answers_requests_and_sigterm_stops_fermion(tmp_path):
     proc = runner._proc
     try:
         events = _gen(runner, "a")
-        assert any(event.get("content") == "salut" for event in events)
+        assert any(event.get("content") == "hello" for event in events)
         assert events[-1]["event"] == "done"
-        # Quitter l'app envoie SIGTERM au runner : il doit arreter fermion, qui vit dans son propre groupe.
+        # Quitting the app sends SIGTERM to the runner: it must stop fermion, which lives in its own group.
         os.kill(proc.pid, signal.SIGTERM)
         proc.wait(timeout=20)
-        _wait_until(lambda: _gone(server) and _gone(native), "fermion arrete")
+        _wait_until(lambda: _gone(server) and _gone(native), "fermion stopped")
     finally:
         for pid in (server, native):
             if not _gone(pid):
@@ -313,16 +317,16 @@ def test_replica_manifest_carries_weights_and_drafter(tmp_path):
 def test_a_fermion_error_names_fermion_not_splash():
     from one.runner_splash import http_error_event
 
-    assert http_error_event("a", 503, "occupe", "fermion")["error"] == "fermion HTTP 503: occupe"
-    assert http_error_event("a", 503, "occupe")["error"] == "splash HTTP 503: occupe"
-    refus = json.dumps({"error": {"message": "trop long", "code": "context_length_exceeded"}})
-    event = http_error_event("a", 400, refus, "fermion")
-    assert (event["status"], event["error"], event["code"]) == (400, "trop long", "context_length_exceeded")
+    assert http_error_event("a", 503, "busy", "fermion")["error"] == "fermion HTTP 503: busy"
+    assert http_error_event("a", 503, "busy")["error"] == "splash HTTP 503: busy"
+    refusal = json.dumps({"error": {"message": "too long", "code": "context_length_exceeded"}})
+    event = http_error_event("a", 400, refusal, "fermion")
+    assert (event["status"], event["error"], event["code"]) == (400, "too long", "context_length_exceeded")
 
 
 def test_cancel_reaches_an_engine_that_answers_with_connection_close():
-    """fermion repond avec `Connection: close` : http.client lache alors la connexion, et la fermer ne coupe
-    plus rien. L'annulation doit quand meme atteindre le moteur, qui sert une seule requete a la fois."""
+    """fermion answers with `Connection: close`: http.client then drops it, and closing it no longer
+    cuts anything. Cancellation must still reach the engine, which serves one request at a time."""
     left = threading.Event()
 
     class Endless(BaseHTTPRequestHandler):
@@ -361,9 +365,9 @@ def test_cancel_reaches_an_engine_that_answers_with_connection_close():
         assert first.wait(5)
         backend.cancel("a")
         worker.join(2)
-        assert not worker.is_alive(), "la requete continue apres l'annulation"
+        assert not worker.is_alive(), "the request continues after cancellation"
         assert events[-1]["event"] == "done" and events[-1]["finish_reason"] == "cancelled"
-        assert left.wait(2), "le moteur n'a pas vu partir le client"
+        assert left.wait(2), "the engine did not see the client leave"
     finally:
         server.shutdown()
         server.server_close()

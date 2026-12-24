@@ -1,8 +1,8 @@
 import Foundation
 
-/// Une ligne de la liste des replicas, telle que la vue l'affiche. Mise en forme pure : aucun accès réseau.
+/// A row in the replica list, as displayed by the view. Pure formatting: no network access.
 public struct ReplicaRow: Sendable, Equatable, Identifiable {
-    /// Ton de la pastille de statut.
+    /// Tone of the status dot.
     public enum Tone: Sendable, Equatable {
         case ok
         case progress
@@ -15,9 +15,9 @@ public struct ReplicaRow: Sendable, Equatable, Identifiable {
     public var name: String
     public var statusText: String
     public var tone: Tone
-    /// 0…1 pendant la synchronisation quand le total est connu ; sinon nil.
+    /// 0…1 during sync when the total is known; otherwise nil.
     public var progress: Double?
-    /// « File 2 · 31,5 tok/s » quand prêt ; « 1,2 / 2,4 Go » en synchronisation ; sinon vide.
+    /// "Queue 2 · 31.5 tok/s" when ready; "1.2 / 2.4 GB" while syncing; otherwise empty.
     public var detailText: String
 
     public init(_ replica: ReplicaStatus) {
@@ -78,7 +78,7 @@ public struct ReplicaRow: Sendable, Equatable, Identifiable {
         }
     }
 
-    /// « Erreur : <message> » ; « Erreur » seul quand le serveur n'en donne pas.
+    /// "Error: <message>"; "Error" alone when the server does not provide one.
     static func errorStatus(_ error: String?) -> String {
         guard let error, !error.isEmpty else {
             return Copy.error
@@ -86,7 +86,7 @@ public struct ReplicaRow: Sendable, Equatable, Identifiable {
         return Copy.errorWith(translated(error))
     }
 
-    /// Traduction des codes d'erreur du serveur ; un texte inconnu passe tel quel.
+    /// Translation of server error codes; unknown text is passed through as is.
     static func translated(_ error: String) -> String {
         switch error {
         case "model_too_large": return Copy.errModelTooLarge

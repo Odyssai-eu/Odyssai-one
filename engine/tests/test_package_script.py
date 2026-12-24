@@ -1,4 +1,4 @@
-"""Tests statiques et dry-run de scripts/package_dmg.sh. Aucun test ne soumet quoi que ce soit a Apple."""
+"""Static and dry-run tests for scripts/package_dmg.sh. No test submits anything to Apple."""
 
 import re
 import subprocess
@@ -57,7 +57,7 @@ def test_version_is_read_from_the_info_plist_not_from_build_number():
 
 
 def test_missing_app_fails_and_names_the_path(tmp_path):
-    missing = tmp_path / "absent.app"
+    missing = tmp_path / "missing.app"
     result = subprocess.run(
         ["bash", str(SCRIPT), "--app", str(missing), "--out", str(tmp_path / "out")],
         cwd=tmp_path,

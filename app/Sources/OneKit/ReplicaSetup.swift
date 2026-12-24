@@ -1,23 +1,23 @@
 import Foundation
 
-/// Échec du passage en mode replica après le redémarrage du moteur.
+/// Failure to switch to replica mode after the engine restarts.
 public enum ReplicaSetupError: Error, Sendable, Equatable {
-    /// `/health` n'a pas répondu dans le délai après le redémarrage.
+    /// `/health` did not respond within the timeout after the restart.
     case engineDidNotRestart
 
-    /// Texte affiché dans le menu.
+    /// Text displayed in the menu.
     public var message: String {
         Copy.engineDidNotRestart
     }
 }
 
-/// Chemin unique pour passer en mode replica. Le serveur n'écoute sur le réseau local que si sa
-/// configuration dit `0.0.0.0`. La clé d'API est facultative : la bascule n'en crée pas.
+/// Single path for switching to replica mode. The server only listens on the local network if its
+/// configuration says `0.0.0.0`. The API key is optional: the switch does not create one.
 @MainActor
 public enum ReplicaSetup {
-    /// Enchaîne, dans l'ordre : publication (si non publié), mode replica. Si la publication a changé la
-    /// configuration, appelle `restart`, puis attend que `/health` réponde.
-    /// Une erreur à une étape est remontée telle quelle et les étapes suivantes ne sont pas exécutées.
+    /// Runs, in order: publish (if not published), replica mode. If publishing changed the
+    /// configuration, calls `restart`, then waits for `/health` to respond.
+    /// An error at any step is propagated as-is and the following steps are not executed.
     public static func enterReplicaMode(
         client: EngineClient,
         restart: () async -> Void,
@@ -37,7 +37,7 @@ public enum ReplicaSetup {
         try await waitForHealth(client: client, timeout: healthTimeout)
     }
 
-    /// Attend que `/health` réponde, au plus `timeout`. Sert aussi au redémarrage depuis les réglages.
+    /// Waits for `/health` to respond, at most `timeout`. Also used for restarts from settings.
     static func waitForHealth(client: EngineClient, timeout: Duration) async throws {
         let deadline = ContinuousClock.now + timeout
         while true {

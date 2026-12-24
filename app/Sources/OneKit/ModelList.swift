@@ -1,23 +1,23 @@
 import Foundation
 
-/// Une ligne de la fenêtre Modèles, déjà présentée. Aucun accès réseau.
+/// A row of the Models window, already presented. No network access.
 public struct ModelRow: Sendable, Equatable, Identifiable {
-    /// Id du modèle local : c'est aussi son nom affiché.
+    /// Local model id: it is also its display name.
     public var id: String
-    /// « 2,4 Go », « 350 Mo », « — ».
+    /// "2.4 GB", "350 MB", "—".
     public var sizeText: String
-    /// « qwen3 · 4 bits » ; les parties absentes sont omises.
+    /// "qwen3 · 4 bits"; missing parts are omitted.
     public var detailText: String
     public var status: Status
-    /// Installé, avec du code non approuvé.
+    /// Installed, with unapproved code.
     public var needsCodeApproval: Bool
-    /// Modèle d'embeddings : libellé « Embeddings » dans la ligne.
+    /// Embeddings model: "Embeddings" label in the row.
     public var isEmbeddings: Bool
 
     public enum Status: Sendable, Equatable {
-        /// C'est le modèle actuellement chargé.
+        /// This is the currently loaded model.
         case loaded
-        /// Présent dans le dossier, chargeable.
+        /// Present in the folder, loadable.
         case installed
     }
 
@@ -38,10 +38,10 @@ public struct ModelRow: Sendable, Equatable, Identifiable {
     }
 }
 
-/// Présentation des modèles du dossier, filtrage et tri. Fonctions pures.
+/// Presentation of the models in the folder, filtering and sorting. Pure functions.
 public enum ModelList {
-    /// Une ligne par modèle local. Ordre : le modèle chargé d'abord, puis par id sans tenir compte de la casse.
-    /// Un modèle d'embeddings est chargé s'il est l'embedder (`loadedEmbeddings`), un modèle de chat s'il est
+    /// One row per local model. Order: the loaded model first, then by id ignoring case.
+    /// An embeddings model is loaded if it is the embedder (`loadedEmbeddings`), a chat model if it is
     /// `loadedModel`.
     public static func rows(
         local: [LocalModel],
@@ -56,7 +56,7 @@ public enum ModelList {
         return sorted(rows.filter { matches($0, search: search) })
     }
 
-    /// « 2,4 Go » (décimal : 1 Go = 1 000 000 000 octets), « 350 Mo » en dessous ; « — » si absent ou nul.
+    /// "2.4 GB" (decimal: 1 GB = 1 000 000 000 bytes), "350 MB" below; "—" if missing or zero.
     public static func sizeText(_ bytes: Int64?) -> String {
         guard let bytes, bytes > 0 else {
             return "—"
@@ -68,7 +68,7 @@ public enum ModelList {
         return "\(megabytes) " + Copy.megabyte
     }
 
-    /// Mémoire vive (gibioctets, comme le tableau de bord) : « 32,0 Go ».
+    /// RAM (gibibytes, like the dashboard): "32.0 GB".
     public static func ramText(_ bytes: Int64?) -> String {
         guard let bytes, bytes > 0 else {
             return "—"
@@ -76,7 +76,7 @@ public enum ModelList {
         return NumberText.oneDecimal(Double(bytes) / 1_073_741_824) + " " + Copy.gigabyte
     }
 
-    // MARK: - Construction d'une ligne
+    // MARK: - Building a row
 
     private static func makeRow(_ model: LocalModel, loaded: Bool) -> ModelRow {
         var parts: [String] = []
@@ -104,7 +104,7 @@ public enum ModelList {
         return value
     }
 
-    // MARK: - Recherche et tri
+    // MARK: - Search and sort
 
     private static func matches(_ row: ModelRow, search: String) -> Bool {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -114,7 +114,7 @@ public enum ModelList {
         return row.id.range(of: query, options: [.caseInsensitive, .diacriticInsensitive]) != nil
     }
 
-    /// Le modèle chargé en tête, puis par id sans tenir compte de la casse.
+    /// The loaded model first, then by id ignoring case.
     private static func sorted(_ rows: [ModelRow]) -> [ModelRow] {
         rows.sorted { lhs, rhs in
             let lhsLoaded = lhs.status == .loaded

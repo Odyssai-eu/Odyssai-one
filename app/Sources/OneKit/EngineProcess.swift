@@ -1,18 +1,18 @@
 import Foundation
 import Observation
 
-/// État du serveur, affiché dans le menu.
+/// Server state, displayed in the menu.
 public enum EngineState: Sendable, Equatable {
     case stopped
     case starting
     case running
     case restarting
-    /// Porte les 10 dernières lignes de stderr, ou le message d'erreur de lancement.
+    /// Carries the last 10 lines of stderr, or the launch error message.
     case failed(String)
 }
 
-/// Lance, surveille et arrête le serveur Python. Tout se passe sur le thread principal ; les
-/// callbacks système (fin de processus, stderr) reviennent par une tâche `@MainActor`.
+/// Launches, monitors and stops the Python server. Everything happens on the main thread; system
+/// callbacks (process exit, stderr) come back through a `@MainActor` task.
 @MainActor
 @Observable
 public final class EngineProcess {
@@ -27,7 +27,7 @@ public final class EngineProcess {
     @ObservationIgnored private let session: URLSession
     @ObservationIgnored private let stopGrace: TimeInterval
     @ObservationIgnored private var child: Process?
-    /// Incrémenté à chaque lancement et à chaque arrêt : les callbacks d'un ancien processus sont ignorés.
+    /// Incremented on every launch and every stop: callbacks from an old process are ignored.
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var deaths: [Date] = []
     @ObservationIgnored private var stderrLines: [String] = []
@@ -48,7 +48,7 @@ public final class EngineProcess {
         self.stopGrace = stopGrace
     }
 
-    /// Sans effet si le serveur tourne déjà ou si une relance est en attente.
+    /// No effect if the server is already running or a restart is pending.
     public func start() {
         guard child == nil, restartTask == nil else {
             return
@@ -58,7 +58,7 @@ public final class EngineProcess {
         launch()
     }
 
-    /// Arrête le serveur : SIGTERM, puis SIGKILL si rien ne part dans `stopGrace`. Sans effet si rien ne tourne.
+    /// Stops the server: SIGTERM, then SIGKILL if nothing exits within `stopGrace`. No effect if nothing is running.
     public func stop() async {
         guard let running = detachChild() else {
             return
@@ -79,8 +79,8 @@ public final class EngineProcess {
         state = .stopped
     }
 
-    /// Même arrêt que `stop()`, mais bloquant et sans tâche : à utiliser quand l'app quitte. AppKit attend
-    /// alors sa réponse dans une boucle imbriquée où les tâches `@MainActor` ne s'exécutent pas.
+    /// Same stop as `stop()`, but blocking and without a task: use when the app quits. AppKit waits
+    /// for its reply in a nested loop where `@MainActor` tasks do not run.
     public func stopForQuit() {
         guard let running = detachChild() else {
             return
@@ -101,8 +101,8 @@ public final class EngineProcess {
         state = .stopped
     }
 
-    /// Annule sonde et relance, invalide les callbacks du processus, et rend ce processus (nil si rien ne tourne).
-    /// Sans processus ni relance en attente, ne fait rien et rend nil avec l'état intact.
+    /// Cancels probe and restart, invalidates the process callbacks, and returns that process (nil if nothing is running).
+    /// With no process and no pending restart, does nothing and returns nil with the state intact.
     private func detachChild() -> Process? {
         guard child != nil || restartTask != nil else {
             return nil
@@ -111,7 +111,7 @@ public final class EngineProcess {
         restartTask = nil
         probeTask?.cancel()
         probeTask = nil
-        // Invalide les callbacks du processus qu'on arrête : sa fin n'est pas une panne.
+        // Invalidate the callbacks of the process we are stopping: its exit is not a failure.
         generation += 1
         guard let running = child else {
             state = .stopped
@@ -121,14 +121,14 @@ public final class EngineProcess {
         return running
     }
 
-    /// Arrête puis relance, avec un historique de morts remis à zéro (bouton « Relancer »).
+    /// Stops then restarts, with the death history reset (the "Restart" button).
     public func restart() async {
         await stop()
         deaths = []
         start()
     }
 
-    // MARK: - Processus
+    // MARK: - Process
 
     private func launch() {
         generation += 1
@@ -136,12 +136,12 @@ public final class EngineProcess {
 
         let process = Process()
         process.executableURL = location.python
-        // Pas de `--host` : le serveur lit `host` dans sa configuration (127.0.0.1 par défaut, 0.0.0.0 en replica).
+        // No `--host`: the server reads `host` from its configuration (127.0.0.1 by default, 0.0.0.0 in replica).
         process.arguments = ["-m", "one.server", "--port", String(port)]
         var environment = ProcessInfo.processInfo.environment
         environment["PYTHONPATH"] = location.engine.path
-        // Python n'écrit jamais dans le bundle : un `.pyc` ajouté après la signature casse le sceau de l'app.
-        // Le serveur transmet son environnement au runner et au serveur de décision, qui en héritent.
+        // Python never writes into the bundle: a `.pyc` added after signing breaks the app's seal.
+        // The server passes its environment to the runner and the decision server, which inherit it.
         environment["PYTHONDONTWRITEBYTECODE"] = "1"
         if let mlxvlmPython = location.mlxvlmPython {
             environment["ODYSSAI_ONE_PYTHON_MLXVLM"] = mlxvlmPython.path
@@ -150,7 +150,7 @@ public final class EngineProcess {
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = FileHandle.nullDevice
 
-        // Le tube est lu en continu : sans lecteur il finirait plein et bloquerait le serveur.
+        // The pipe is read continuously: without a reader it would fill up and block the server.
         let stderr = Pipe()
         process.standardError = stderr
         stderr.fileHandleForReading.readabilityHandler = { [weak self] handle in
@@ -217,7 +217,7 @@ public final class EngineProcess {
         }
     }
 
-    // MARK: - Santé
+    // MARK: - Health
 
     private func startProbing(generation gen: Int) {
         probeTask?.cancel()

@@ -1,7 +1,7 @@
-"""Compteur de jetons du noeud : depuis le dernier chargement de modele, et total depuis toujours.
+"""Node token counter: since the last model load, and all-time total.
 
-Le total (`odo`) vit dans un fichier a cote de la configuration : il survit aux rechargements, aux
-redemarrages et aux mises a jour. Bibliotheque standard.
+The total (`odo`) lives in a file next to the configuration: it survives reloads,
+restarts and updates. Standard library.
 """
 
 from __future__ import annotations
@@ -15,14 +15,14 @@ FILE_NAME = "tokens.json"
 
 
 def _count(value) -> int:
-    """Un nombre de jetons lu d'un evenement ou d'un fichier : entier positif, sinon 0."""
+    """A token count read from an event or a file: positive integer, otherwise 0."""
     if isinstance(value, bool) or not isinstance(value, (int, float)) or value < 0:
         return 0
     return int(value)
 
 
 class TokenMeter:
-    """Jetons entres (`in`) et sortis (`out`). `path` None : rien n'est lu ni ecrit sur disque."""
+    """Tokens in (`in`) and out (`out`). `path` None: nothing is read from or written to disk."""
 
     def __init__(self, path: Path | None = None):
         self.path = path
@@ -39,15 +39,15 @@ class TokenMeter:
         except FileNotFoundError:
             return {"in": 0, "out": 0}
         except (OSError, ValueError, KeyError, TypeError):
-            # Fichier illisible : mis de cote plutot qu'ecrase, le total repart de zero.
+            # Unreadable file: set aside rather than overwritten, the total restarts from zero.
             try:
-                os.replace(self.path, self.path.with_suffix(".json.illisible"))
+                os.replace(self.path, self.path.with_suffix(".json.unreadable"))
             except OSError:
                 pass
             return {"in": 0, "out": 0}
 
     def _write(self) -> None:
-        """Ecrit le total, par fichier temporaire puis remplacement. Appele sous `_lock`."""
+        """Writes the total, via a temporary file then replacement. Called under `_lock`."""
         if self.path is None:
             return
         tmp = self.path.with_suffix(".json.tmp")
@@ -56,7 +56,7 @@ class TokenMeter:
             tmp.write_text(json.dumps(self._odo), encoding="utf-8")
             os.replace(tmp, self.path)
         except OSError:
-            # Disque plein ou dossier en lecture seule : le compteur en memoire reste juste.
+            # Disk full or read-only folder: the in-memory counter stays accurate.
             pass
 
     def add(self, tokens_in=0, tokens_out=0) -> None:
@@ -70,16 +70,16 @@ class TokenMeter:
             self._write()
 
     def count_done(self, event: dict) -> None:
-        """Compte l'evenement `done` d'un runner : `prompt_tokens` entres, `ntoks` sortis."""
+        """Counts a runner's `done` event: `prompt_tokens` in, `ntoks` out."""
         self.add(event.get("prompt_tokens"), event.get("ntoks"))
 
     def count_usage(self, usage) -> None:
-        """Compte le bloc `usage` d'une reponse de decision (`input_tokens`, `output_tokens`)."""
+        """Counts the `usage` block of a decision response (`input_tokens`, `output_tokens`)."""
         if isinstance(usage, dict):
             self.add(usage.get("input_tokens"), usage.get("output_tokens"))
 
     def reset_load(self) -> None:
-        """Un modele vient d'etre charge : le compteur « depuis le chargement » repart de zero."""
+        """A model has just been loaded: the "since load" counter restarts from zero."""
         with self._lock:
             self._load = {"in": 0, "out": 0}
 

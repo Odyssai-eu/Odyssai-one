@@ -1,9 +1,10 @@
-"""Cote replica de la synchronisation : lire le manifeste d'un master, recevoir le modele.
+"""Replica side of synchronization: read a master's manifest, receive the model.
 
-Le master sert un modele (`sync_master.py`, routes `/cluster/model/*` signees). Ce module le recoit : il lit
-le manifeste, puis confie les fichiers au moteur de `download.py` (reprise, empreintes, disque, annulation),
-en signant chaque requete avec le secret de grappe. Bibliotheque standard seule. Aucun reseau ailleurs que
-vers le master appele.
+The master serves a model (`sync_master.py`, signed `/cluster/model/*` routes). This module receives it: it
+reads
+the manifest, then hands the files to the engine in `download.py` (resume, fingerprints, disk, cancellation),
+signing each request with the cluster secret. Standard library only. No network anywhere other than
+to the master being called.
 """
 
 from __future__ import annotations
@@ -23,23 +24,23 @@ from one import sync_master
 from one.cluster_auth import signed_request
 from one.download import Downloads, NotEnoughDisk
 
-# Nouvelles tentatives sur coupure reseau, par fichier (en plus de la tentative initiale).
+# Retries on network drop, per file (in addition to the initial attempt).
 RETRIES = 5
-# Plafond de taille d'un manifeste.
+# Size cap for a manifest.
 MAX_MANIFEST = 5 * 1024 * 1024
 _HEX64 = re.compile(r"[0-9a-fA-F]{64}")
-# `hote:port` ou `[adresse IPv6]:port`, tel que le serveur le construit.
+# `host:port` or `[IPv6 address]:port`, as the server builds it.
 _MASTER_RE = re.compile(r"(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.\-]+):[0-9]{1,5}")
 
 IDLE: dict[str, Any] = {"id": None, "state": "idle", "bytes_done": 0, "bytes_total": 0, "error": None}
 
 
 class SyncError(Exception):
-    """Synchronisation impossible : manifeste invalide, master injoignable ou refusant. Renvoyee en 502."""
+    """Synchronization impossible: invalid manifest, master unreachable or refusing. Returned as 502."""
 
 
 def _safe_rel(path: object, max_segments: int | None = None) -> bool:
-    """Chemin relatif sur, avec `/`. Pas de `..`, pas de segment vide, pas de `\\`, pas de chemin absolu."""
+    """Safe relative path, with `/`. No `..`, no empty segment, no `\\`, no absolute path."""
     if not isinstance(path, str) or not path or "\\" in path or "\0" in path or path.startswith("/"):
         return False
     segments = path.split("/")
@@ -52,60 +53,60 @@ def _safe_rel(path: object, max_segments: int | None = None) -> bool:
 
 
 def valid_model_id(model_id: object) -> bool:
-    """Identifiant de modele : chemin relatif sur d'au plus deux segments (`dossier` ou `editeur/dossier`)."""
+    """Model identifier: safe relative path of at most two segments (`folder` or `publisher/folder`)."""
     return _safe_rel(model_id, 2)
 
 
 def _checked_manifest(data: object, model_id: str) -> dict:
     if not isinstance(data, dict) or data.get("id") != model_id:
-        raise SyncError("manifeste : identifiant différent de celui demandé")
+        raise SyncError("manifest: identifier differs from the one requested")
     files = data.get("files")
     if not isinstance(files, list) or not files:
-        raise SyncError("manifeste : liste de fichiers vide ou absente")
+        raise SyncError("manifest: file list empty or missing")
     seen: set[str] = set()
     checked: list[dict] = []
     for item in files:
         if not isinstance(item, dict):
-            raise SyncError("manifeste : entrée de fichier invalide")
+            raise SyncError("manifest: invalid file entry")
         path, size, digest = item.get("path"), item.get("size"), item.get("sha256")
         if not _safe_rel(path):
-            raise SyncError(f"manifeste : chemin refusé : {path!r}")
+            raise SyncError(f"manifest: rejected path: {path!r}")
         if path in seen:
-            raise SyncError(f"manifeste : chemin en double : {path}")
+            raise SyncError(f"manifest: duplicate path: {path}")
         if type(size) is not int or size < 0:
-            raise SyncError(f"manifeste : taille invalide pour {path}")
+            raise SyncError(f"manifest: invalid size for {path}")
         if not isinstance(digest, str) or _HEX64.fullmatch(digest) is None:
-            raise SyncError(f"manifeste : sha256 invalide pour {path}")
+            raise SyncError(f"manifest: invalid sha256 for {path}")
         seen.add(path)
         checked.append({"path": path, "size": size, "sha256": digest.lower()})
     return {"id": model_id, "files": checked, "total_bytes": sum(item["size"] for item in checked)}
 
 
 def fetch_manifest(master: str, secret: str, model_id: str, timeout_s: float = 10) -> dict:
-    """Manifeste de `model_id` sur le master `hote:port`, requete signee. Leve `SyncError` si invalide."""
+    """Manifest of `model_id` on the master `host:port`, signed request. Raises `SyncError` if invalid."""
     if not valid_model_id(model_id):
-        raise SyncError(f"identifiant de modèle invalide : {model_id!r}")
+        raise SyncError(f"invalid model identifier: {model_id!r}")
     if _MASTER_RE.fullmatch(master) is None:
-        raise SyncError("master : forme hôte:port attendue")
+        raise SyncError("master: host:port form expected")
     url = f"http://{master}/cluster/model/manifest?id={quote(model_id, safe='')}"
     try:
         with urllib.request.urlopen(signed_request(secret, "GET", url), timeout=timeout_s) as resp:
             raw = resp.read(MAX_MANIFEST + 1)
     except urllib.error.HTTPError as err:
-        raise SyncError(f"manifeste refusé par le master (HTTP {err.code})") from None
+        raise SyncError(f"manifest refused by the master (HTTP {err.code})") from None
     except (OSError, http.client.HTTPException) as err:
-        raise SyncError(f"master injoignable : {err}") from None
+        raise SyncError(f"master unreachable: {err}") from None
     if len(raw) > MAX_MANIFEST:
-        raise SyncError("manifeste trop gros")
+        raise SyncError("manifest too large")
     try:
         data = json.loads(raw.decode("utf-8"))
     except ValueError:
-        raise SyncError("manifeste illisible") from None
+        raise SyncError("unreadable manifest") from None
     return _checked_manifest(data, model_id)
 
 
 def entry_from_manifest(manifest: dict) -> dict:
-    """Entree au format de `Downloads` (id, files, size_bytes) a partir d'un manifeste verifie."""
+    """Entry in the `Downloads` format (id, files, size_bytes) from a verified manifest."""
     return {
         "id": manifest["id"],
         "files": [dict(item) for item in manifest["files"]],
@@ -114,12 +115,12 @@ def entry_from_manifest(manifest: dict) -> dict:
 
 
 def _nothing_extra(folder: Path, entry: dict) -> bool:
-    """Vrai si `folder` ne contient que les fichiers du manifeste. Listage seul : rien n'est lu ni hache."""
+    """True if `folder` contains only the manifest's files. Listing only: nothing is read or hashed."""
     return set(sync_master.model_files(folder)) == {item["path"] for item in entry["files"]}
 
 
 def _signed_opener(secret: str) -> Callable[[str, dict, float], Any]:
-    """Ouverture des requetes de fichier : chaque requete est signee au moment de l'envoi."""
+    """Opening file requests: each request is signed at send time."""
 
     def open_url(url: str, headers: dict, timeout: float) -> Any:
         request = signed_request(secret, "GET", url)
@@ -131,7 +132,8 @@ def _signed_opener(secret: str) -> Callable[[str, dict, float], Any]:
 
 
 class Puller:
-    """Recoit un modele du master. Un `pull` a la fois ; le transfert passe par `downloads` (partage)."""
+    """Receives a model from the master. One `pull` at a time; the transfer goes through `downloads`
+    (shared)."""
 
     def __init__(self, downloads: Downloads, secret: Callable[[], str | None]):
         self.downloads = downloads
@@ -139,7 +141,8 @@ class Puller:
         self._pull_lock = threading.Lock()
         self._state_lock = threading.Lock()
         self._model_id: str | None = None
-        # Vrai : etat tire de `downloads`. Faux : le dernier `pull` a conclu sans transfert (a jour, refus).
+        # True: state taken from `downloads`. False: the last `pull` concluded without a transfer (up to date,
+        # refused).
         self._from_downloads = False
         self._own: dict[str, Any] = dict(IDLE)
 
@@ -155,22 +158,22 @@ class Puller:
         return own
 
     def pull(self, master: str, model_id: str) -> dict:
-        """Recoit `model_id` du master `hote:port`. Rend l'etat ; la verification et le transfert tournent en
-        arriere-plan (`verifying`, puis `running` ou `done`). Aucun fichier n'est hache ici.
+        """Receives `model_id` from the master `host:port`. Returns the state; checks and transfer run in
+        the background (`verifying`, then `running` or `done`). No file is hashed here.
 
-        Leve `SyncError` (sans secret, manifeste invalide, master injoignable) et `DownloadBusy`.
-        Disque insuffisant : etat `error` avec `error == "not_enough_disk"`, rien n'est cree.
+        Raises `SyncError` (no secret, invalid manifest, master unreachable) and `DownloadBusy`.
+        Insufficient disk: `error` state with `error == "not_enough_disk"`, nothing is created.
         """
         secret = self._secret()
         if not secret:
-            raise SyncError("aucun secret de grappe : appairage requis")
+            raise SyncError("no cluster secret: pairing required")
         if _MASTER_RE.fullmatch(master) is None:
-            raise SyncError("master : forme hôte:port attendue")
+            raise SyncError("master: expected host:port form")
         with self._pull_lock:
             manifest = fetch_manifest(master, secret, model_id)
             entry = entry_from_manifest(manifest)
             folder = self.downloads.models_dir / model_id
-            # Dossier installe : `Downloads` verifie ses fichiers dans le thread et reutilise les identiques.
+            # Installed folder: `Downloads` verifies its files in the thread and reuses identical ones.
             reuse = folder if folder.is_dir() and not folder.is_symlink() else None
             reuse_only = reuse is not None and _nothing_extra(folder, entry)
             origin = {
@@ -200,7 +203,7 @@ class Puller:
         return self.state()
 
     def _refuse_disk(self, model_id: str, entry: dict) -> dict:
-        """Etat d'un `pull` refuse avant tout transfert : disque insuffisant."""
+        """State of a `pull` refused before any transfer: insufficient disk."""
         with self._state_lock:
             self._model_id, self._from_downloads = model_id, False
             self._own = {

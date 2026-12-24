@@ -1,4 +1,4 @@
-"""Le runner mlx-lm charge un modele qui apporte son architecture (`model_file`), sans poids reels."""
+"""The mlx-lm runner loads a model that brings its own architecture (`model_file`), without real weights."""
 
 import importlib.util
 import json
@@ -33,7 +33,7 @@ def runner():
     spec = importlib.util.spec_from_file_location("vendor_runner_model_file", RUNNER)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
-    # Lance comme script, le runner trouve ses modules voisins (loop_detect) dans son dossier.
+    # Run as a script, the runner finds its neighboring modules (loop_detect) in its folder.
     sys.path.insert(0, str(RUNNER.parent))
     try:
         spec.loader.exec_module(module)

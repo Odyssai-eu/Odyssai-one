@@ -1,7 +1,7 @@
-"""Autoload : le modele charge est retenu dans la configuration, et recharge au demarrage si activé.
+"""Autoload: the loaded model is kept in the configuration, and reloaded at startup if enabled.
 
-Faux runner comme dans `test_models.py` (mode dans `mode.txt`). `config_path` est dans `tmp_path`.
-Aucun test ne charge un vrai modele ni n'ecrit hors de `tmp_path`. Chaque moteur est arrete a la fin.
+Fake runner as in `test_models.py` (mode in `mode.txt`). `config_path` is in `tmp_path`.
+No test loads a real model or writes outside `tmp_path`. Each engine is stopped at the end.
 """
 
 import http.client
@@ -29,7 +29,7 @@ CONFIG_TEXT = json.dumps({"model_type": "qwen3", "quantization": {"group_size": 
 
 
 def model(folder: Path, mode: str = "gen") -> Path:
-    """Dossier de modele factice ; `mode` dit au faux runner comment se comporter."""
+    """Fake model folder; `mode` tells the fake runner how to behave."""
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "config.json").write_text(CONFIG_TEXT, encoding="utf-8")
     (folder / "model.safetensors").write_bytes(b"x" * 100)
@@ -43,7 +43,7 @@ def factory(path: str) -> Runner:
 
 
 def call(base: str, method: str, path: str, payload=None) -> tuple[int, str, str]:
-    """Requete HTTP reelle, corps lu en entier. Rend (statut, type, corps)."""
+    """Real HTTP request, body read in full. Returns (status, type, body)."""
     parts = urlsplit(base)
     conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=TIMEOUT)
     try:
@@ -73,7 +73,7 @@ def config_path(tmp_path) -> Path:
 
 @pytest.fixture
 def engines():
-    """Fabrique de moteurs sur le faux runner. Chacun est arrete a la fin du test."""
+    """Engine factory on the fake runner. Each one is stopped at the end of the test."""
     made: list[Engine] = []
 
     def build(config: Config, config_path: Path | None = None, ram: int = BIG_RAM) -> Engine:
@@ -92,7 +92,7 @@ def engines():
         engine.shutdown()
 
 
-# --- demarrage -------------------------------------------------------------------------------
+# --- startup ---------------------------------------------------------------------------------
 
 
 def test_autoload_on_loads_the_saved_model_at_startup(engines, serve, root):
@@ -150,7 +150,7 @@ def test_too_large_model_at_startup_is_an_error_and_keeps_the_saved_model(engine
     assert cfgmod.load(config_path).model == "gros"
 
 
-# --- persistance -----------------------------------------------------------------------------
+# --- persistence -----------------------------------------------------------------------------
 
 
 def test_successful_load_is_saved(engines, root, config_path):
@@ -218,11 +218,11 @@ def test_without_config_path_nothing_is_written(engines, root, tmp_path, monkeyp
 
 
 def test_get_config_hides_the_secrets(engines, serve, root, config_path):
-    cfg = Config(models_dir=root, api_key="cle-test-api", cluster_secret="secret-test-grappe", model="qwen")
+    cfg = Config(models_dir=root, api_key="test-api-key", cluster_secret="test-cluster-secret", model="qwen")
     base = serve(engines(cfg, config_path=config_path))
     status, _, raw = call(base, "GET", "/admin/config")
     assert status == 200
-    assert "cle-test-api" not in raw and "secret-test-grappe" not in raw
+    assert "test-api-key" not in raw and "test-cluster-secret" not in raw
     obj = json.loads(raw)
     assert "api_key" not in obj and "cluster_secret" not in obj
     assert {"autoload", "model", "mode", "port", "host", "models_dir"} <= set(obj)
@@ -267,7 +267,7 @@ def test_config_is_refused_outside_loopback(engines, serve, root, monkeypatch):
     assert engine.config.autoload is False
 
 
-# --- main : le serveur demarre meme si le modele a disparu ---------------------------------
+# --- main: the server starts even if the model has disappeared ---------------------------------
 
 
 def free_port() -> int:
@@ -312,7 +312,7 @@ def test_main_starts_when_the_saved_model_is_gone(tmp_path):
                 healthy = js(base, "GET", "/health")[0] == 200
             except OSError:
                 time.sleep(0.05)
-        assert healthy, f"serveur non demarre : {proc.poll()}"
+        assert healthy, f"server not started: {proc.poll()}"
         status, obj = js(base, "GET", "/admin/state")
         assert status == 200
         assert obj["runner"] == "absent"

@@ -2,8 +2,8 @@ import Foundation
 import Testing
 import OneKit
 
-/// Faux serveur : un `python3` lancé par le test, qui parle le protocole /admin/*.
-/// `stop()` le tue ; chaque test l'arrête dans un `defer`.
+/// Fake server: a `python3` launched by the test, which speaks the /admin/* protocol.
+/// `stop()` kills it; each test stops it in a `defer`.
 private final class TestServer {
     static let script = #"""
     import http.server, json, sys, urllib.parse
@@ -24,7 +24,7 @@ private final class TestServer {
                 status, payload = 200, {"events": [
                     {"seq": 1001, "ts": 1.0, "kind": "start", "detail": {}},
                     {"seq": 1002, "kind": "incomplet"},
-                    {"seq": 1003, "ts": 3.0, "kind": "stop", "detail": {"x": {"imbrique": 1}}},
+                    {"seq": 1003, "ts": 3.0, "kind": "stop", "detail": {"x": {"nested": 1}}},
                 ]}
             elif url.path == "/admin/activity":
                 status, payload = 200, {"events": [
@@ -63,7 +63,7 @@ private final class TestServer {
         try process.run()
     }
 
-    /// Lance le serveur sur `port` et attend qu'il réponde (au plus 5 s).
+    /// Starts the server on `port` and waits for it to respond (at most 5 s).
     static func started(port: Int) async throws -> TestServer {
         let server = try TestServer(port: port)
         let probe = EngineClient(baseURL: server.baseURL, timeout: 1)
@@ -81,7 +81,7 @@ private final class TestServer {
         guard process.isRunning else {
             return
         }
-        // Pas de waitUntilExit : appelé depuis un test @MainActor, il bloquerait le thread principal.
+        // No waitUntilExit: called from a @MainActor test, it would block the main thread.
         process.terminate()
     }
 
@@ -95,7 +95,7 @@ private enum TestError: Error {
     case serverNotReady
 }
 
-/// Port libre, demandé à Python (bind sur le port 0), puis rendu.
+/// Free port, requested from Python (bind on port 0), then released.
 private func freePort() throws -> Int {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
@@ -106,7 +106,7 @@ private func freePort() throws -> Int {
     let output = Pipe()
     process.standardOutput = output
     try process.run()
-    // Pas de waitUntilExit : appelé depuis un test @MainActor, il bloquerait le thread principal.
+    // No waitUntilExit: called from a @MainActor test, it would block the main thread.
     let data = output.fileHandleForReading.readDataToEndOfFile()
     guard let port = Int(String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)) else {
         throw TestError.noPort
@@ -114,9 +114,9 @@ private func freePort() throws -> Int {
     return port
 }
 
-@Suite("EngineClient contre un serveur local", .serialized)
+@Suite("EngineClient against a local server", .serialized)
 struct EngineClientTests {
-    @Test("state() décode la réponse")
+    @Test("state() decodes the response")
     func stateDecodes() async throws {
         let server = try await TestServer.started(port: try freePort())
         defer { server.stop() }
@@ -126,7 +126,7 @@ struct EngineClientTests {
         #expect(state.role == "replica")
     }
 
-    @Test("activity(since:) envoie since et décode les événements")
+    @Test("activity(since:) sends since and decodes the events")
     func activityDecodesAndSendsSince() async throws {
         let server = try await TestServer.started(port: try freePort())
         defer { server.stop() }
@@ -136,7 +136,7 @@ struct EngineClientTests {
         ])
     }
 
-    @Test("un événement mal formé est écarté, les autres sont gardés")
+    @Test("a malformed event is skipped, the others are kept")
     func malformedEventSkipped() async throws {
         let server = try await TestServer.started(port: try freePort())
         defer { server.stop() }
@@ -145,16 +145,16 @@ struct EngineClientTests {
         #expect(events[1].detail == ["x": .null])
     }
 
-    @Test("statut 500 avec corps d'erreur : EngineClientError.http avec le message")
+    @Test("500 status with error body: EngineClientError.http with the message")
     func httpErrorCarriesMessage() async throws {
         let server = try await TestServer.started(port: try freePort())
         defer { server.stop() }
         do {
             _ = try await EngineClient(baseURL: server.baseURL).get("/admin/boom")
-            Issue.record("une erreur HTTP était attendue")
+            Issue.record("an HTTP error was expected")
         } catch let error as EngineClientError {
             guard case .http(let status, let type, let message, _) = error else {
-                Issue.record("EngineClientError.http attendu")
+                Issue.record("EngineClientError.http expected")
                 return
             }
             #expect(status == 500)
@@ -163,16 +163,16 @@ struct EngineClientTests {
         }
     }
 
-    @Test("statut 404 : message d'erreur du corps conservé")
+    @Test("404 status: error message from the body preserved")
     func notFoundMessage() async throws {
         let server = try await TestServer.started(port: try freePort())
         defer { server.stop() }
         do {
             _ = try await EngineClient(baseURL: server.baseURL).get("/admin/absent")
-            Issue.record("une erreur HTTP était attendue")
+            Issue.record("an HTTP error was expected")
         } catch let error as EngineClientError {
             guard case .http(let status, let type, let message, _) = error else {
-                Issue.record("EngineClientError.http attendu")
+                Issue.record("EngineClientError.http expected")
                 return
             }
             #expect(status == 404)
@@ -181,7 +181,7 @@ struct EngineClientTests {
         }
     }
 
-    @Test("serveur absent : erreur de transport relancée")
+    @Test("absent server: transport error rethrown")
     func absentServerIsTransportError() async throws {
         let client = EngineClient(baseURL: URL(string: "http://127.0.0.1:\(try freePort())")!, timeout: 1)
         await #expect(throws: URLError.self) {
@@ -204,7 +204,7 @@ struct DashboardModelTests {
         return true
     }
 
-    @Test("injoignable quand le serveur s'arrête, rétabli quand il revient, activité sans doublon")
+    @Test("unreachable when the server stops, restored when it returns, activity without duplicates")
     func followsServerLifecycle() async throws {
         let port = try freePort()
         let first = try await TestServer.started(port: port)

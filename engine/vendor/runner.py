@@ -96,15 +96,15 @@ except Exception:
 # ──────────────────────────────────────────────────────────────────────────────
 import threading
 
-# Prefix-cache par snapshot pour les caches NON-trimmables (V4 PoolingCache).
-# Defaut ON : le tour-2 pendait parce que le snapshot capturait des arrays
-# ENCORE LAZY (l'etat poole de PoolingCache n'est PAS ancetre des logits
-# courants, donc mx.eval(logits) ne le materialisait pas) — au tour suivant,
-# restaurer puis forward ces arrays re-executait le graphe de collectives
-# distribues du tour precedent HORS lockstep -> deadlock. Corrige :
-# _manual_prefill force desormais l'eval de l'ETAT COMPLET du cache (voir
-# _cache_state_arrays), le snapshot est donc inerte. RUNNER_SNAP_CACHE=0 pour
-# desactiver (repli au re-prefill integral).
+# Per-snapshot prefix cache for NON-trimmable caches (V4 PoolingCache).
+# Default ON: turn 2 hung because the snapshot captured arrays
+# STILL LAZY (the pooled state of PoolingCache is NOT an ancestor of the current
+# logits, so mx.eval(logits) did not materialize it) — on the next turn,
+# restoring then forwarding these arrays re-executed the previous turn's
+# distributed collectives graph OUT OF lockstep -> deadlock. Fixed:
+# _manual_prefill now forces the eval of the FULL cache state (see
+# _cache_state_arrays), so the snapshot is inert. RUNNER_SNAP_CACHE=0 to
+# disable (fallback to full re-prefill).
 _SNAP_CACHE_ENABLED = os.environ.get("RUNNER_SNAP_CACHE", "1") == "1"
 
 _session_store: dict[str, dict] = {}
@@ -251,7 +251,7 @@ def make_no_repeat_ngram_processor(ngram_size: int):
     presence / frequency penalties but not this — and those penalties are the
     wrong tool for M3's failure mode: they soft-discount individual *tokens*
     seen in the last N positions, whereas M3 recycles whole *clauses* verbatim
-    ("équations fondamentales régissant fonctionnement système" ~10x in one
+    ("fundamental equations governing system operation" ~10x in one
     Bruit-Blanc run). Banning the n-gram kills the clause loop surgically
     without touching legitimate reuse of common short words. See OdyssAI-X#53.
 
@@ -350,7 +350,7 @@ def make_eos_guard_processors(stop_ids):
     recently-seen content tokens, so when a *thematic* word (the Bruit-Blanc
     "fréquence", recurring 4x) is pushed below the stop token, the model emits
     EOS mid-sentence and the ending is cut. The historical fix was to hand-tune
-    the penalty down to 1.05 — a magic number "calibré à fréquence" that couples
+    the penalty down to 1.05 — a magic number "calibrated to frequency" that couples
     two concerns which should be independent.
 
     This is the parameter-free decoupling. Returns (snapshot, clamp), two
@@ -730,14 +730,14 @@ def _truncatable_cache(cache) -> bool:
 
 
 def _snap_cache(cache) -> list:
-    """O(1) snapshot de l'etat d'un prompt cache — refs `vars()` par couche.
+    """O(1) snapshot of a prompt cache's state — `vars()` refs per layer.
 
-    Voir _own_state : ce que la generation reecrit sur place est detenu par le
-    snapshot, qui reste l'etat exact du moment. C'est le pattern prouve du
-    rollback spec-decode (dv_c2, saga DSpark) applique au serving : il donne
-    un prefix-cache aux modeles dont le cache n'est PAS trimmable (V4
-    PoolingCache/CacheList) — au tour suivant on RESTAURE au lieu de
-    rembobiner."""
+    See _own_state: whatever generation rewrites in place is held by the
+    snapshot, which remains the exact state at that moment. This is the proven
+    spec-decode rollback pattern (dv_c2, DSpark saga) applied to serving: it gives
+    a prefix cache to models whose cache is NOT trimmable (V4
+    PoolingCache/CacheList) — on the next turn we RESTORE instead of
+    rewinding."""
     out = []
     for c in cache:
         if _CacheListCls is not None and isinstance(c, _CacheListCls):
@@ -784,18 +784,18 @@ def _own_state(cache_layer, state: dict) -> dict:
 
 
 def _restore_from_snap(template_cache, snap) -> list:
-    """Reconstruit une liste de caches NEUFS depuis un snapshot.
+    """Rebuilds a list of FRESH caches from a snapshot.
 
-    `template_cache` (le cache vivant stocke avec la session) fournit les
-    CLASSES par couche ; le snapshot fournit l'etat. Les objets retournes
-    sont frais : la generation les mute sans toucher ni au snapshot ni au
-    cache stocke — le snapshot est donc reutilisable a chaque tour."""
-    # Les attributs poses PAR INSTANCE par _pin_cache_values (#1662) ne doivent
-    # PAS etre recopies : `update_and_fetch`/`advance` y sont des closures liees
-    # a l'ANCIEN objet — un cache restaure ecrirait alors dans le cache du tour
-    # precedent (qui contient deja la reponse du tour 1). Vu 2026-09-10 sur
-    # deepseek_v41 (RotatingKVCache + masque tableau -> broadcast error au tour
-    # 2) ; silencieux mais faux avec un masque "causal". On filtre puis on re-pin.
+    `template_cache` (the live cache stored with the session) provides the
+    CLASSES per layer; the snapshot provides the state. The returned objects
+    are fresh: generation mutates them without touching either the snapshot or
+    the stored cache — so the snapshot is reusable on every turn."""
+    # Attributes set PER INSTANCE by _pin_cache_values (#1662) must NOT
+    # be copied over: `update_and_fetch`/`advance` there are closures bound
+    # to the OLD object — a restored cache would then write into the previous
+    # turn's cache (which already contains turn 1's reply). Seen 2026-09-10 on
+    # deepseek_v41 (RotatingKVCache + array mask -> broadcast error on turn
+    # 2); silent but wrong with a "causal" mask. We filter then re-pin.
     _skip = ("update_and_fetch", "advance", "_oxpin", "_oxpin_adv")
     fresh = []
     for c, (kind, st) in zip(template_cache, snap):
@@ -821,22 +821,22 @@ def _restore_from_snap(template_cache, snap) -> list:
 
 
 def _cache_state_arrays(cache) -> list:
-    """Aplatit tout mx.array vivant d'un prompt cache, couche par couche et
-    sous-cache de CacheList compris.
+    """Flatten every live mx.array of a prompt cache, layer by layer and
+    including sub-caches of CacheList.
 
-    But : forcer l'eval de l'ETAT COMPLET du cache apres un prefill, pas
-    seulement les logits. Un array de cache laisse LAZY porte le graphe des
-    collectives distribues (recv/send/all_gather) du forward courant ; si on le
-    snapshotte puis qu'on le reutilise au tour suivant, son eval re-declenche
-    ces collectives HORS lockstep -> deadlock. En particulier l'etat POOLE de
-    PoolingCache (V4) n'est PAS ancetre des logits courants, donc mx.eval(logits)
-    seul le laisse lazy — d'ou le hang du tour 2. On materialise tout ici."""
+    Purpose: force the eval of the COMPLETE cache STATE after a prefill, not
+    just the logits. A cache array left LAZY carries the graph of the
+    distributed collectives (recv/send/all_gather) of the current forward; if we
+    snapshot it then reuse it on the next turn, its eval re-triggers
+    those collectives OUTSIDE lockstep -> deadlock. In particular the POOLED state of
+    PoolingCache (V4) is NOT an ancestor of the current logits, so mx.eval(logits)
+    alone leaves it lazy — hence the turn-2 hang. We materialize everything here."""
     import mlx.core as _mx  # local — module-level import may be aliased
     out: list = []
 
     def _pull(c) -> None:
         got = False
-        st = getattr(c, "state", None)   # contrat mlx-lm : arrays (possiblement niches)
+        st = getattr(c, "state", None)   # mlx-lm contract: arrays (possibly nested)
         if st is not None:
             stack = [st]
             while stack:
@@ -847,7 +847,7 @@ def _cache_state_arrays(cache) -> list:
                     stack.extend(x)
                 elif isinstance(x, dict):
                     stack.extend(x.values())
-        if not got:                      # repli : scan brut du __dict__
+        if not got:                      # fallback: raw scan of __dict__
             try:
                 for v in vars(c).values():
                     if isinstance(v, _mx.array):
@@ -865,17 +865,17 @@ def _cache_state_arrays(cache) -> list:
 
 
 def _manual_prefill(model, cache, tokens: list[int], chunk: int = 2048) -> None:
-    """Prefill explicite de `tokens` dans `cache`, par chunks evalues.
+    """Explicit prefill of `tokens` into `cache`, in evaluated chunks.
 
-    Reproduit ce que stream_generate fait en interne, mais SOUS NOTRE
-    CONTROLE pour pouvoir snapshotter l'etat exactement en fin de prompt.
-    L'eval par chunk borne la memoire ET sert de lockstep distribue (tous
-    les rangs executent ce meme code sur les memes tokens).
+    Reproduces what stream_generate does internally, but UNDER OUR
+    CONTROL so we can snapshot the state exactly at the end of the prompt.
+    Per-chunk eval bounds memory AND serves as distributed lockstep (all
+    ranks run this same code on the same tokens).
 
-    Eval-isolation (corrige le hang du tour-2, cf _cache_state_arrays) : on
-    materialise logits ET l'etat complet du cache a chaque chunk — sinon l'etat
-    poole reste lazy et son graphe de collectives est rejoue hors lockstep au
-    tour suivant."""
+    Eval-isolation (fixes the turn-2 hang, cf _cache_state_arrays): we
+    materialize logits AND the complete cache state at each chunk — otherwise the
+    pooled state stays lazy and its collectives graph is replayed outside lockstep on
+    the next turn."""
     for i in range(0, len(tokens), chunk):
         seg = mx.array(tokens[i:i + chunk], dtype=mx.uint32)[None]
         logits = model(seg, cache=cache)
@@ -1230,12 +1230,12 @@ def _session_lookup(session_id: str, model_id: str, prompt_tokens: list[int]):
             # The stored tokens went further than what the new prompt agrees
             # with — must rewind. Only safe for plain/quantized KVCache.
             if not _truncatable_cache(cache):
-                # Fallback V4-class : le cache vivant ne se rembobine pas,
-                # mais si un snapshot fin-de-prompt existe et que ses tokens
-                # sont un PREFIXE STRICT du nouveau prompt (garanti quand la
-                # conversation etend l'historique : le prompt du tour N est
-                # prefixe du tour N+1 par determinisme du template), on
-                # restaure des objets frais depuis le snapshot — zero rewind.
+                # V4-class fallback: the live cache cannot rewind, but if an
+                # end-of-prompt snapshot exists and its tokens are a STRICT
+                # PREFIX of the new prompt (guaranteed when the conversation
+                # extends the history: turn N's prompt is a prefix of turn
+                # N+1's by template determinism), we restore fresh objects
+                # from the snapshot — zero rewind.
                 snap = entry.get("snap") if _SNAP_CACHE_ENABLED else None
                 snap_tokens = entry.get("snap_tokens")
                 if snap and snap_tokens:
@@ -1256,9 +1256,9 @@ def _session_lookup(session_id: str, model_id: str, prompt_tokens: list[int]):
 
 
 def _spec_session_get(session_id: str, model_id: str):
-    """Hook A (spec+snap) : entree session brute pour le chemin spec.
-    Chaque rang tient SA copie (SPMD) ; la coherence inter-rangs est garantie
-    par la barriere all_sum du generateur, pas ici."""
+    """Hook A (spec+snap): raw session entry for the spec path.
+    Each rank holds ITS copy (SPMD); cross-rank consistency is guaranteed
+    by the generator's all_sum barrier, not here."""
     if not session_id:
         return None
     with _session_lock:
@@ -1280,9 +1280,9 @@ def _spec_session_get(session_id: str, model_id: str):
 
 def _spec_session_put(session_id: str, model_id: str, cache, tokens,
                       snap, snap_tokens, spec_ctx=None) -> None:
-    """Hook A (spec+snap) : persiste le cache+snapshot du chemin spec dans le
-    MEME store byte-budgete que le chemin plain. `spec_ctx` (rank0 only) =
-    refs (k,v) du CtxCache drafter au point du prompt."""
+    """Hook A (spec+snap): persists the spec path's cache+snapshot into the
+    SAME byte-budgeted store as the plain path. `spec_ctx` (rank0 only) =
+    (k,v) refs of the drafter CtxCache at the prompt point."""
     if not session_id or cache is None:
         return
     with _session_lock:
@@ -1291,12 +1291,12 @@ def _spec_session_put(session_id: str, model_id: str, cache, tokens,
             "tokens": list(tokens),
             "model_id": model_id,
             "last_used": time.time(),
-            # A : le cache spec est deja compte dans la RAM modele (ref vivante,
-            # pas une copie) ; le snapshot ne garde que le KV au point du
-            # prompt. On force bytes=0 pour l'evicteur byte-budget — sinon
-            # _cache_size_bytes surevalue le shard bas (12 couches) et
-            # auto-evince la seule entree des le store (bug servant 05/08).
-            # Le count-cap (_SESSION_MAX) borne toujours le nombre d'entrees.
+            # A: the spec cache is already counted in model RAM (live ref,
+            # not a copy); the snapshot only keeps the KV at the prompt
+            # point. We force bytes=0 for the byte-budget evictor — otherwise
+            # _cache_size_bytes overvalues the low shard (12 layers) and
+            # self-evicts the only entry as soon as it is stored (bug seen 05/08).
+            # The count-cap (_SESSION_MAX) still bounds the number of entries.
             "bytes": 0,
             "snap": snap,
             "snap_tokens": list(snap_tokens) if snap_tokens else None,
@@ -1327,11 +1327,11 @@ def _session_store_after_gen(session_id: str, model_id: str, cache,
             "model_id": model_id,
             "last_used": time.time(),
             "bytes": cache_bytes,
-            # Snapshot fin-de-prompt (modeles non-trimmables, V4) : refs O(1)
-            # vers l'etat du cache AVANT generation. Le tour suivant restaure
-            # ce prefixe garanti au lieu de rembobiner (impossible). Peut
-            # garder en vie ~1 copie des buffers K/V au point du prompt en
-            # plus du cache vivant — assume, c'est le prix du prefix-hit.
+            # End-of-prompt snapshot (non-trimmable models, V4): O(1) refs
+            # to the cache state BEFORE generation. The next turn restores
+            # this guaranteed prefix instead of rewinding (impossible). May
+            # keep ~1 copy of the K/V buffers at the prompt point alive in
+            # addition to the live cache — accepted, that's the price of the prefix-hit.
             "snap": snap,
             "snap_tokens": list(snap_tokens) if snap_tokens else None,
         }
@@ -2469,23 +2469,23 @@ def _build_prompt_cache(model, kv_q8: bool):
 # between flushes — two orders of magnitude under Metal's 499k cap. 0 = off.
 _CACHE_FLUSH_EVERY = int(os.environ.get("RUNNER_CACHE_FLUSH_EVERY", "512") or 0)
 
-# Site-level pin (mlx-lm #1662, methode du PR upstream #1790) : ON par defaut.
+# Site-level pin (mlx-lm #1662, method from upstream PR #1790): ON by default.
 _CACHE_PIN_VALUES = os.environ.get("RUNNER_CACHE_PIN", "1") == "1"
 
 
 def _pin_cache_values(caches) -> int:
-    """Fix #1662 au SITE : les modeles hybrides (glm5_next sites L436/L606)
-    jettent le retour `values` d'`update_and_fetch` (astuce K==V / indexer a
-    values de largeur 0). Rien ne lit jamais cache.values → chaque step
-    re-lie `values = slice_update(ancien, nouveau)` en chaine lazy jamais
-    evaluee — un buffer Metal VIVANT par step par cache. Metal plafonne le
-    NOMBRE de buffers (499000) → crash deterministe a ~45k tokens generes.
+    """Fix #1662 at the SITE: hybrid models (glm5_next sites L436/L606)
+    discard the `values` return of `update_and_fetch` (K==V trick / indexer with
+    values of width 0). Nothing ever reads cache.values → each step
+    re-binds `values = slice_update(old, new)` into a lazy chain never
+    evaluated — one LIVE Metal buffer per step per cache. Metal caps the
+    NUMBER of buffers (499000) → deterministic crash at ~45k generated tokens.
 
-    On wrappe update_and_fetch de chaque cache (descente recursive dans les
-    CacheList) pour programmer mx.async_eval(values) a chaque appel : la
-    chaine est collapsee en continu, cout nul mesure upstream (le drain du
-    graphe mort rend meme le decode plus rapide). Idempotent (_oxpin).
-    Retourne le nombre de caches wrappes.
+    We wrap update_and_fetch of each cache (recursive descent into
+    CacheList) to schedule mx.async_eval(values) on every call: the
+    chain is collapsed continuously, zero cost measured upstream (draining the
+    dead graph even makes decode faster). Idempotent (_oxpin).
+    Returns the number of wrapped caches.
     """
     n = 0
     seen: set = set()
@@ -2509,9 +2509,9 @@ def _pin_cache_values(caches) -> int:
         if callable(getattr(c, "update_and_fetch", None)) and not getattr(c, "_oxpin", False):
             _orig = c.update_and_fetch
 
-            # Signature libre : PoolingCache (dsv4_cache) prend un seul tableau
-            # et rend un tableau, pas un couple (keys, values). Seul un couple
-            # porte la chaine `values` a collapser.
+            # Free signature: PoolingCache (dsv4_cache) takes a single array
+            # and returns an array, not a (keys, values) pair. Only a pair
+            # carries the `values` chain to collapse.
             def _pinned(*_a, _o=_orig, **_kw):
                 _out = _o(*_a, **_kw)
                 if isinstance(_out, tuple) and len(_out) == 2:
@@ -2563,12 +2563,11 @@ def _flush_cache_graph(caches) -> None:
     (transient copies), and ArraysCache.state omits the leaking metadata
     fields entirely (left_padding/lengths — mlx-lm #1332).
     """
-    # Marche RECURSIVE (v2, 2026-08-27 soir) : glm5_next emboite ses vrais
-    # caches (KVCache indexer, ArraysCache SSM, latent MLA) dans des
-    # CacheList (attr `caches` = tuple d'OBJETS cache) — la v1 ne collectait
-    # que les mx.array de premier niveau et n'a draine AUCUNE des chaines
-    # fuyantes (probe 35340f06 morte a ~41.1k, pente inchangee). On descend
-    # dans tout objet a __dict__, cycle-guarded.
+    # RECURSIVE walk (v2, 2026-08-27 evening): glm5_next nests its real
+    # caches (indexer KVCache, SSM ArraysCache, latent MLA) inside
+    # CacheList (attr `caches` = tuple of cache OBJECTS) — v1 only collected
+    # top-level mx.array and drained NONE of the leaking chains (probe 35340f06 died at ~41.1k,
+    # unchanged slope). We descend into any object with __dict__, cycle-guarded.
     arrs, seen, stack = [], set(), list(caches or [])
     while stack:
         o = stack.pop()
@@ -2590,9 +2589,9 @@ def _flush_cache_graph(caches) -> None:
 
 
 def _install_death_reporters():
-    """#68 : nomme la CAUSE de toute sortie du runner. Les morts ~35 min
-    sortent proprement (atexit) sans un mot — signal ? EOF stdin ? On logge
-    le déclencheur AVANT de mourir pour que docker logs porte la réponse."""
+    """#68: names the CAUSE of any runner exit. The ~35 min deaths
+    exit cleanly (atexit) without a word — signal? stdin EOF? We log
+    the trigger BEFORE dying so docker logs carries the answer."""
     import signal as _sig
 
     def _mk(name, signum):
@@ -2620,16 +2619,16 @@ def _install_death_reporters():
 
 @contextlib.contextmanager
 def _cpu_default_device():
-    """Charge les poids avec le device par defaut sur CPU, puis restaure le GPU.
+    """Loads the weights with the default device on CPU, then restores the GPU.
 
-    Les `sanitize` de mlx-lm font parfois de petites ops (Qwen3.5 : moveaxis du
-    conv1d, +1 sur les norms ; DeepSeek : astype) DANS le graphe de chargement.
-    Sur un modele de 300+ GB, le command buffer Metal qui les porte attend les
-    chargements derriere lui et le watchdog tue le process ("Caused GPU Timeout",
-    puis "Ignored (for causing prior/excessive GPU errors)") -- 3/3 sur
-    Nex-N2.5-Pro-Q6h16 (324 GB) le 2026-09-12, meme signature que V4.1 le 10.
-    Construites sur le stream CPU, ces ops sont negligeables et le chargement
-    passe (4/4). La memoire est unifiee : rien a copier pour servir sur GPU.
+    mlx-lm's `sanitize` sometimes does small ops (Qwen3.5: moveaxis of the
+    conv1d, +1 on the norms; DeepSeek: astype) INSIDE the load graph.
+    On a 300+ GB model, the Metal command buffer carrying them waits for the
+    loads behind it and the watchdog kills the process ("Caused GPU Timeout",
+    then "Ignored (for causing prior/excessive GPU errors)") -- 3/3 on
+    Nex-N2.5-Pro-Q6h16 (324 GB) on 2026-09-12, same signature as V4.1 on the 10th.
+    Built on the CPU stream, these ops are negligible and the load
+    succeeds (4/4). Memory is unified: nothing to copy to serve on GPU.
     """
     prev = mx.default_device()
     mx.set_default_device(mx.cpu)
@@ -2680,7 +2679,7 @@ def _warm_import_model_module(repo_path) -> None:
     time then stays None for the whole process — e.g. glm5_next →
     `dsv4_hyper_connection._hc_sinkhorn_collapse_kernel`, which the GPU dispatch
     later calls, raising "'NoneType' object is not callable" mid-generation
-    (GLM-5.3-Flash sur Argo — régression introduite par 1.49.3 le 2026-09-12).
+    (GLM-5.3-Flash on Argo — regression introduced by 1.49.3 on 2026-09-12).
     Importing the model module while the device is GPU builds those kernels
     correctly; the weight load then stays on CPU. Kernel compilation is a tiny
     Metal function, unrelated to the weight command buffer, so this does NOT
@@ -2879,18 +2878,18 @@ def main() -> None:
             log(f"native MTP load failed ({e}) — serving AR only")
             native_mtp = None
 
-    # DSpark speculative distribue (goal drafter, plan P7). Un drafter DSpark
-    # SEPARE (V4DSparkDrafter) charge sur rank0 ; le bloc propose est diffuse
-    # aux servants (all_sum), verify target en lockstep (module spec_dspark,
-    # portage du harnais dv_g PROUVE lossless). Detecte par la config du
-    # drafter qui porte `dspark_block_size`. Contrairement a mlx-lm
-    # stream_generate(draft_model=) (nodes=1 only), ce chemin est multi-rang.
-    #   Detection : size>1 + un draft => TOUJOURS DSpark (le draft mlx-lm est
-    #   nodes=1 only, cf plus haut). Les servants n'ont PAS le dossier drafter
-    #   (seul rank0 l'a) — ils entrent en mode servant sur le seul fait
-    #   size>1+draft, sans lire de config. rank0 charge le drafter ; son ECHEC
-    #   est FATAL (rank0 plain + servants spec = deadlock), donc on laisse
-    #   propager pour faire echouer le load proprement plutot que desync.
+    # Distributed DSpark speculative (goal drafter, plan P7). A SEPARATE DSpark
+    # drafter (V4DSparkDrafter) loaded on rank0; the proposed block is broadcast
+    # to the servers (all_sum), target verify in lockstep (spec_dspark module,
+    # port of the dv_g harness PROVEN lossless). Detected via the drafter
+    # config which carries `dspark_block_size`. Unlike mlx-lm
+    # stream_generate(draft_model=) (nodes=1 only), this path is multi-rank.
+    #   Detection: size>1 + a draft => ALWAYS DSpark (the mlx-lm draft is
+    #   nodes=1 only, cf above). The servers do NOT have the drafter folder
+    #   (only rank0 does) — they enter server mode on the sole fact of
+    #   size>1+draft, without reading any config. rank0 loads the drafter; its
+    #   FAILURE is FATAL (rank0 plain + spec servers = deadlock), so we let it
+    #   propagate to fail the load cleanly rather than desync.
     spec_dspark_ctx = None
     if draft_repo and _draft_is_dspark:
         import spec_dspark
@@ -2947,8 +2946,8 @@ def main() -> None:
     # (no-drafter) load crashes with NameError at bg.next(). Single-user is the
     # supported mode; with a DSpark drafter it already takes the legacy path.
     # Batched pooled cache (B>1 concurrent) is phase-2 scope, like minimax_m3.
-    # deepseek_v41 (2026-09-10) : meme PoolingCache (4 sources KV partagees) +
-    # EngramCache, aucun `merge` batch -> legacy single-slot, comme deepseek_v4.
+    # deepseek_v41 (2026-09-10): same PoolingCache (4 shared KV sources) +
+    # EngramCache, no batch `merge` -> legacy single-slot, like deepseek_v4.
     # inkling_mm_model shares the constraint: its LayerCache (KVCache + 4 short-
     # conv ConvCaches per layer) has no batched merge, so BatchGenerator's
     # _merge_caches raises "does not yet support batching with history". Single-
@@ -3119,9 +3118,9 @@ def _run_legacy_main(model, tokenizer, repo: str, kv_q8_default: bool,
         while not stop_requested["flag"]:
             line = sys.stdin.readline()
             if not line:
-                # EOF d'abord : si le parent est mort, stderr est un tube casse et
-                # l'ecriture leve BrokenPipeError ; la boucle principale doit quand
-                # meme recevoir EOF et sortir (Odyssai-one #37).
+                # EOF first: if the parent is dead, stderr is a broken pipe and
+                # writing raises BrokenPipeError; the main loop must still
+                # receive EOF and exit (Odyssai-one #37).
                 in_q.put(EOF)
                 try:
                     sys.stderr.write("[runner] DEATH-REPORT: stdin EOF "
@@ -3309,14 +3308,14 @@ def _run_legacy_main(model, tokenizer, repo: str, kv_q8_default: bool,
             gen_input = templated  # let stream_generate retokenize the string
             cache_label = ("Q8" if kv_q8 else "fp16") + f"·{hit_kind}"
 
-        # Snapshot fin-de-prompt pour les caches NON-trimmables (V4 :
-        # PoolingCache). Sans lui, chaque tour de conversation diverge en fin
-        # de prefixe (la reponse generee est re-templatisee differemment), le
-        # rewind est impossible -> re-prefill INTEGRAL a chaque tour (TTFT
-        # 20s+ observe en prod sur Pro). On prefill nous-memes tout sauf le
-        # dernier token, on snapshotte (O(1), arrays immutables), et le tour
-        # suivant restaure ce prefixe garanti. Modeles a cache trimmable :
-        # chemin historique intact.
+        # End-of-prompt snapshot for NON-trimmable caches (V4:
+        # PoolingCache). Without it, each conversation turn diverges at the end
+        # of the prefix (the generated response is re-templated differently), the
+        # rewind is impossible -> FULL re-prefill on every turn (TTFT
+        # 20s+ observed in prod on Pro). We prefill everything ourselves except the
+        # last token, we snapshot (O(1), immutable arrays), and the next turn
+        # restores this guaranteed prefix. Models with a trimmable cache:
+        # historical path intact.
         _snap_pending = None
         _snap_tokens_pending = None
         _spec_dspark_on = bool(spec_dspark_ctx and spec_dspark_ctx.get("enabled"))
@@ -3336,8 +3335,8 @@ def _run_legacy_main(model, tokenizer, repo: str, kv_q8_default: bool,
         )
         if (_SNAP_CACHE_ENABLED
                 and prompt_cache is not None and draft_model is None
-                and not _spec_dspark_on          # le pool spec fait son propre prefill
-                and not _mtp_owns_prefill        # #73: MTP préfill lui-même
+                and not _spec_dspark_on          # the spec pool does its own prefill
+                and not _mtp_owns_prefill        # #73: MTP prefills itself
                 and not _truncatable_cache(prompt_cache)):
             _pre = (suffix_tokens if cached_cache is not None
                     else prompt_tokens_full)
@@ -3355,13 +3354,13 @@ def _run_legacy_main(model, tokenizer, repo: str, kv_q8_default: bool,
 
         ntoks = 0
         t_gen = time.time()
-        # Auto-radiographie stall (#68, 2026-08-27) : si AUCUN token n'est émis
-        # dans PREFILL_DUMP_S, faulthandler dumpe la stack Python de TOUS les
-        # threads sur stderr → visible dans les logs container ([rank0]) — le
-        # site exact du hang prefill glm5_next se documente tout seul au
-        # prochain stall, sans watcher externe. Annulé au premier token (coût
-        # nul sur les requêtes saines) ; ré-armé à chaque requête (le timer
-        # précédent est remplacé). exit=False : on ne tue rien, on photographie.
+        # Auto-radiography stall (#68, 2026-08-27): if NO token is emitted
+        # within PREFILL_DUMP_S, faulthandler dumps the Python stack of ALL
+        # threads to stderr → visible in the container logs ([rank0]) — the
+        # exact site of the glm5_next prefill hang documents itself at the
+        # next stall, without an external watcher. Cancelled on the first token (zero
+        # cost on healthy requests); re-armed on each request (the previous
+        # timer is replaced). exit=False: we kill nothing, we take a snapshot.
         _dump_s = float(os.environ.get("PREFILL_DUMP_S", "300"))
         if _dump_s > 0:
             try:
@@ -3393,10 +3392,10 @@ def _run_legacy_main(model, tokenizer, repo: str, kv_q8_default: bool,
             gen_kwargs["sampler"] = _sampler
         if _lp is not None:
             gen_kwargs["logits_processors"] = _lp
-        # Endurance mode (probes longues / bench) : bannit tous les stop ids
-        # au niveau logits — la generation ne PEUT PAS s'arreter avant
-        # max_tokens. Le break _stop_ids plus bas est desactive de meme.
-        # Ajoute 2026-08-27 pour prouver le fix #1662 au-dela du mur ~44.8k.
+        # Endurance mode (long probes / bench): bans all stop ids
+        # at the logits level — generation CANNOT stop before
+        # max_tokens. The _stop_ids break below is disabled as well.
+        # Added 2026-08-27 to prove fix #1662 beyond the ~44.8k wall.
         _ignore_eos = bool(req.get("ignore_eos", False))
         if _ignore_eos:
             _ban_ids = set(_stop_ids or [])
@@ -3408,17 +3407,17 @@ def _run_legacy_main(model, tokenizer, repo: str, kv_q8_default: bool,
             if isinstance(_e1, int):
                 _ban_ids.add(_e1)
             if _ban_ids:
-                # Operandes PRE-EVALUES et reutilises (mlx-lm #1332 : un
-                # scalaire Python par step = un buffer Metal retenu par step —
-                # la v1 de ce processor fuyait ~1 buffer/token et avancait la
+                # PRE-EVALUATED operands, reused (mlx-lm #1332: one Python
+                # scalar per step = one Metal buffer retained per step —
+                # probe's death up to 41.1k instead of pushing it back).
                 # mort de la probe a 41.1k au lieu de la reculer).
                 _ban_state: dict = {}
                 def _ban_eos_processor(tokens, logits, _st=_ban_state,
                                        _ids=tuple(sorted(_ban_ids))):
-                    # NB: __eq__ nanobind de mx.Dtype LEVE sur None (TypeError,
-                    # crash instantane de la probe v2 3c02d8e2) au lieu de
-                    # renvoyer NotImplemented — d'ou la garde None AVANT le !=
-                    # (et les Dtype ne sont pas des singletons: pas de `is`).
+                    # NB: nanobind's mx.Dtype __eq__ RAISES on None (TypeError,
+                    # instant crash of probe v2 3c02d8e2) instead of
+                    # returning NotImplemented — hence the None guard BEFORE !=
+                    # (and Dtypes are not singletons: no `is`).
                     _dt = _st.get("dt")
                     if _dt is None or _dt != logits.dtype:
                         _st["ids"] = mx.array(list(_ids))
@@ -3429,7 +3428,7 @@ def _run_legacy_main(model, tokenizer, repo: str, kv_q8_default: bool,
                     return logits
                 _cur = gen_kwargs.get("logits_processors") or []
                 gen_kwargs["logits_processors"] = list(_cur) + [_ban_eos_processor]
-                log(f"req {req_id}: ignore_eos ON — {len(_ban_ids)} stop ids bannis")
+                log(f"req {req_id}: ignore_eos ON — {len(_ban_ids)} stop ids banned")
         # Speculative decoding: when a draft_model is loaded, pass it to
         # stream_generate. mlx-lm's stream_generate(draft_model=) draws N
         # tokens from the draft per main-model verify step.
@@ -3491,9 +3490,9 @@ def _run_legacy_main(model, tokenizer, repo: str, kv_q8_default: bool,
                      "drafted": d, "accepted": n, "sha": s}),
             )
         elif _spec_dspark_on and world_size == 1:
-            # Single-node DSpark : rollback par TRIM du pool (un-fold), zero
-            # re-forward -> ~1.2-1.4x sur code, lossless. Pas de collectives,
-            # drafter in-process. Le generateur fait son propre prefill.
+            # Single-node DSpark: rollback by TRIM of the pool (un-fold), zero
+            # re-forward -> ~1.2-1.4x on code, lossless. No collectives,
+            # in-process drafter. The generator does its own prefill.
             import spec_dspark
             gen_iter = spec_dspark.single_node_spec_stream_generate(
                 model, tokenizer, list(prompt_tokens_full),
@@ -3502,18 +3501,18 @@ def _run_legacy_main(model, tokenizer, repo: str, kv_q8_default: bool,
                 target_args=spec_dspark_ctx.get("args"),
                 dcfg=spec_dspark_ctx.get("dcfg"),
                 stop_ids=_stop_ids, stats_out=_spec_stats,
-                # fast-prefill (snap-cache) hooks — meme store byte-budgete que
-                # le chemin distribue ; restore via les constructeurs frais.
+                # fast-prefill (snap-cache) hooks — same byte-budgeted store as
+                # the distributed path; restore via the fresh constructors.
                 session_id=session_id if _SNAP_CACHE_ENABLED else None,
                 model_id=repo,
                 session_get=_spec_session_get,
                 session_put=_spec_session_put,
                 restore_from_snap=_restore_from_snap)
         elif _spec_dspark_on:
-            # DSpark spec distribue : le generateur fait SON prefill (capture
-            # les taps -> ctx drafter) et pilote la loop propose/verify en
-            # lockstep multi-rang. rank0 yield les tokens acceptes ; les
-            # servants tournent la boucle de reception et ne yieldent rien.
+            # DSpark distributed spec: the generator does ITS OWN prefill (captures
+            # the taps -> drafter ctx) and drives the propose/verify loop in
+            # multi-rank lockstep. rank0 yields the accepted tokens; the
+            # servants run the receive loop and yield nothing.
             import spec_dspark
             gen_iter = spec_dspark.spec_dspark_stream_generate(
                 model, tokenizer, list(prompt_tokens_full),
@@ -3522,9 +3521,9 @@ def _run_legacy_main(model, tokenizer, repo: str, kv_q8_default: bool,
                 target_args=spec_dspark_ctx.get("args"),
                 dcfg=spec_dspark_ctx.get("dcfg"),
                 stop_ids=_stop_ids,
-                # A (spec+snap) : hooks session — lookup/restore/store du store
-                # byte-budgete du runner ; restore via les constructeurs frais
-                # prouves du chemin plain (1.24.0).
+                # A (spec+snap): session hooks — lookup/restore/store of the runner's
+                # byte-budgeted store; restore via the proven fresh
+                # constructors of the plain path (1.24.0).
                 session_id=session_id if _SNAP_CACHE_ENABLED else None,
                 model_id=repo,
                 session_get=_spec_session_get,
@@ -3589,10 +3588,10 @@ def _run_legacy_main(model, tokenizer, repo: str, kv_q8_default: bool,
                     faulthandler.cancel_dump_traceback_later()  # prefill OK
                 except Exception:
                     pass
-            # Jalons long-contexte (#68 recadré Sophie 2026-08-27 : les morts
-            # frappent à ~42-43k tokens GÉNÉRÉS / ~35 min, en pleine
-            # génération — pas au prefill). Un jalon tous les 2000 tokens rend
-            # le point de mort visible au token près dans les logs.
+            # Long-context milestones (#68 reframed by Sophie 2026-08-27: deaths
+            # hit at ~42-43k GENERATED tokens / ~35 min, mid-generation —
+            # not at prefill). A milestone every 2000 tokens makes the
+            # death point visible to the token in the logs.
             if ntoks and ntoks % 2000 == 0:
                 try:
                     import resource as _res
@@ -3602,9 +3601,9 @@ def _run_legacy_main(model, tokenizer, repo: str, kv_q8_default: bool,
                 _el = time.time() - t_gen
                 log(f"req {req_id}: milestone {ntoks} toks, {_el:.0f}s, "
                     f"{ntoks/_el:.1f} tok/s, rss~{_rss:.0f}GB")
-            # mlx-lm #1662: sans drain, ~11 buffers Metal vivants par token
-            # genere (modeles hybrides) -> [metal::malloc] Resource limit
-            # (499000) a ~45k tokens — la mort "35 min" de la semaine.
+            # mlx-lm #1662: without draining, ~11 live Metal buffers per generated
+            # token (hybrid models) -> [metal::malloc] Resource limit
+            # (499000) at ~45k tokens — the "35 min" death of the week.
             if (_CACHE_FLUSH_EVERY and prompt_cache is not None
                     and ntoks and ntoks % _CACHE_FLUSH_EVERY == 0):
                 try:
@@ -3683,23 +3682,23 @@ def _run_legacy_main(model, tokenizer, repo: str, kv_q8_default: bool,
         # resume mid-prompt. The cache currently holds K/V for
         # `prompt_tokens_full` + `gen_token_ids`; that's the cumulative
         # token list we store as the session prefix.
-        # Le chemin spec gere SA persistence de session DANS le generateur
-        # (il possede le cache) — l'outer store ne doit pas ecraser son entree
-        # avec le prompt_cache inutilise du chemin plain.
+        # The spec path handles ITS session persistence INSIDE the generator
+        # (it owns the cache) — the outer store must not overwrite its entry
+        # with the unused prompt_cache from the plain path.
         # An anonymous entry is dropped when its generation was cancelled: the
         # client did not get the reply its cache now holds.
         if (prompt_cache is not None and not _spec_dspark_on
                 and (session_id or not cancelled_mid_gen)):
             cumulative = list(prompt_tokens_full) + gen_token_ids
-            # NB (2026-08-05) : snap du PROMPT (pris avant gen). Cache TOUT
-            # l'historique jusqu'au dernier message (88% mesure en prod
-            # Companion) car le round-trip token EST stable -> l'histo entier
-            # reste un prefixe deterministe. Les ~12% non-caches = la DERNIERE
-            # reponse assistant (posterieure au snap) + le nouveau message.
-            # Un snap POST-gen les capturerait (faisable, round-trip stable)
-            # mais la 1re implementation buggait (match exact snap-hit
-            # divergeait sur le dernier token tronque) et le gain marginal
-            # (~12%) ne justifie pas le risque sur les 88% qui marchent.
+            # NB (2026-08-05): snap of the PROMPT (taken before gen). Caches ALL
+            # the history up to the last message (88% measured in prod
+            # Companion) because the token round-trip IS stable -> the whole histo
+            # remains a deterministic prefix. The ~12% uncached = the LAST
+            # assistant reply (after the snap) + the new message.
+            # A POST-gen snap would capture them (feasible, stable round-trip)
+            # but the 1st implementation was buggy (exact snap-hit match
+            # diverged on the last truncated token) and the marginal gain
+            # (~12%) does not justify the risk on the 88% that work.
             _session_store_after_gen(cache_sid, repo, prompt_cache, cumulative,
                                      rank=rank, world=world_size,
                                      snap=_snap_pending,
@@ -3717,7 +3716,7 @@ def _run_legacy_main(model, tokenizer, repo: str, kv_q8_default: bool,
             else 0
         )
         if _spec_dspark_on:
-            # A (spec+snap) : le generateur publie son hit via stats_out.
+            # A (spec+snap): the generator publishes its hit via stats_out.
             cached_count = int(_spec_stats.get("cached_tokens") or 0)
         done_event = {
             "event": "done",
@@ -3795,9 +3794,9 @@ def _run_batched_main(model, tokenizer, repo: str, kv_q8_default: bool,
         while not stop_requested["flag"]:
             line = sys.stdin.readline()
             if not line:
-                # EOF d'abord : si le parent est mort, stderr est un tube casse et
-                # l'ecriture leve BrokenPipeError ; la boucle principale doit quand
-                # meme recevoir EOF et sortir (Odyssai-one #37).
+                # EOF first: if the parent is dead, stderr is a broken pipe and
+                # writing raises BrokenPipeError; the main loop must still
+                # receive EOF and exit (Odyssai-one #37).
                 in_q.put(EOF)
                 try:
                     sys.stderr.write("[runner] DEATH-REPORT: stdin EOF "
@@ -4297,16 +4296,16 @@ def _run_batched_main(model, tokenizer, repo: str, kv_q8_default: bool,
             time.sleep(0.005)
             continue
 
-        # Avancement du preremplissage, un evenement par requete qui a progresse (comme la boucle simple).
+        # Prefill progress, one event per request that made progress (like the simple loop).
         for resp in prompt_responses:
             s = slot.get(getattr(resp, "uid", None))
-            avance = getattr(resp, "progress", None)
-            if s is None or not isinstance(avance, tuple) or len(avance) != 2:
+            advance = getattr(resp, "progress", None)
+            if s is None or not isinstance(advance, tuple) or len(advance) != 2:
                 continue
-            if avance[0] > s.get("pf_done", 0):
-                s["pf_done"] = avance[0]
+            if advance[0] > s.get("pf_done", 0):
+                s["pf_done"] = advance[0]
                 emit(rank, {"event": "progress", "id": s["req_id"], "phase": "prefill",
-                            "processed": int(avance[0]), "total": int(avance[1])})
+                            "processed": int(advance[0]), "total": int(advance[1])})
 
         # Build the set of stop-token ids so we don't emit them as text.
         stop_ids = {seq[0] for seq in eos_seqs if len(seq) == 1}

@@ -1,15 +1,15 @@
 Odyssai-one
 Copyright 2026 OdyssAI (odyssai.eu)
 
-Odyssai-one est distribue sous la licence GNU Affero General Public License version 3
-(AGPL v3). Le texte complet de la licence est dans le fichier LICENSE.
+Odyssai-one is distributed under the GNU Affero General Public License version 3
+(AGPL v3). The full text of the license is in the LICENSE file.
 
 Sources : https://github.com/Odyssai-eu/Odyssai-one
 
-L'application embarque des composants tiers (Python, mlx, mlx-lm, mlx-vlm, transformers et
-leurs dependances, modules vendorises) dont les licences et les avis sont repris dans le
-fichier THIRD-PARTY-LICENSES.txt.
+The application bundles third-party components (Python, mlx, mlx-lm, mlx-vlm, transformers and
+their dependencies, vendored modules) whose licenses and notices are reproduced in the
+THIRD-PARTY-LICENSES.txt file.
 
-Le coeur moteur (engine/vendor/) vient d'OdyssAI-X, repris au commit 2ce345f le 2026-11-30 ; il est
-maintenu dans ce depot. Les licences des fichiers vendorises (Apache-2.0, MIT) accompagnent leur code
-dans engine/vendor/.
+The engine core (engine/vendor/) comes from OdyssAI-X, taken at commit 2ce345f on 2026-11-30; it is
+maintained in this repository. The licenses of the vendored files (Apache-2.0, MIT) accompany their code
+in engine/vendor/.

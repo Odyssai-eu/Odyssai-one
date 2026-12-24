@@ -2,12 +2,12 @@ import Foundation
 import Testing
 @testable import OneKit
 
-/// Choix de langue : résolution de « Système », persistance, et textes dans les deux langues.
-/// Les textes français sont ceux par défaut de `Copy` (aucun test ne change la langue de l'app) ; les assertions
-/// en anglais fixent la langue de la seule tâche de test, pour ne pas toucher les autres tests en parallèle.
-@Suite("Langue : résolution et persistance")
+/// Language choice: "System" resolution, persistence, and texts in both languages.
+/// The French texts are the defaults of `Copy` (no test changes the app's language); the English assertions
+/// pin the language of the single test task, so as not to affect other tests running in parallel.
+@Suite("Language: resolution and persistence")
 struct LanguageResolutionTests {
-    @Test("système : fr si la première langue commence par fr", arguments: [
+    @Test("system: fr if the first language starts with fr", arguments: [
         (["fr-FR", "en-US"], Language.fr),
         (["fr-CA"], Language.fr),
         (["en-US"], Language.en),
@@ -18,7 +18,7 @@ struct LanguageResolutionTests {
         #expect(Language.resolve(.system, preferred: preferred) == expected)
     }
 
-    @Test("un choix explicite ne dépend pas des langues du système")
+    @Test("an explicit choice does not depend on the system languages")
     func explicitChoiceWins() {
         #expect(Language.resolve(.en, preferred: ["fr-FR"]) == .en)
         #expect(Language.resolve(.fr, preferred: ["en-US"]) == .fr)
@@ -26,20 +26,20 @@ struct LanguageResolutionTests {
 }
 
 @MainActor
-@Suite("Langue : réglage persisté")
+@Suite("Language: persisted setting")
 struct LanguageStoreTests {
-    /// Domaine `UserDefaults` propre à chaque test, jamais `.standard`.
+    /// `UserDefaults` domain private to each test, never `.standard`.
     private func makeDefaults() -> (UserDefaults, String) {
         let name = "odyssai-one.tests.language.\(UUID().uuidString)"
         return (UserDefaults(suiteName: name)!, name)
     }
 
-    /// Valeurs reçues par `apply`, lisibles depuis la fermeture (Sendable).
+    /// Values received by `apply`, readable from the closure (Sendable).
     private final class Applied: @unchecked Sendable {
         var values: [Language] = []
     }
 
-    @Test("valeur par défaut : système, sans rien en mémoire")
+    @Test("default value: system, with nothing stored")
     func defaultIsSystem() {
         let (defaults, name) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: name) }
@@ -48,7 +48,7 @@ struct LanguageStoreTests {
         #expect(store.resolved == .en)
     }
 
-    @Test("le choix survit à un nouveau store sur le même domaine")
+    @Test("the choice survives a new store on the same domain")
     func choiceIsPersisted() {
         let (defaults, name) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: name) }
@@ -59,7 +59,7 @@ struct LanguageStoreTests {
         #expect(second.resolved == .fr)
     }
 
-    @Test("un changement est appliqué tout de suite, avec la langue effective")
+    @Test("a change is applied right away, with the effective language")
     func changeIsApplied() {
         let (defaults, name) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: name) }
@@ -71,7 +71,7 @@ struct LanguageStoreTests {
         #expect(applied.values == [.fr, .fr, .en])
     }
 
-    @Test("une valeur inconnue dans les réglages revient à système")
+    @Test("an unknown value in the settings falls back to system")
     func unknownStoredValueFallsBack() {
         let (defaults, name) = makeDefaults()
         defer { defaults.removePersistentDomain(forName: name) }
@@ -81,9 +81,9 @@ struct LanguageStoreTests {
     }
 }
 
-@Suite("Langue : textes dans les deux langues")
+@Suite("Language: texts in both languages")
 struct LanguageTextTests {
-    @Test("textes d'état, en français puis en anglais")
+    @Test("status texts, in French then in English")
     func statusTexts() {
         let state = ServerState(mode: "normal", server: "stopped", runner: "absent", model: nil, queue: 0,
                                 tps: nil, error: nil, endpoint: nil)
@@ -94,14 +94,14 @@ struct LanguageTextTests {
         #expect(Commands.label(for: .unload) == "Décharger")
     }
 
-    @Test("texte à paramètre : nom du modèle dans la phrase")
+    @Test("parametric text: model name in the sentence")
     func parametricText() {
         let event = ActivityEvent(seq: 1, ts: 0, kind: "load", detail: ["model": .string("qwen-4b")])
         #expect(ActivityFormat.label(for: event) == "Chargement de qwen-4b")
         #expect(Copy.$pinnedLanguage.withValue(.en) { ActivityFormat.label(for: event) } == "Loading qwen-4b")
     }
 
-    @Test("nombres : virgule en français, point en anglais")
+    @Test("numbers: comma in French, dot in English")
     func decimalSeparator() {
         let state = ServerState(mode: "normal", server: "running", runner: "ready", model: "qwen", queue: 2,
                                 tps: 31.5, error: nil, endpoint: nil)
@@ -111,7 +111,7 @@ struct LanguageTextTests {
         #expect(Copy.$pinnedLanguage.withValue(.en) { dashboard.queueText } == "Queue: 2")
     }
 
-    @Test("expiration du code d'appairage dans les deux langues")
+    @Test("pairing code expiry in both languages")
     func pairingExpiry() {
         #expect(PairingFormat.isExpired(expiresAt: 100, now: 100))
         #expect(!PairingFormat.isExpired(expiresAt: 130, now: 100))
@@ -120,7 +120,7 @@ struct LanguageTextTests {
         #expect(Copy.$pinnedLanguage.withValue(.en) { PairingFormat.remaining(expiresAt: 130, now: 100) } == "30 s")
     }
 
-    @Test("une paire n'a jamais de texte vide dans la table")
+    @Test("a pair never has empty text in the table")
     func noEmptyPair() throws {
         let source = try String(contentsOf: Self.copySource, encoding: .utf8)
         #expect(!source.contains("\"\""))
@@ -134,9 +134,9 @@ struct LanguageTextTests {
         .appendingPathComponent("Sources/OneKit/Copy.swift")
 }
 
-@Suite("Langue : aucun texte français en dur dans OneUI")
+@Suite("Language: no hardcoded French text in OneUI")
 struct LanguageLiteralGuardTests {
-    /// Lettres accentuées du français, interdites dans un littéral de chaîne de `Sources/OneUI`.
+    /// Accented French letters, forbidden in a string literal of `Sources/OneUI`.
     private static let accents: [Character] = ["é", "è", "ê", "à", "ù", "ç", "â", "î", "ô", "û", "ë", "ï"]
 
     private static let oneUI = URL(fileURLWithPath: #filePath)
@@ -145,7 +145,7 @@ struct LanguageLiteralGuardTests {
         .deletingLastPathComponent()
         .appendingPathComponent("Sources/OneUI")
 
-    @Test("aucun littéral de chaîne accentué hors commentaires")
+    @Test("no accented string literal outside comments")
     func noAccentedLiteral() throws {
         let files = try FileManager.default.contentsOfDirectory(at: Self.oneUI, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "swift" }
@@ -154,7 +154,7 @@ struct LanguageLiteralGuardTests {
         for file in files {
             let text = try String(contentsOf: file, encoding: .utf8)
             for (number, line) in text.components(separatedBy: "\n").enumerated() {
-                // Le code avant le commentaire de fin de ligne ; les lignes de commentaire sont ignorées.
+                // The code before the end-of-line comment; comment lines are ignored.
                 let code = line.components(separatedBy: "//").first ?? ""
                 for literal in Self.literals(in: code) where literal.contains(where: { Self.accents.contains($0) }) {
                     offenders.append("\(file.lastPathComponent):\(number + 1): \(literal)")
@@ -164,7 +164,7 @@ struct LanguageLiteralGuardTests {
         #expect(offenders.isEmpty, "\(offenders.joined(separator: "\n"))")
     }
 
-    /// Contenus des littéraux `"…"` d'une ligne, sans les échappements.
+    /// Contents of the `"…"` literals on a line, without escapes.
     private static func literals(in code: String) -> [String] {
         var result: [String] = []
         var current: String?

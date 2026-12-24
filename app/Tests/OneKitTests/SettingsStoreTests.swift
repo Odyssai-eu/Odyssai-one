@@ -14,12 +14,12 @@ private func waitUntil(timeout: Duration = .seconds(5), _ condition: () -> Bool)
     return true
 }
 
-/// Lancement au démarrage factice : enregistre les demandes, peut lever, et rend un statut choisi.
+/// Fake login item: records requests, can throw, and returns a chosen status.
 private final class FakeLoginItem: LoginItem, @unchecked Sendable {
     var current: LoginItemStatus
     var requested: [Bool] = []
     var failure: Error?
-    /// Statut rendu après un réglage réussi ; nil : celui qui correspond à la demande.
+    /// Status returned after a successful setting; nil: the one matching the request.
     var outcome: LoginItemStatus?
 
     init(_ current: LoginItemStatus) {
@@ -41,11 +41,11 @@ private final class FakeLoginItem: LoginItem, @unchecked Sendable {
 
 private struct Boom: LocalizedError {
     var errorDescription: String? {
-        "Trousseau verrouillé"
+        "Keychain locked"
     }
 }
 
-/// Compteur de redémarrages, partagé avec la fermeture (qui est `@Sendable`).
+/// Restart counter, shared with the closure (which is `@Sendable`).
 private final class RestartProbe: @unchecked Sendable {
     var count = 0
     var server: ReplicaTestServer?
@@ -60,7 +60,7 @@ private func configBody(autoload: Bool = false, published: Bool = false, apiKeyS
     ]
 }
 
-/// Routes de lecture d'un serveur en mode normal : configuration, clé, état.
+/// Read routes of a server in normal mode: configuration, key, state.
 private func settingsRoutes(
     autoload: Bool = false,
     published: Bool = false,
@@ -81,7 +81,7 @@ private func failure(_ message: String, status: Int = 400) -> ReplicaTestServer.
     .init(status: status, body: ["error": ["type": "invalid_request_error", "message": message]] as [String: Any])
 }
 
-/// Démarre le faux serveur, puis installe les routes par `setRoutes` (synchrone : pas de passage entre acteurs).
+/// Starts the fake server, then installs the routes via `setRoutes` (synchronous: no actor hop).
 @MainActor
 private func startServer(_ routes: [String: ReplicaTestServer.Route]) async throws -> ReplicaTestServer {
     let server = try await ReplicaTestServer.start(routes: [:])
@@ -106,9 +106,9 @@ private func makeStore(
 }
 
 @MainActor
-@Suite("Réglages contre un faux serveur", .serialized)
+@Suite("Settings against a fake server", .serialized)
 struct SettingsStoreTests {
-    @Test("refresh remplit tous les champs")
+    @Test("refresh fills every field")
     func refreshFillsEverything() async throws {
         let server = try await startServer(settingsRoutes(
             autoload: true, published: true, apiKey: "KEY-abcdefgh-1234", restartRequired: true
@@ -127,7 +127,7 @@ struct SettingsStoreTests {
         #expect(!store.isUnreachable)
     }
 
-    @Test("serveur absent : isUnreachable, valeurs inchangées")
+    @Test("server absent: isUnreachable, values unchanged")
     func unreachable() async {
         let store = makeStore(nil)
 
@@ -139,7 +139,7 @@ struct SettingsStoreTests {
         #expect(store.apiKey == nil)
     }
 
-    @Test("setLaunchAtLogin(true) appelle setEnabled et reflète le statut rendu")
+    @Test("setLaunchAtLogin(true) calls setEnabled and reflects the returned status")
     func launchAtLoginEnables() async throws {
         let item = FakeLoginItem(.disabled)
         let store = makeStore(nil, loginItem: item)
@@ -151,7 +151,7 @@ struct SettingsStoreTests {
         #expect(store.lastError == nil)
     }
 
-    @Test("erreur du lancement au démarrage : lastError, statut système inchangé")
+    @Test("launch at startup error: lastError, system status unchanged")
     func launchAtLoginFailure() async throws {
         let item = FakeLoginItem(.disabled)
         item.failure = LoginItemError.outsideApp
@@ -163,7 +163,7 @@ struct SettingsStoreTests {
         #expect(store.lastError == "Disponible seulement dans l'app installée")
     }
 
-    @Test("requiresApproval rendu après la demande est conservé tel quel")
+    @Test("requiresApproval returned after the request is kept as is")
     func requiresApprovalKept() async throws {
         let item = FakeLoginItem(.disabled)
         item.outcome = .requiresApproval
@@ -174,7 +174,7 @@ struct SettingsStoreTests {
         #expect(store.launchAtLogin == .requiresApproval)
     }
 
-    @Test("setAutoload(true) envoie le corps exact et reflète la réponse")
+    @Test("setAutoload(true) sends the exact body and reflects the response")
     func autoloadSendsAndReflects() async throws {
         let server = try await startServer(settingsRoutes().merging([
             "POST /admin/config": .init(status: 200, body: configBody(autoload: true)),
@@ -191,7 +191,7 @@ struct SettingsStoreTests {
         #expect(store.lastError == nil)
     }
 
-    @Test("setBatch(true) envoie batch et reflète la réponse")
+    @Test("setBatch(true) sends batch and reflects the response")
     func batchSendsAndReflects() async throws {
         let server = try await startServer(settingsRoutes().merging([
             "POST /admin/config": .init(status: 200, body: configBody(batch: true)),
@@ -210,11 +210,11 @@ struct SettingsStoreTests {
         #expect(store.lastError == nil)
     }
 
-    @Test("setBatch refusé pendant un chargement (409) : lastError, valeur inchangée")
+    @Test("setBatch refused while loading (409): lastError, value unchanged")
     func batchRefusedWhileLoaded() async throws {
         let server = try await startServer(settingsRoutes().merging([
             "POST /admin/config": .init(status: 409, body: ["error": ["type": "busy",
-                "message": "un modèle est chargé ou en cours de chargement : le décharger avant de changer ce réglage"]]
+                "message": "a model is loaded or loading: unload it before changing this setting"]]
                 as [String: Any]),
         ]) { _, new in new })
         defer { server.stop() }
@@ -223,14 +223,14 @@ struct SettingsStoreTests {
 
         await store.setBatch(true)
 
-        #expect(store.lastError == "un modèle est chargé ou en cours de chargement : le décharger avant de changer ce réglage")
+        #expect(store.lastError == "a model is loaded or loading: unload it before changing this setting")
         #expect(!store.batch)
     }
 
-    @Test("setAutoload refusé : lastError, valeur inchangée")
+    @Test("setAutoload refused: lastError, value unchanged")
     func autoloadRefused() async throws {
         let server = try await startServer(settingsRoutes().merging([
-            "POST /admin/config": failure("chargement automatique indisponible"),
+            "POST /admin/config": failure("automatic loading unavailable"),
         ]) { _, new in new })
         defer { server.stop() }
         let store = makeStore(server)
@@ -238,11 +238,11 @@ struct SettingsStoreTests {
 
         await store.setAutoload(true)
 
-        #expect(store.lastError == "chargement automatique indisponible")
+        #expect(store.lastError == "automatic loading unavailable")
         #expect(!store.autoload)
     }
 
-    @Test("setModelsDir accepté : le corps porte models_dir, la valeur suit la réponse")
+    @Test("setModelsDir accepted: the body carries models_dir, the value follows the response")
     func modelsDirAccepted() async throws {
         let server = try await startServer(settingsRoutes().merging([
             "POST /admin/config": .init(status: 200, body: configBody(modelsDir: "/Volumes/Modeles")),
@@ -260,10 +260,10 @@ struct SettingsStoreTests {
         #expect(store.lastError == nil)
     }
 
-    @Test("setModelsDir refusé (400) : valeur inchangée, message du serveur affiché")
+    @Test("setModelsDir refused (400): value unchanged, server message displayed")
     func modelsDirRefused() async throws {
         let server = try await startServer(settingsRoutes().merging([
-            "POST /admin/config": failure("Ce dossier n'existe pas ou n'est pas accessible."),
+            "POST /admin/config": failure("This folder does not exist or is not accessible."),
         ]) { _, new in new })
         defer { server.stop() }
         let store = makeStore(server)
@@ -273,10 +273,10 @@ struct SettingsStoreTests {
         await store.setModelsDir("/chemin/absent")
 
         #expect(store.modelsDir == before)
-        #expect(store.lastError == "Ce dossier n'existe pas ou n'est pas accessible.")
+        #expect(store.lastError == "This folder does not exist or is not accessible.")
     }
 
-    @Test("setPublished(true) sans clé : un seul POST, aucune clé créée")
+    @Test("setPublished(true) without a key: a single POST, no key created")
     func publishWithoutKeySendsOnlyPublish() async throws {
         let server = try await startServer(settingsRoutes().merging([
             "POST /admin/config": .init(status: 200, body: configBody(published: true)),
@@ -295,7 +295,7 @@ struct SettingsStoreTests {
         #expect(store.lastError == nil)
     }
 
-    @Test("setPublished(true) avec une clé déjà présente : pas de nouvelle clé")
+    @Test("setPublished(true) with a key already present: no new key")
     func publishWithKeyKeepsKey() async throws {
         let server = try await startServer(settingsRoutes(apiKey: "KEY-existante-1").merging([
             "POST /admin/api-key": .init(status: 200, body: ["api_key": "KEY-autre-22222"] as [String: Any]),
@@ -312,7 +312,7 @@ struct SettingsStoreTests {
         #expect(store.apiKey == "KEY-existante-1")
     }
 
-    @Test("setPublished(false) envoie publish false et demande un redémarrage")
+    @Test("setPublished(false) sends publish false and requests a restart")
     func unpublish() async throws {
         let server = try await startServer(settingsRoutes(published: true).merging([
             "POST /admin/config": .init(status: 200, body: configBody(published: false)),
@@ -327,7 +327,7 @@ struct SettingsStoreTests {
         #expect(store.needsRestart)
     }
 
-    @Test("setPublished refusé : message affiché, publication et redémarrage inchangés")
+    @Test("setPublished refused: message shown, publication and restart unchanged")
     func publishRefused() async throws {
         let server = try await startServer(settingsRoutes().merging([
             "POST /admin/config": failure("publication impossible", status: 500),
@@ -342,7 +342,7 @@ struct SettingsStoreTests {
         #expect(!store.needsRestart)
     }
 
-    @Test("setApiKey envoie la clé rognée de ses espaces et la retient")
+    @Test("setApiKey sends the key trimmed of spaces and keeps it")
     func pasteSendsTrimmedKey() async throws {
         let server = try await startServer(settingsRoutes().merging([
             "POST /admin/config": .init(status: 200, body: configBody(apiKeySet: true)),
@@ -359,7 +359,7 @@ struct SettingsStoreTests {
         #expect(store.lastError == nil)
     }
 
-    @Test("setApiKey vide après rognage : rien n'est envoyé, clé inchangée")
+    @Test("setApiKey blank after trimming: nothing is sent, key unchanged")
     func pasteBlankSendsNothing() async throws {
         let server = try await startServer(settingsRoutes(apiKey: "KEY-existante-1"))
         defer { server.stop() }
@@ -374,10 +374,10 @@ struct SettingsStoreTests {
         #expect(store.lastError == "La clé d'API ne peut pas être vide")
     }
 
-    @Test("setApiKey refusé par le serveur : message affiché, clé inchangée")
+    @Test("setApiKey refused by the server: message shown, key unchanged")
     func pasteRefused() async throws {
         let server = try await startServer(settingsRoutes(apiKey: "KEY-existante-1").merging([
-            "POST /admin/config": failure("api_key : une chaîne non vide, ou null"),
+            "POST /admin/config": failure("api_key: a non-empty string, or null"),
         ]) { _, new in new })
         defer { server.stop() }
         let store = makeStore(server)
@@ -385,11 +385,11 @@ struct SettingsStoreTests {
 
         await store.setApiKey("abc")
 
-        #expect(store.lastError == "api_key : une chaîne non vide, ou null")
+        #expect(store.lastError == "api_key: a non-empty string, or null")
         #expect(store.apiKey == "KEY-existante-1")
     }
 
-    @Test("clearApiKey envoie null, puis apiKey est nil")
+    @Test("clearApiKey sends null, then apiKey is nil")
     func clearSendsNull() async throws {
         let server = try await startServer(settingsRoutes(apiKey: "KEY-existante-1").merging([
             "POST /admin/config": .init(status: 200, body: configBody(apiKeySet: false)),
@@ -407,10 +407,10 @@ struct SettingsStoreTests {
         #expect(store.lastError == nil)
     }
 
-    @Test("clearApiKey refusé : la clé reste affichée, message visible")
+    @Test("clearApiKey refused: the key stays displayed, message visible")
     func clearRefused() async throws {
         let server = try await startServer(settingsRoutes(apiKey: "KEY-existante-1").merging([
-            "POST /admin/config": failure("effacement impossible", status: 500),
+            "POST /admin/config": failure("cannot clear", status: 500),
         ]) { _, new in new })
         defer { server.stop() }
         let store = makeStore(server)
@@ -419,10 +419,10 @@ struct SettingsStoreTests {
         await store.clearApiKey()
 
         #expect(store.apiKey == "KEY-existante-1")
-        #expect(store.lastError == "effacement impossible")
+        #expect(store.lastError == "cannot clear")
     }
 
-    @Test("renewApiKey remplace la clé")
+    @Test("renewApiKey replaces the key")
     func renewReplacesKey() async throws {
         let server = try await startServer(settingsRoutes(apiKey: "KEY-ancienne-1").merging([
             "POST /admin/api-key": .init(status: 200, body: ["api_key": "KEY-nouvelle-2"] as [String: Any]),
@@ -436,7 +436,7 @@ struct SettingsStoreTests {
         #expect(store.apiKey == "KEY-nouvelle-2")
     }
 
-    @Test("restartEngine appelle la fermeture une fois, puis relit l'état : needsRestart retombe")
+    @Test("restartEngine calls the closure once, then re-reads state: needsRestart drops")
     func restartEngineReadsState() async throws {
         let probe = RestartProbe()
         let server = try await startServer(settingsRoutes(restartRequired: true))
@@ -456,24 +456,24 @@ struct SettingsStoreTests {
         #expect(server.requestLines().suffix(1) == ["GET /admin/state"])
     }
 
-    @Test("lastError s'efface après le délai")
+    @Test("lastError clears after the delay")
     func errorClears() async throws {
         let server = try await startServer(settingsRoutes().merging([
-            "POST /admin/config": failure("refusé"),
+            "POST /admin/config": failure("refused"),
         ]) { _, new in new })
         defer { server.stop() }
         let store = makeStore(server, errorDuration: 0.1)
 
         await store.setAutoload(true)
-        #expect(store.lastError == "refusé")
+        #expect(store.lastError == "refused")
 
         #expect(await waitUntil { store.lastError == nil })
     }
 
-    @Test("la clé n'apparaît dans aucune erreur publiée")
+    @Test("the key never appears in any published error")
     func keyNeverInError() async throws {
         let server = try await startServer(settingsRoutes(apiKey: "KEY-SECRET-9876").merging([
-            "POST /admin/config": failure("clé KEY-SECRET-9876 refusée"),
+            "POST /admin/config": failure("key KEY-SECRET-9876 refused"),
         ]) { _, new in new })
         defer { server.stop() }
         let store = makeStore(server)
@@ -483,10 +483,10 @@ struct SettingsStoreTests {
 
         let message = try #require(store.lastError)
         #expect(!message.contains("KEY-SECRET-9876"))
-        #expect(message.contains("refusée"))
+        #expect(message.contains("refused"))
     }
 
-    @Test("erreur de la fermeture de lancement : message local, sans clé")
+    @Test("launch closure error: local message, without key")
     func localErrorMessage() async throws {
         let item = FakeLoginItem(.disabled)
         item.failure = Boom()
@@ -494,19 +494,19 @@ struct SettingsStoreTests {
 
         store.setLaunchAtLogin(true)
 
-        #expect(store.lastError == "Trousseau verrouillé")
+        #expect(store.lastError == "Keychain locked")
     }
 }
 
-/// Réponses réelles du moteur (essai du 2026-11-28, `ODYSSAI_ONE_PORT=48693`), copiées telles quelles. La valeur
-/// de la clé est remplacée par un exemple : aucune clé vivante ne va dans le dépôt.
-@Suite("Réglages : décodage des réponses réelles du moteur")
+/// Real engine responses (trial of 2026-11-28, `ODYSSAI_ONE_PORT=48693`), copied verbatim. The key
+/// value is replaced by an example: no live key goes into the repository.
+@Suite("Settings: decoding real engine responses")
 struct SettingsResponseTests {
     private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
         try JSONDecoder().decode(T.self, from: Data(json.utf8))
     }
 
-    @Test("GET /admin/config : configuration d'origine, sans publication")
+    @Test("GET /admin/config: original configuration, not published")
     func configAtStart() throws {
         let config = try decode(EngineConfig.self, """
         {"mode": "normal", "model": null, "port": 8686, "host": "127.0.0.1", "autoload": false,
@@ -518,7 +518,7 @@ struct SettingsResponseTests {
                                        modelsDir: "/var/folders/T/tmp.K4B26Cgoyi/models"))
     }
 
-    @Test("POST /admin/config {publish: true} : hôte 0.0.0.0, clé enregistrée, publié")
+    @Test("POST /admin/config {publish: true}: host 0.0.0.0, key saved, published")
     func configAfterPublish() throws {
         let config = try decode(EngineConfig.self, """
         {"mode": "normal", "model": null, "port": 8686, "host": "0.0.0.0", "autoload": false,
@@ -531,7 +531,7 @@ struct SettingsResponseTests {
         #expect(!config.autoload)
     }
 
-    @Test("GET /admin/config : lot continu absent, faux ; présent, sa valeur")
+    @Test("GET /admin/config: continuous batching absent, false; present, its value")
     func configBatch() throws {
         let absent = try decode(EngineConfig.self, #"{"mode": "normal", "autoload": true}"#)
         #expect(absent.batch == false)
@@ -539,7 +539,7 @@ struct SettingsResponseTests {
         #expect(present.batch)
     }
 
-    @Test("POST /admin/config {autoload: true} : la réponse reflète autoload")
+    @Test("POST /admin/config {autoload: true}: the response reflects autoload")
     func configAfterAutoload() throws {
         let config = try decode(EngineConfig.self, """
         {"mode": "normal", "model": null, "port": 8686, "host": "0.0.0.0", "autoload": true,
@@ -548,14 +548,14 @@ struct SettingsResponseTests {
         #expect(config.autoload)
     }
 
-    @Test("GET /admin/api-key : null sans clé, chaîne avec clé")
+    @Test("GET /admin/api-key: null without key, string with key")
     func apiKeyShapes() throws {
         #expect(try decode(APIKeyResponse.self, #"{"api_key": null}"#).apiKey == nil)
         #expect(try decode(APIKeyResponse.self, #"{"api_key": "EXEMPLE-clé-d-api-0123456789"}"#).apiKey
                 == "EXEMPLE-clé-d-api-0123456789")
     }
 
-    @Test("GET /admin/state après publication : restart_required vrai")
+    @Test("GET /admin/state after publish: restart_required true")
     func stateNeedsRestart() throws {
         let state = try decode(ServerState.self, """
         {"version": "0.1.0", "mode": "normal", "server": "running", "runner": "absent", "kind": null,

@@ -1,7 +1,7 @@
 import OneKit
 import SwiftUI
 
-/// Icône de la barre de menus, dessinée à partir du nom SF Symbol.
+/// Menu bar icon, drawn from the SF Symbol name.
 public struct MenuBarIcon: View {
     public let symbolName: String
 
@@ -15,7 +15,7 @@ public struct MenuBarIcon: View {
     }
 }
 
-/// Pastille qui pulse pendant qu'une requête tourne. Une animation simple, sans état partagé.
+/// Dot that pulses while a request is running. A simple animation, with no shared state.
 struct PulsingDot: View {
     let tint: Color
     @State private var dim = false
@@ -31,7 +31,7 @@ struct PulsingDot: View {
     }
 }
 
-/// Quand le processus ne tourne pas : sa sortie d'erreur et le bouton de relance, s'il est en panne.
+/// When the process is not running: its error output and the restart button, if it has failed.
 public struct EngineStatusView: View {
     public let state: EngineState
     public let onRestart: () -> Void
@@ -62,12 +62,12 @@ public struct EngineStatusView: View {
     }
 }
 
-/// Une ligne « libellé — valeur ». La valeur est tronquée au milieu, avec son texte complet en info-bulle.
+/// A "label — value" row. The value is truncated in the middle, with its full text in a tooltip.
 struct InfoRow: View {
     let label: String
     let value: String
     var monospaced = false
-    /// Largeur de la colonne des libellés ; plus large pour les libellés longs (Préremplissage).
+    /// Width of the label column; wider for long labels (Prefill).
     var labelWidth: CGFloat = 64
 
     var body: some View {
@@ -87,7 +87,7 @@ struct InfoRow: View {
     }
 }
 
-/// Les événements récents, le plus récent en haut, dans une zone défilante de 160 points.
+/// Recent events, most recent first, in a 160-point scrollable area.
 struct ActivityList: View {
     static let height: CGFloat = 160
     static let visibleRows = 20
@@ -150,5 +150,22 @@ extension EngineHealth {
         case .noModel: .gray
         case .unreachable, .error: .red
         }
+    }
+}
+
+/// Credit required by a model's license ("Powered by ..."), always shown in full.
+struct AttributionText: View {
+    let text: String
+
+    init(_ text: String) {
+        self.text = text
+    }
+
+    var body: some View {
+        Text(verbatim: text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
     }
 }

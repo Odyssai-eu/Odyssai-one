@@ -1,4 +1,4 @@
-"""L'echantillonnage du runner mlx-lm suit la requete, sinon la famille du modele."""
+"""Sampling in the mlx-lm runner follows the request, otherwise the model family."""
 
 import importlib.util
 import sys
@@ -16,7 +16,7 @@ def runner():
     spec = importlib.util.spec_from_file_location("vendor_runner_sampling", RUNNER)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
-    # Lance comme script, le runner trouve ses modules voisins (loop_detect) dans son dossier.
+    # Run as a script, the runner finds its sibling modules (loop_detect) in its folder.
     sys.path.insert(0, str(RUNNER.parent))
     try:
         spec.loader.exec_module(module)

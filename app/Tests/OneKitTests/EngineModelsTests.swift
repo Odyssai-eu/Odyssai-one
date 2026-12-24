@@ -2,17 +2,17 @@ import Foundation
 import Testing
 import OneKit
 
-/// Réponse réelle de GET /admin/state, copiée telle quelle.
+/// Real response from GET /admin/state, copied verbatim.
 private let realStateJSON = #"""
 {"version": "0.1.0", "mode": "normal", "server": "running", "runner": "absent", "kind": null, "model": null, "queue": 0, "tps": null, "error": null, "restart_required": false, "endpoint": null, "cluster": "", "role": "replica", "targets": []}
 """#
 
-/// Réponse réelle de GET /admin/activity, copiée telle quelle.
+/// Real response from GET /admin/activity, copied verbatim.
 private let realActivityJSON = #"""
 {"events": [{"seq": 1, "ts": 1795820020.758673, "kind": "load", "detail": {"model": "m"}}, {"seq": 2, "ts": 1795820020.7586749, "kind": "done", "detail": {"id": "chatcmpl-1", "finish_reason": "stop", "tokens": 42, "tps": 31.5}}, {"seq": 3, "ts": 1795820020.7586749, "kind": "error", "detail": {"message": "boom"}}]}
 """#
 
-/// Enveloppe `{"events": [...]}` telle que la renvoie le serveur, décodée sans la logique tolérante du client.
+/// The `{"events": [...]}` envelope as returned by the server, decoded without the client's tolerant logic.
 private struct Page: Decodable {
     let events: [ActivityEvent]
 }
@@ -25,9 +25,9 @@ private func event(_ kind: String, _ detail: [String: DetailValue] = [:]) -> Act
     ActivityEvent(seq: 1, ts: 1_795_820_020.758673, kind: kind, detail: detail)
 }
 
-@Suite("Décodage de ServerState")
+@Suite("ServerState decoding")
 struct ServerStateDecodingTests {
-    @Test("réponse réelle de /admin/state")
+    @Test("real response from /admin/state")
     func realState() throws {
         let state = try decode(ServerState.self, realStateJSON)
         #expect(state == ServerState(
@@ -48,7 +48,7 @@ struct ServerStateDecodingTests {
         ))
     }
 
-    @Test("champs en plus ignorés, champs absents remplacés par des valeurs par défaut")
+    @Test("extra fields ignored, missing fields replaced by default values")
     func extraAndMissingFields() throws {
         let json = #"""
         {"server": "stopped", "runner": "ready", "model": "qwen", "tps": 12, "futur": {"x": [1, 2]}, "nouveau": true}
@@ -65,7 +65,7 @@ struct ServerStateDecodingTests {
         #expect(state.version == "")
     }
 
-    @Test("valeurs inconnues de runner et de mode conservées sans échec")
+    @Test("unknown runner and mode values kept without failing")
     func unknownValues() throws {
         let json = #"{"mode": "turbo", "runner": "warming", "kind": "embedding"}"#
         let state = try decode(ServerState.self, json)
@@ -74,7 +74,7 @@ struct ServerStateDecodingTests {
         #expect(state.kind == "embedding")
     }
 
-    @Test("targets avec served et queue")
+    @Test("targets with served and queue")
     func targets() throws {
         let json = #"{"targets": [{"name": "a", "queue": 2, "served": 3}, {"name": "b"}]}"#
         let state = try decode(ServerState.self, json)
@@ -84,16 +84,16 @@ struct ServerStateDecodingTests {
         ])
     }
 
-    @Test("restart_required lu sous son nom snake_case")
+    @Test("restart_required read under its snake_case name")
     func restartRequired() throws {
         let state = try decode(ServerState.self, #"{"restart_required": true}"#)
         #expect(state.restartRequired)
     }
 }
 
-@Suite("Décodage d'ActivityEvent")
+@Suite("ActivityEvent decoding")
 struct ActivityEventDecodingTests {
-    @Test("réponse réelle de /admin/activity")
+    @Test("real response from /admin/activity")
     func realActivity() throws {
         let events = try decode(Page.self, realActivityJSON).events
         #expect(events.count == 3)
@@ -108,7 +108,7 @@ struct ActivityEventDecodingTests {
         #expect(events[2].detail == ["message": .string("boom")])
     }
 
-    @Test("detail : nombre, booléen, null, objet et tableau imbriqués")
+    @Test("detail: number, boolean, null, nested object and array")
     func detailValues() throws {
         let json = #"""
         {"events": [{"seq": 9, "ts": 1.5, "kind": "x", "detail": {"n": 3.5, "b": true, "s": "a", "z": null, "o": {"k": 1}, "a": [1, 2]}}]}
@@ -122,7 +122,7 @@ struct ActivityEventDecodingTests {
         #expect(detail["a"] == .null)
     }
 
-    @Test("champs en plus ignorés dans un événement")
+    @Test("extra fields ignored in an event")
     func extraEventFields() throws {
         let json = #"{"events": [{"seq": 4, "ts": 2, "kind": "stop", "detail": {}, "source": "futur"}]}"#
         let events = try decode(Page.self, json).events
@@ -132,19 +132,19 @@ struct ActivityEventDecodingTests {
 
 @Suite("ActivityFormat.label")
 struct ActivityFormatLabelTests {
-    @Test("load avec et sans modèle")
+    @Test("load with and without model")
     func load() {
         #expect(ActivityFormat.label(for: event("load", ["model": .string("m")])) == "Chargement de m")
         #expect(ActivityFormat.label(for: event("load")) == "Chargement du modèle")
     }
 
-    @Test("loaded avec et sans modèle")
+    @Test("loaded with and without model")
     func loaded() {
         #expect(ActivityFormat.label(for: event("loaded", ["model": .string("m")])) == "m prêt")
         #expect(ActivityFormat.label(for: event("loaded")) == "Modèle prêt")
     }
 
-    @Test("unload avec et sans modèle")
+    @Test("unload with and without model")
     func unload() {
         #expect(ActivityFormat.label(for: event("unload", ["model": .string("m")])) == "Déchargement de m")
         #expect(ActivityFormat.label(for: event("unload")) == "Déchargement")
@@ -155,7 +155,7 @@ struct ActivityFormatLabelTests {
         #expect(ActivityFormat.label(for: event("request")) == "Requête")
     }
 
-    @Test("done complet : tokens et débit à une décimale, virgule française")
+    @Test("done complete: tokens and throughput to one decimal, French comma")
     func doneComplete() {
         let label = ActivityFormat.label(for: event("done", [
             "finish_reason": .string("stop"),
@@ -165,18 +165,18 @@ struct ActivityFormatLabelTests {
         #expect(label == "Réponse : 42 tokens, 31,5 tok/s")
     }
 
-    @Test("done sans tps")
+    @Test("done without tps")
     func doneWithoutTps() {
         let label = ActivityFormat.label(for: event("done", ["tokens": .number(42)]))
         #expect(label == "Réponse : 42 tokens")
     }
 
-    @Test("done sans tokens ni tps")
+    @Test("done without tokens or tps")
     func doneEmpty() {
         #expect(ActivityFormat.label(for: event("done")) == "Réponse")
     }
 
-    @Test("done annulé")
+    @Test("done cancelled")
     func doneCancelled() {
         let label = ActivityFormat.label(for: event("done", [
             "finish_reason": .string("cancelled"),
@@ -190,19 +190,19 @@ struct ActivityFormatLabelTests {
         #expect(ActivityFormat.label(for: event("cancel")) == "Annulation")
     }
 
-    @Test("error avec et sans message")
+    @Test("error with and without message")
     func error() {
         #expect(ActivityFormat.label(for: event("error", ["message": .string("boom")])) == "Erreur : boom")
         #expect(ActivityFormat.label(for: event("error")) == "Erreur")
     }
 
-    @Test("start et stop")
+    @Test("start and stop")
     func startStop() {
         #expect(ActivityFormat.label(for: event("start")) == "Service repris")
         #expect(ActivityFormat.label(for: event("stop")) == "Service suspendu")
     }
 
-    @Test("kind inconnu rendu tel quel")
+    @Test("unknown kind rendered as-is")
     func unknownKind() {
         #expect(ActivityFormat.label(for: event("frobnicate")) == "frobnicate")
     }
@@ -210,7 +210,7 @@ struct ActivityFormatLabelTests {
 
 @Suite("ActivityFormat.time")
 struct ActivityFormatTimeTests {
-    @Test("HH:mm:ss dans un fuseau fixe")
+    @Test("HH:mm:ss in a fixed time zone")
     func fixedZones() {
         let ts = 1795820020.758673
         #expect(ActivityFormat.time(ts, timeZone: TimeZone(identifier: "UTC")!) == "22:53:40")

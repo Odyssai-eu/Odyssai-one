@@ -1,4 +1,4 @@
-"""Activite en direct du superviseur : compteurs par requete, sommes en lot, debit, remise a zero."""
+"""Live supervisor activity: per-request counters, batch sums, throughput, reset."""
 
 import queue
 import sys
@@ -7,17 +7,17 @@ import time
 from pathlib import Path
 
 import pytest
-from one.app import ACTIVITY_REPOS, Engine
+from one.app import ACTIVITY_REST, Engine
 from one.config import Config
-from one.supervisor import FENETRE_DEBIT_S, Runner
+from one.supervisor import THROUGHPUT_WINDOW_S, Runner
 
 ROOT = Path(__file__).resolve().parents[2]
 FAKE = ROOT / "engine" / "tests" / "fake_runner.py"
-REPOS = {"active": 0, "waiting": 0, "prefill": None, "decode_tokens": 0, "tps": None}
+REST = {"active": 0, "waiting": 0, "prefill": None, "decode_tokens": 0, "tps": None}
 
 
-class Horloge:
-    """Horloge injectee : `avance` deplace le temps sans attendre."""
+class Clock:
+    """Injected clock: `advance` moves time forward without waiting."""
 
     def __init__(self, t=0.0):
         self.t = t
@@ -25,30 +25,31 @@ class Horloge:
     def __call__(self):
         return self.t
 
-    def avance(self, secondes):
+    def advance(self, secondes):
         self.t += secondes
 
 
-class RunnerSansProcessus(Runner):
-    """Runner dont le processus est simule vivant : `generate` inscrit la requete sans rien lancer."""
+class RunnerWithoutProcess(Runner):
+    """Runner whose process is simulated as alive: `generate` records the request without launching
+    anything."""
 
     @property
     def alive(self):
         return True
 
 
-def sans_processus(clock=None, batch=False):
-    """Runner sans processus : `generate` l'inscrit en file, `_send` est remplace par un enregistreur."""
+def without_process(clock=None, batch=False):
+    """Runner without a process: `generate` queues it, `_send` is replaced by a recorder."""
     env = {"RUNNER_BATCH": "1"} if batch else {}
-    r = RunnerSansProcessus([sys.executable, "-c", "pass"], env, clock=clock or time.monotonic)
+    r = RunnerWithoutProcess([sys.executable, "-c", "pass"], env, clock=clock or time.monotonic)
     r.state = "ready"
-    r.envoyes = []
-    r._send = lambda obj: r.envoyes.append(obj) or True
+    r.already_sent = []
+    r._send = lambda obj: r.already_sent.append(obj) or True
     return r
 
 
-def recevoir(r, event):
-    """Route un evenement du runner comme le fait le lecteur de stdout, sous le verrou."""
+def receive(r, event):
+    """Route a runner event the way the stdout reader does, under the lock."""
     with r._lock:
         r._dispatch(event)
 
@@ -57,27 +58,27 @@ def lancer(r, rid):
     r.generate({"id": rid})
 
 
-def test_repos_sans_processus():
-    r = sans_processus()
-    assert r.activity == REPOS
+def test_rest_without_process():
+    r = without_process()
+    assert r.activity == REST
 
 
-def test_engine_state_repos_sans_runner():
-    assert Engine(Config()).state()["activity"] == ACTIVITY_REPOS == REPOS
+def test_engine_state_at_rest_without_runner():
+    assert Engine(Config()).state()["activity"] == ACTIVITY_REST == REST
 
 
-def test_engine_state_expose_le_runner():
-    horloge = Horloge()
-    engine = Engine(Config(), runner=sans_processus(clock=horloge), model_id="m")
+def test_engine_state_exposes_the_runner():
+    horloge = Clock()
+    engine = Engine(Config(), runner=without_process(clock=horloge), model_id="m")
     lancer(engine.runner, "a")
     assert engine.state()["activity"]["active"] == 1
 
 
-def test_prefill_puis_decodage():
-    horloge = Horloge()
-    r = sans_processus(clock=horloge)
+def test_prefill_then_decoding():
+    horloge = Clock()
+    r = without_process(clock=horloge)
     lancer(r, "a")
-    recevoir(r, {"event": "progress", "id": "a", "phase": "prefill", "processed": 1240, "total": 3000})
+    receive(r, {"event": "progress", "id": "a", "phase": "prefill", "processed": 1240, "total": 3000})
     assert r.activity == {
         "active": 1,
         "waiting": 0,
@@ -85,32 +86,32 @@ def test_prefill_puis_decodage():
         "decode_tokens": 0,
         "tps": 0.0,
     }
-    recevoir(r, {"event": "progress", "id": "a", "phase": "prefill", "processed": 3000, "total": 3000})
+    receive(r, {"event": "progress", "id": "a", "phase": "prefill", "processed": 3000, "total": 3000})
     assert r.activity["prefill"] == {"done": 3000, "total": 3000}
-    recevoir(r, {"event": "token", "id": "a", "text": "x", "ntoks": 1})
+    receive(r, {"event": "token", "id": "a", "text": "x", "ntoks": 1})
     assert r.activity["prefill"] is None
     assert r.activity["decode_tokens"] == 1
-    recevoir(r, {"event": "progress", "id": "a", "phase": "decode", "ntoks": 12, "prompt_tokens": 3000})
+    receive(r, {"event": "progress", "id": "a", "phase": "decode", "ntoks": 12, "prompt_tokens": 3000})
     assert r.activity["decode_tokens"] == 12
 
 
-def test_plusieurs_requetes_en_lot_sommees():
-    horloge = Horloge()
-    r = sans_processus(clock=horloge, batch=True)
+def test_several_batched_requests_are_summed():
+    horloge = Clock()
+    r = without_process(clock=horloge, batch=True)
     lancer(r, "a")
     lancer(r, "b")
     lancer(r, "c")
-    recevoir(r, {"event": "progress", "id": "a", "phase": "prefill", "processed": 1000, "total": 2000})
-    recevoir(r, {"event": "progress", "id": "b", "phase": "prefill", "processed": 500, "total": 1000})
-    recevoir(r, {"event": "token", "id": "c", "text": "x", "ntoks": 7})
+    receive(r, {"event": "progress", "id": "a", "phase": "prefill", "processed": 1000, "total": 2000})
+    receive(r, {"event": "progress", "id": "b", "phase": "prefill", "processed": 500, "total": 1000})
+    receive(r, {"event": "token", "id": "c", "text": "x", "ntoks": 7})
     act = r.activity
     assert act["active"] == 3 and act["waiting"] == 0
     assert act["prefill"] == {"done": 1500, "total": 3000}
     assert act["decode_tokens"] == 7
 
 
-def test_file_comptee_sans_etre_active():
-    r = sans_processus()
+def test_queued_requests_are_counted_but_not_active():
+    r = without_process()
     lancer(r, "a")
     lancer(r, "b")
     act = r.activity
@@ -118,71 +119,71 @@ def test_file_comptee_sans_etre_active():
     assert act["decode_tokens"] == 0
 
 
-def test_token_sans_ntoks_ne_bouge_pas_le_compteur():
-    horloge = Horloge()
-    r = sans_processus(clock=horloge)
+def test_token_without_ntoks_leaves_the_counter_alone():
+    horloge = Clock()
+    r = without_process(clock=horloge)
     lancer(r, "a")
-    recevoir(r, {"event": "token", "id": "a", "text": "ancien runner"})
+    receive(r, {"event": "token", "id": "a", "text": "old runner"})
     assert r.activity["decode_tokens"] == 0
     assert r.activity["tps"] == 0.0
 
 
-def test_remise_a_zero_apres_done():
-    horloge = Horloge()
-    r = sans_processus(clock=horloge)
+def test_reset_after_done():
+    horloge = Clock()
+    r = without_process(clock=horloge)
     lancer(r, "a")
-    recevoir(r, {"event": "token", "id": "a", "text": "x", "ntoks": 5})
-    horloge.avance(0.5)
-    recevoir(r, {"event": "done", "id": "a", "finish_reason": "stop", "ntoks": 5, "tps": 9.0})
-    assert r.activity == REPOS
+    receive(r, {"event": "token", "id": "a", "text": "x", "ntoks": 5})
+    horloge.advance(0.5)
+    receive(r, {"event": "done", "id": "a", "finish_reason": "stop", "ntoks": 5, "tps": 9.0})
+    assert r.activity == REST
 
 
-def test_remise_a_zero_apres_mort_du_runner():
-    horloge = Horloge()
-    r = sans_processus(clock=horloge)
+def test_reset_after_runner_death():
+    horloge = Clock()
+    r = without_process(clock=horloge)
     lancer(r, "a")
     lancer(r, "b")
-    recevoir(r, {"event": "token", "id": "a", "text": "x", "ntoks": 5})
+    receive(r, {"event": "token", "id": "a", "text": "x", "ntoks": 5})
     with r._lock:
         r._fail_all("runner died")
-    assert r.activity == REPOS
+    assert r.activity == REST
 
 
-def test_debit_fenetre_glissante():
-    horloge = Horloge(0.0)
-    assert FENETRE_DEBIT_S == 2.0
-    r = sans_processus(clock=horloge)
+def test_throughput_sliding_window():
+    horloge = Clock(0.0)
+    assert THROUGHPUT_WINDOW_S == 2.0
+    r = without_process(clock=horloge)
     lancer(r, "a")
-    recevoir(r, {"event": "token", "id": "a", "text": "x", "ntoks": 10})  # t=0 : premier jeton
-    horloge.avance(1.0)
-    recevoir(r, {"event": "token", "id": "a", "text": "x", "ntoks": 30})  # t=1 : +20
-    horloge.avance(0.5)
-    assert r.activity["tps"] == 20.0  # 30 jetons sur 1,5 s : la periode est plus courte que la fenetre
-    horloge.avance(1.0)  # t=2.5 : l'ajout de t=0 sort de la fenetre
-    assert r.activity["tps"] == 10.0  # 20 jetons sur 2 s
-    horloge.avance(1.0)  # t=3.5 : plus rien dans la fenetre
+    receive(r, {"event": "token", "id": "a", "text": "x", "ntoks": 10})  # t=0: first token
+    horloge.advance(1.0)
+    receive(r, {"event": "token", "id": "a", "text": "x", "ntoks": 30})  # t=1: +20
+    horloge.advance(0.5)
+    assert r.activity["tps"] == 20.0  # 30 tokens over 1.5 s: the period is shorter than the window
+    horloge.advance(1.0)  # t=2.5: the t=0 addition leaves the window
+    assert r.activity["tps"] == 10.0  # 20 tokens over 2 s
+    horloge.advance(1.0)  # t=3.5: nothing left in the window
     assert r.activity["tps"] == 0.0
     assert r.activity["decode_tokens"] == 30
 
 
-def test_debit_null_quand_rien_n_est_actif():
-    horloge = Horloge()
-    r = sans_processus(clock=horloge)
+def test_throughput_is_null_when_nothing_is_active():
+    horloge = Clock()
+    r = without_process(clock=horloge)
     assert r.activity["tps"] is None
     lancer(r, "a")
-    recevoir(r, {"event": "token", "id": "a", "text": "x", "ntoks": 4})
-    horloge.avance(0.5)
+    receive(r, {"event": "token", "id": "a", "text": "x", "ntoks": 4})
+    horloge.advance(0.5)
     assert r.activity["tps"] == 8.0
-    recevoir(r, {"event": "done", "id": "a", "finish_reason": "stop", "ntoks": 4})
+    receive(r, {"event": "done", "id": "a", "finish_reason": "stop", "ntoks": 4})
     assert r.activity["tps"] is None
 
 
-def test_requete_en_file_ne_compte_pas_ses_jetons():
-    horloge = Horloge()
-    r = sans_processus(clock=horloge)
+def test_a_queued_request_does_not_count_its_tokens():
+    horloge = Clock()
+    r = without_process(clock=horloge)
     lancer(r, "a")
     lancer(r, "b")
-    recevoir(r, {"event": "token", "id": "b", "text": "x", "ntoks": 3})
+    receive(r, {"event": "token", "id": "b", "text": "x", "ntoks": 3})
     assert r.activity["decode_tokens"] == 0
 
 
@@ -201,7 +202,7 @@ def runners():
         runner.stop(grace_s=2)
 
 
-def test_runner_reel_fake_compte_puis_remet_a_zero(runners):
+def test_real_runner_counts_then_resets(runners):
     r = runners()
     r.start(timeout_s=10)
     box = []
@@ -213,10 +214,10 @@ def test_runner_reel_fake_compte_puis_remet_a_zero(runners):
     thread.join(5)
     assert not thread.is_alive()
     assert box[-1]["event"] == "done"
-    assert r.activity == REPOS
+    assert r.activity == REST
 
 
-def test_runner_reel_fake_pendant_la_requete(runners):
+def test_real_runner_during_the_request(runners):
     r = runners()
     r.start(timeout_s=10)
     file: queue.Queue = queue.Queue()
@@ -235,13 +236,13 @@ def test_runner_reel_fake_pendant_la_requete(runners):
         time.sleep(0.01)
     thread.join(10)
     assert vu is not None and vu["active"] == 1 and vu["tps"] is not None
-    assert r.activity == REPOS
+    assert r.activity == REST
 
 
-def test_runner_reel_fake_mort_remet_a_zero(runners):
+def test_real_runner_death_resets(runners):
     r = runners()
     r.start(timeout_s=10)
     events = list(r.generate({"id": "a", "n_tokens": 5, "delay": 0.05, "die_after": 1}))
     assert events[-1]["event"] == "error"
     time.sleep(0.2)
-    assert r.activity == REPOS
+    assert r.activity == REST

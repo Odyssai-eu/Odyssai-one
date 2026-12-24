@@ -3,8 +3,8 @@ import OneKit
 import OneUI
 import SwiftUI
 
-/// Lien entre l'état observable (`EngineHost`, `CommandCenter`, stores) et `DashboardWindowView`, qui ne lit que des valeurs.
-/// La fenêtre « Tableau de bord » pilote les stores qu'elle affiche : modèles et grappe tournent tant qu'elle est ouverte.
+/// Link between the observable state (`EngineHost`, `CommandCenter`, stores) and `DashboardWindowView`, which only reads values.
+/// The "Dashboard" window drives the stores it displays: models and cluster run as long as it is open.
 struct DashboardContainer: View {
     let engine: EngineHost
     let language: LanguageStore
@@ -136,11 +136,11 @@ struct DashboardContainer: View {
         }
     }
 
-    /// Sélecteur de dossier : dossiers seulement, un seul choix, création permise, ouvert sur le dossier courant.
-    /// `nil` si l'utilisateur annule.
+    /// Folder picker: folders only, single choice, creation allowed, opened on the current folder.
+    /// `nil` if the user cancels.
     @MainActor
     private static func pickModelsDirectory(current: String?) -> String? {
-        // L'app est en mode accessoire : sans cela le sélecteur reste derrière les autres fenêtres.
+        // The app is in accessory mode: without this the picker stays behind other windows.
         NSApplication.shared.activate(ignoringOtherApps: true)
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
@@ -158,7 +158,7 @@ struct DashboardContainer: View {
         return url.path
     }
 
-    /// Valeurs de l'onglet Modèles, tant que le store existe ; sans store, « Moteur injoignable ».
+    /// Values of the Models tab, as long as the store exists; without a store, "Engine unreachable".
     private func modelsPanel(_ store: ModelsStore?) -> ModelsPanel {
         ModelsPanel(
             rows: store?.rows ?? [],
@@ -169,7 +169,7 @@ struct DashboardContainer: View {
         )
     }
 
-    /// Valeurs de la section « Réglages », tant que le store existe.
+    /// Values of the "Settings" section, as long as the store exists.
     private func settingsPanel(_ store: SettingsStore?) -> SettingsPanel? {
         guard let store else {
             return nil
@@ -188,7 +188,7 @@ struct DashboardContainer: View {
         )
     }
 
-    /// Valeurs de l'onglet Grappe, seulement quand le serveur est en mode replica.
+    /// Values of the Cluster tab, only when the server is in replica mode.
     private func replicaPanel(_ store: ReplicaStore?) -> ReplicaPanel? {
         guard let store, engine.dashboardModel?.dashboard.state?.mode == "replica" else {
             return nil

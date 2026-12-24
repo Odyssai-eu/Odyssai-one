@@ -3,10 +3,10 @@ import OneKit
 import OneUI
 import SwiftUI
 
-/// Lien entre l'état observable (`EngineHost`) et `MenuView`, qui ne lit que des paramètres.
+/// Link between the observable state (`EngineHost`) and `MenuView`, which only reads parameters.
 struct MenuContainer: View {
     let engine: EngineHost
-    /// Observé : un changement de langue recrée le menu, dont les textes sont figés à la construction.
+    /// Observed: a language change recreates the menu, whose texts are frozen at construction.
     let language: LanguageStore
     @Environment(\.openWindow) private var openWindow
 
@@ -17,7 +17,7 @@ struct MenuContainer: View {
             version: AppVersion.display(info: Bundle.main.infoDictionary),
             onOpenDashboard: {
                 openWindow(id: "dashboard")
-                // L'app est en mode accessoire : sans cela la fenêtre reste derrière les autres.
+                // The app is in accessory mode: without this the window stays behind the others.
                 NSApplication.shared.activate(ignoringOtherApps: true)
             },
             onRestart: { engine.restart() },
@@ -27,7 +27,7 @@ struct MenuContainer: View {
     }
 }
 
-/// Icône de la barre de menus : suit le tableau de bord, et l'alerte quand le processus est en panne.
+/// Menu bar icon: follows the dashboard, and shows an alert when the process has failed.
 struct MenuBarLabel: View {
     let engine: EngineHost
 

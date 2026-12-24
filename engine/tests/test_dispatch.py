@@ -1,8 +1,8 @@
-"""Repartition de l'inference (master en mode replica) : unitaires `Dispatcher`, puis bout en bout.
+"""Inference dispatch (master in replica mode): `Dispatcher` unit tests, then end to end.
 
-Unitaires : horloge injectee, listes de replicas fabriquees. Bout en bout : un master et deux replicas
-(Alpha, Beta) sur 127.0.0.1, faux runner partout. Attentes par boucles bornees ; chaque requete HTTP de test a
-un delai de 10 s. Aucun test ne contacte Internet. Chaque test arrete ses runners et ses serveurs.
+Unit tests: injected clock, fabricated replica lists. End to end: one master and two replicas
+(Alpha, Beta) on 127.0.0.1, fake runner everywhere. Waits via bounded loops; each test HTTP request has
+a 10 s timeout. No test contacts the Internet. Each test stops its runners and its servers.
 """
 
 import http.client
@@ -39,11 +39,11 @@ MODEL_FILES = {
     "model.safetensors": bytes(range(256)) * 4,
     "mode.txt": b"gen",
 }
-MESSAGES = [{"role": "user", "content": "salut"}]
+MESSAGES = [{"role": "user", "content": "hello"}]
 SSE_DONE = b"data: [DONE]"
 
 
-# --- unitaires : Dispatcher ------------------------------------------------------------------------
+# --- unit tests: Dispatcher ------------------------------------------------------------------------
 
 
 class Clock:
@@ -64,7 +64,7 @@ def view(name: str, *, status: str = "ok", phase: str = "ready", queue: int = 0,
 def make(
     replicas=(), local: bool = True, clock: Clock | None = None, ttl: float = 1800, local_slots: int = 1
 ):
-    """Dispatcher sur des replicas, un drapeau `local` et des places locales modifiables (`state`)."""
+    """Dispatcher over replicas, a `local` flag and modifiable local slots (`state`)."""
     clock = clock or Clock()
     state = {"replicas": list(replicas), "local": local, "local_slots": local_slots}
     dispatcher = Dispatcher(
@@ -112,7 +112,7 @@ def test_a_replica_that_is_not_ready_is_never_chosen(bad):
 
 def test_a_begun_request_sends_the_next_one_to_the_replica():
     dispatcher, _, _ = make([view("A")])
-    assert dispatcher.pick(None) == LOCAL  # egalite : le local d'abord
+    assert dispatcher.pick(None) == LOCAL  # tie: local first
     dispatcher.begin(LOCAL)
     assert dispatcher.pick(None) == "A"
 
@@ -146,8 +146,8 @@ def test_claim_counts_the_choice_at_once():
     dispatcher, _, _ = make([view("A")])
     assert dispatcher.claim(None) == LOCAL
     assert dispatcher.claim(None) == "A"
-    assert dispatcher.claim(None) == LOCAL  # 1 et 1 : egalite, le local d'abord
-    # `pick` ne compte rien : deux appels rendent la meme cible.
+    assert dispatcher.claim(None) == LOCAL  # 1 and 1: tie, local first
+    # `pick` counts nothing: two calls return the same target.
     dispatcher, _, _ = make([view("A")])
     assert dispatcher.pick(None) == dispatcher.pick(None) == LOCAL
 
@@ -157,18 +157,18 @@ def test_affinity_keeps_a_session_on_its_target_while_it_has_a_free_slot():
     assert dispatcher.pick("s") == LOCAL
     dispatcher.begin(LOCAL)
     dispatcher.begin(LOCAL)
-    assert dispatcher.pick("s") == LOCAL  # 2 places sur 4 prises : la session reste, cache garde
+    assert dispatcher.pick("s") == LOCAL  # 2 of 4 slots taken: the session stays, cache kept
     assert dispatcher.pick(None) == "A"
 
 
 def test_a_full_target_sends_its_session_to_a_free_one_and_the_session_follows():
-    # Cas mesure le 2026-12-20 : un replica a une place occupe par une longue generation, la meme
-    # session revient (client qui abandonne apres 600 s et rejoue) ; elle ne doit pas faire la queue.
+    # Case measured on 2026-12-20: a replica has a slot occupied by a long generation, the same
+    # session comes back (client gives up after 600 s and replays); it must not queue.
     dispatcher, _, _ = make([view("A", slots=1), view("B", slots=1)], local=False)
     assert dispatcher.claim("s") == "A"
-    assert dispatcher.claim("s") == "B"  # A pleine : la requete part sur B
+    assert dispatcher.claim("s") == "B"  # A full: the request goes to B
     dispatcher.end("B", True)
-    assert dispatcher.pick("s") == "B"  # A toujours pleine, la session est restee attachee a B
+    assert dispatcher.pick("s") == "B"  # A still full, the session stayed attached to B
 
 
 def test_a_replica_without_announced_slots_counts_one():
@@ -190,7 +190,7 @@ def test_affinity_moves_when_its_target_is_no_longer_ready():
     state["local"] = False
     assert dispatcher.pick("s") == "A"
     state["local"] = True
-    assert dispatcher.pick("s") == "A"  # l'affinite a suivi la nouvelle cible
+    assert dispatcher.pick("s") == "A"  # affinity followed the new target
 
 
 def test_affinity_expires_exactly_after_the_ttl_without_request():
@@ -199,9 +199,9 @@ def test_affinity_expires_exactly_after_the_ttl_without_request():
     assert dispatcher.pick("s") == LOCAL
     dispatcher.begin(LOCAL)
     clock.t = 1799.0
-    assert dispatcher.pick("s") == LOCAL  # encore tenue
+    assert dispatcher.pick("s") == LOCAL  # still held
     clock.t = 1799.0 + 1800.0
-    assert dispatcher.pick("s") == "A"  # 1 800 s apres la derniere requete : expiree
+    assert dispatcher.pick("s") == "A"  # 1 800 s after the last request: expired
 
 
 def test_affinity_expires_at_exactly_one_ttl_without_request():
@@ -219,9 +219,9 @@ def test_affinity_refresh_is_sliding():
     assert dispatcher.pick("s") == LOCAL
     dispatcher.begin(LOCAL)
     clock.t = 1000.0
-    assert dispatcher.pick("s") == LOCAL  # rafraichie jusqu'a 2800
+    assert dispatcher.pick("s") == LOCAL  # refreshed until 2800
     clock.t = 2700.0
-    assert dispatcher.pick("s") == LOCAL  # encore tenue (2700 < 2800), rafraichie jusqu'a 4500
+    assert dispatcher.pick("s") == LOCAL  # still held (2700 < 2800), refreshed until 4500
     clock.t = 4499.0
     assert dispatcher.pick("s") == LOCAL
     clock.t = 6300.0
@@ -247,8 +247,8 @@ def test_at_most_ten_thousand_sessions_and_the_oldest_is_evicted():
     for index in range(10_001):
         assert dispatcher.pick(f"s{index}") == LOCAL
     dispatcher.begin(LOCAL)
-    assert dispatcher.pick("s10000") == LOCAL  # la plus recente est gardee
-    assert dispatcher.pick("s0") == "A"  # la plus ancienne a ete evincee : choix neuf
+    assert dispatcher.pick("s10000") == LOCAL  # the most recent is kept
+    assert dispatcher.pick("s0") == "A"  # the oldest was evicted: fresh choice
 
 
 def test_targets_report_load_and_served_counts():
@@ -294,15 +294,15 @@ def test_session_of_reads_the_body_then_the_header():
     assert session_of({"messages": []}, None) is None
 
 
-# --- relais : issues directes, sans cluster -----------------------------------------------------
+# --- relay: direct exits, without a cluster -----------------------------------------------------
 
 
 @contextmanager
 def stub_replica(status: int):
-    """Faux replica : repond `status` a toute requete POST, en JSON `{}`. Rend son adresse."""
+    """Fake replica: replies `status` to every POST request, with JSON `{}`. Returns its address."""
 
     class Stub(BaseHTTPRequestHandler):
-        def do_POST(self):  # noqa: N802 (nom impose par http.server)
+        def do_POST(self):  # noqa: N802 (name imposed by http.server)
             self.rfile.read(int(self.headers.get("Content-Length") or 0))
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
@@ -325,7 +325,7 @@ def stub_replica(status: int):
 
 
 def relay_once(peer: dict):
-    """Relais d'une requete vide vers `peer`. Rend (issue, en-tetes ecrits, blocs ecrits)."""
+    """Relays an empty request to `peer`. Returns (outcome, written headers, written chunks)."""
     heads, chunks = [], []
     outcome = dispatch.relay(
         peer,
@@ -363,7 +363,7 @@ def test_relay_retries_a_refused_connection():
     assert (outcome, heads, chunks) == ("retry", [], [])
 
 
-# --- bout en bout : master et deux replicas ------------------------------------------------------
+# --- end to end: master and two replicas ---------------------------------------------------------
 
 
 def put_model(models_dir: Path, files: dict[str, bytes]) -> Path:
@@ -385,12 +385,12 @@ def chat_body(messages=None, **extra) -> dict:
 
 
 def slow(nonce: int, n: int = 30, delay: float = 0.05) -> str:
-    """Consigne pour le faux runner : `n` tokens espaces de `delay`. `nonce` rend chaque session unique."""
+    """Instruction for the fake runner: `n` tokens spaced by `delay`. `nonce` makes each session unique."""
     return "test:" + json.dumps({"n_tokens": n, "delay": delay, "nonce": nonce})
 
 
 def call(base: str, path: str, payload=None, *, method: str = "POST", secret: str | None = None):
-    """Requete HTTP reelle. Rend (statut, corps brut). `secret` : la requete est signee comme un replica."""
+    """Real HTTP request. Returns (status, raw body). `secret`: the request is signed like a replica."""
     parts = urlsplit(base)
     body = None if payload is None else json.dumps(payload).encode("utf-8")
     headers = {"Content-Type": "application/json"} if body is not None else {}
@@ -418,7 +418,7 @@ def wait_until(predicate, what: str, limit: float = LOOP_S) -> None:
         if predicate():
             return
         time.sleep(0.02)
-    raise AssertionError(f"{what} non atteint en {limit} s")
+    raise AssertionError(f"{what} not reached in {limit} s")
 
 
 def runner_events(engine) -> list[dict]:
@@ -427,7 +427,7 @@ def runner_events(engine) -> list[dict]:
 
 
 def gens(engine) -> list[str]:
-    """Identifiants des requetes `gen` recues par le faux runner de `engine`."""
+    """IDs of the `gen` requests received by the fake runner of `engine`."""
     return [e["id"] for e in runner_events(engine) if e.get("event") == "got" and e.get("cmd") == "gen"]
 
 
@@ -443,9 +443,9 @@ def entry(name: str, port: int) -> dict:
 class Cluster:
     master: object
     mbase: str
-    replicas: dict  # nom -> (engine, base)
-    peers: list = field(default_factory=list)  # pairs Bonjour fabriques : le master lit cette liste
-    stop: object = None  # arret d'un serveur de replica en cours de test (fixture `node`)
+    replicas: dict  # name -> (engine, base)
+    peers: list = field(default_factory=list)  # Bonjour peers created: the master reads this list
+    stop: object = None  # stop of a replica server during the test (fixture `node`)
 
     def base(self, name: str) -> str:
         return self.replicas[name][1]
@@ -475,7 +475,7 @@ class Cluster:
 
 @pytest.fixture
 def cluster(node):
-    """Un master et deux replicas (Alpha, Beta) appaires, en mode replica ; le registre du master les voit."""
+    """A master and two paired replicas (Alpha, Beta), in replica mode; the master's registry sees them."""
     master, mbase = node("master", role="master", cluster_secret=SECRET, runner_factory=fake_runner_factory)
     alpha, abase = node("Alpha", role="replica", cluster_secret=SECRET, runner_factory=fake_runner_factory)
     beta, bbase = node("Beta", role="replica", cluster_secret=SECRET, runner_factory=fake_runner_factory)
@@ -497,17 +497,17 @@ def replicas_ready(c: Cluster) -> bool:
 
 
 def bring_up(c: Cluster) -> None:
-    """Charge MODEL sur le master ; le modele part vers les deux replicas, qui sont prets."""
+    """Load MODEL on the master; the model goes out to both replicas, which are ready."""
     put_model(c.master.config.models_dir, MODEL_FILES)
     status, body = call_json(c.mbase, "/admin/load", {"model": MODEL})
     assert status == 202, body
-    wait_until(lambda: c.master.loaded(), "master charge")
-    wait_until(lambda: replicas_ready(c), "replicas prets")
+    wait_until(lambda: c.master.loaded(), "master loaded")
+    wait_until(lambda: replicas_ready(c), "replicas ready")
 
 
 @contextmanager
 def local_busy(master):
-    """Le runner du master est occupe : les requetes suivantes vont aux replicas (Alpha d'abord)."""
+    """The master's runner is busy: subsequent requests go to the replicas (Alpha first)."""
     master.dispatcher.begin(LOCAL)
     try:
         yield
@@ -528,7 +528,7 @@ def open_stream(base: str, payload: dict):
 
 
 def read_frames(resp, limit: int | None = None) -> list[bytes]:
-    """Lignes `data:` jusqu'a la fermeture, ou `limit` lignes. Une coupure en cours de flux est tolere."""
+    """`data:` lines until close, or `limit` lines. A mid-stream disconnect is tolerated."""
     lines: list[bytes] = []
     try:
         while limit is None or len(lines) < limit:
@@ -575,7 +575,7 @@ ZERO = {"in": 0, "out": 0}
 
 
 def test_master_status_relays_the_tokens_of_each_replica(cluster):
-    """Un tableau de bord lit les jetons des replicas sur le master : il n'a pas leur cle."""
+    """A dashboard reads the replicas' tokens on the master: it does not have their key."""
     bring_up(cluster)
     status, _ = call_json(cluster.base("Alpha"), "/v1/chat/completions", chat_body())
     assert status == 200
@@ -584,7 +584,7 @@ def test_master_status_relays_the_tokens_of_each_replica(cluster):
     counted = cluster.replicas["Alpha"][0].tokens.state()
     assert counted["odo"]["in"] > 0 and counted["odo"]["out"] > 0
     assert relayed == {"Alpha": counted, "Beta": {"since_load": ZERO, "odo": ZERO}}
-    # Un replica que le master ne peut pas servir pour l'instant garde sa ligne : son total ne disparait pas.
+    # A replica the master cannot serve right now keeps its row: its total does not disappear.
     cluster.master.replicas.set_phase("Beta", "error", error="busy")
     assert [r["name"] for r in cluster.master.status()["replicas"]] == ["Alpha", "Beta"]
 
@@ -609,7 +609,7 @@ def test_messages_are_relayed_too(cluster):
     assert status == status_direct == 200
     assert {k: v for k, v in relayed.items() if k != "id"} == {k: v for k, v in direct.items() if k != "id"}
     after = cluster.gen_counts()
-    # Une requete relayee, puis l'appel direct : deux generations sur Alpha, rien ailleurs.
+    # One relayed request, then the direct call: two generations on Alpha, nothing elsewhere.
     assert after == {**before, "Alpha": before["Alpha"] + 2}
 
 
@@ -634,7 +634,7 @@ def test_a_stream_is_relayed_without_buffering(cluster):
         finally:
             conn.close()
     assert resp.status == 200
-    assert done is not None, "le flux ne se termine pas par [DONE]"
+    assert done is not None, "the stream does not end with [DONE]"
     assert first < (started + done) / 2, (first - started, done - started)
 
 
@@ -652,7 +652,7 @@ def test_a_stream_is_relayed_in_full_with_done(cluster):
 
 
 def post_headers(base: str, session: str) -> dict:
-    """Requete avec la session dans l'en-tete `X-Session-Id` seulement (le corps n'en porte pas)."""
+    """Request with the session only in the `X-Session-Id` header (the body does not carry it)."""
     parts = urlsplit(base)
     conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=TIMEOUT)
     try:
@@ -671,8 +671,8 @@ def post_headers(base: str, session: str) -> dict:
 
 def test_the_same_session_goes_back_to_the_same_target_body_and_header(cluster):
     bring_up(cluster)
-    # Premiere requete : le local est occupe, la session va a Alpha. Ensuite le local est libre : sans
-    # affinite, la session retournerait au local (egalite, local d'abord).
+    # First request: local is busy, the session goes to Alpha. Then local is free: without
+    # affinity, the session would go back to local (tie, local first).
     with local_busy(cluster.master):
         status, first = call_json(cluster.mbase, "/v1/chat/completions", chat_body(session_id="session-A"))
     assert status == 200
@@ -688,8 +688,8 @@ def test_the_same_session_goes_back_to_the_same_target_body_and_header(cluster):
 
 def test_a_replica_that_is_down_is_retried_once_on_another_target(cluster):
     bring_up(cluster)
-    # Le local ne sert pas. Alpha (premier par ordre alphabetique) est arrete, mais le registre, lui, ne
-    # l'a pas vu : la premiere tentative echoue avant le premier octet, la seconde va a Beta.
+    # Local does not serve. Alpha (first alphabetically) is stopped, but the registry has not
+    # seen it: the first attempt fails before the first byte, the second goes to Beta.
     cluster.master.loaded = lambda: False
     cluster.stop(cluster.base("Alpha"))
     status, payload = call_json(cluster.mbase, "/v1/chat/completions", chat_body())
@@ -701,19 +701,20 @@ def test_a_replica_whose_splash_died_gets_no_more_requests(cluster, fake_splash)
     alpha = cluster.engine("Alpha")
     alpha.runner_factory = fake_splash.runner
     bring_up(cluster)
-    with local_busy(cluster.master):  # Alpha passe avant Beta : c'est Splash qui repond
+    with local_busy(cluster.master):  # Alpha goes before Beta: it's Splash that answers
         status, payload = call_json(cluster.mbase, "/v1/chat/completions", chat_body())
         assert status == 200, payload
-        assert payload["choices"][0]["message"]["content"] == "salut"
+        assert payload["choices"][0]["message"]["content"] == "hello"
 
         fake_splash.kill()
-        wait_until(lambda: alpha.state()["runner"] == "error", "mort de Splash vue par Alpha")
-        # Le master n'a pas encore sonde Alpha : sa reponse 503 envoie la requete a Beta, sans erreur client.
+        wait_until(lambda: alpha.state()["runner"] == "error", "Splash's death seen by Alpha")
+        # The master hasn't probed Alpha yet: its 503 response sends the request to Beta, with no client
+        # error.
         status, payload = call_json(cluster.mbase, "/v1/chat/completions", chat_body())
         assert status == 200, payload
         assert cluster.served_by(payload["id"]) == ["Beta"]
 
-        # Un sondage suffit : Alpha n'est plus une cible.
+        # A single poll is enough: Alpha is no longer a target.
         cluster.master.replicas.poll_once()
         view = cluster.master.replicas.get("Alpha")
         assert (view["runner"], view["phase"]) == ("error", "idle")
@@ -721,8 +722,8 @@ def test_a_replica_whose_splash_died_gets_no_more_requests(cluster, fake_splash)
         assert dispatcher.pick(None, frozenset({LOCAL, "Beta"})) is None
         assert dispatcher.pick(None) == "Beta"
 
-    # Le mecanisme existant de la flotte recharge ensuite le modele sur Alpha, qui redevient une cible.
-    wait_until(lambda: replicas_ready(cluster), "Alpha recharge")
+    # The fleet's existing mechanism then reloads the model on Alpha, which becomes a target again.
+    wait_until(lambda: replicas_ready(cluster), "Alpha reloads")
     assert cluster.master.dispatcher.pick(None, frozenset({LOCAL, "Beta"})) == "Alpha"
 
 
@@ -734,7 +735,7 @@ def test_with_both_replicas_down_and_no_local_model_the_answer_is_503(cluster):
     status, payload = call_json(cluster.mbase, "/v1/chat/completions", chat_body())
     assert status == 503
     assert payload["error"]["type"] == "no_model_loaded"
-    assert "injoignables" in payload["error"]["message"]
+    assert "unreachable" in payload["error"]["message"]
     status, payload = call_json(
         cluster.mbase, "/v1/messages", {"model": "x", "max_tokens": 4, "messages": MESSAGES}
     )
@@ -745,7 +746,7 @@ def test_with_both_replicas_down_and_no_local_model_the_answer_is_503(cluster):
 def test_no_retry_after_the_first_byte(cluster):
     proxy = CutProxy(cluster.engine("Alpha").listen_port)
     try:
-        # Le proxy est pose avant le premier sondage : le registre y dirige le relais.
+        # The proxy is set before the first poll: the registry directs the relay there.
         cluster.set_port("Alpha", proxy.port)
         bring_up(cluster)
         before = cluster.gen_counts()
@@ -753,15 +754,15 @@ def test_no_retry_after_the_first_byte(cluster):
             conn, resp = open_stream(cluster.mbase, chat_body(stream=True, session_id=slow(7, n=60)))
             try:
                 first = read_frames(resp, limit=1)
-                assert first, "aucun fragment recu avant la coupure"
-                proxy.reset_all()  # coupure apres le premier fragment : le client a deja recu des octets
+                assert first, "no fragment received before the cut"
+                proxy.reset_all()  # cut after the first fragment: the client has already received bytes
                 rest = read_frames(resp)
             finally:
                 resp.close()
                 conn.close()
         assert SSE_DONE not in first + rest
         after = cluster.gen_counts()
-        assert after["Beta"] == before["Beta"], "la requete a ete rejouee sur Beta"
+        assert after["Beta"] == before["Beta"], "the request was replayed on Beta"
         assert after[LOCAL] == before[LOCAL]
     finally:
         proxy.close()
@@ -775,7 +776,7 @@ def test_a_replica_error_400_is_copied_without_retry(cluster):
     status_direct, direct = call_json(cluster.base("Alpha"), "/v1/chat/completions", {"model": "x"})
     assert status == status_direct == 400
     assert relayed == direct
-    assert cluster.gen_counts() == before  # rien n'a ete genere, donc rien n'a ete rejoue
+    assert cluster.gen_counts() == before  # nothing was generated, so nothing was replayed
 
 
 def test_a_client_leaving_mid_stream_cancels_on_the_replica(cluster):
@@ -785,23 +786,23 @@ def test_a_client_leaving_mid_stream_cancels_on_the_replica(cluster):
         try:
             first = read_frames(resp, limit=1)
         finally:
-            resp.close()  # le makefile de la reponse garde le socket ouvert : il faut fermer les deux
+            resp.close()  # the response's makefile keeps the socket open: both must be closed
             conn.close()
-    assert first, "aucun fragment recu"
+    assert first, "no fragment received"
     rid = json.loads(first[0][len(b"data: ") :])["id"]
     engine = cluster.engine("Alpha")
 
     def cancelled() -> bool:
         return any(e.get("cmd") == "cancel" and e.get("id") == rid for e in runner_events(engine))
 
-    wait_until(cancelled, "annulation sur le replica", limit=CANCEL_S)
+    wait_until(cancelled, "cancellation on the replica", limit=CANCEL_S)
 
 
-# --- routes miroir, modes, arret -----------------------------------------------------------------
+# --- mirror routes, modes, shutdown ---------------------------------------------------------------
 
 
 class CutProxy:
-    """Relais TCP de test vers un replica. `reset_all` coupe (RST) les connexions en cours."""
+    """Test TCP relay to a replica. `reset_all` cuts (RST) the connections in progress."""
 
     def __init__(self, upstream_port: int):
         self.upstream_port = upstream_port
@@ -865,7 +866,7 @@ def _forward(src: socket.socket, dst: socket.socket) -> None:
 
 
 def _reset(sock: socket.socket) -> None:
-    """Ferme avec RST (SO_LINGER a zero) : le pair voit une erreur de connexion, pas une fin propre."""
+    """Closes with RST (SO_LINGER at zero): the peer sees a connection error, not a clean end."""
     try:
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
         sock.close()
@@ -882,7 +883,7 @@ def test_mirror_routes_need_the_signature_and_a_replica_and_no_api_key(node):
     status, body = call_json(rbase, "/cluster/load", {"id": MODEL}, secret=SECRET)
     assert status == 202, body
     wait_until(
-        lambda: call_json(rbase, "/admin/state", method="GET")[1]["runner"] == "ready", "replica charge"
+        lambda: call_json(rbase, "/admin/state", method="GET")[1]["runner"] == "ready", "replica loaded"
     )
     body = chat_body()
     assert call(rbase, "/cluster/v1/chat/completions", body)[0] == 401
@@ -895,7 +896,7 @@ def test_mirror_routes_need_the_signature_and_a_replica_and_no_api_key(node):
         rbase, "/cluster/v1/messages", {"model": "x", "max_tokens": 4, "messages": MESSAGES}, secret=SECRET
     )
     assert status == 200 and payload["type"] == "message"
-    # La route publique du replica garde sa cle d'API.
+    # The replica's public route keeps its API key.
     assert call(rbase, "/v1/chat/completions", body)[0] == 401
 
 
@@ -907,7 +908,7 @@ def test_mirror_chat_accepts_a_body_over_one_megabyte_but_other_cluster_routes_d
     put_model(replica.config.models_dir, MODEL_FILES)
     assert call_json(rbase, "/cluster/load", {"id": MODEL}, secret=SECRET)[0] == 202
     wait_until(
-        lambda: call_json(rbase, "/admin/state", method="GET")[1]["runner"] == "ready", "replica charge"
+        lambda: call_json(rbase, "/admin/state", method="GET")[1]["runner"] == "ready", "replica loaded"
     )
     big = chat_body(messages=[{"role": "user", "content": "a" * (2 * 1024 * 1024)}])
     status, payload = call_json(rbase, "/cluster/v1/chat/completions", big, secret=SECRET)

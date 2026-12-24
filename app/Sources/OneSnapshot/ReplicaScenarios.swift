@@ -3,8 +3,8 @@ import OneKit
 import OneUI
 import SwiftUI
 
-/// Captures de l'onglet Grappe (dans le tableau de bord) : hors mode replica, master, replica non appairé et appairé,
-/// et la confirmation de passage en mode replica, rendue seule comme les autres feuilles.
+/// Captures of the Cluster tab (in the dashboard): not in replica mode, master, unpaired and paired replica,
+/// and the confirmation for switching to replica mode, rendered alone like the other sheets.
 @MainActor
 enum ReplicaScenarios {
     static let all: [Snapshot] = [
@@ -21,7 +21,7 @@ enum ReplicaScenarios {
         cluster("dashboard-cluster-join", role: "replica", cluster: "", panel: ReplicaPanel(
             role: "replica",
             masters: [miniSalon, macBureau],
-            lastError: "Code d'appairage refusé : il a expiré ou il a déjà été utilisé.",
+            lastError: "Pairing code rejected: it has expired or it has already been used.",
             draftCode: "12345678",
             selectedMaster: "mini-salon"
         )),
@@ -33,7 +33,7 @@ enum ReplicaScenarios {
         Snapshot(name: "replica-confirm", width: 360, view: AnyView(ReplicaConfirmView(onCancel: {}, onActivate: {}))),
     ]
 
-    // MARK: - Pairs et replicas d'exemple
+    // MARK: - Sample peers and replicas
 
     private static let miniSalon = Peer(name: "mini-salon", host: "mini-salon.local", port: 8686,
                                         txt: ["role": "master", "version": "0.1.0", "model": "", "cluster": "1a2b3c4d"])
@@ -60,9 +60,9 @@ enum ReplicaScenarios {
         replicas.map(ReplicaRow.init)
     }
 
-    // MARK: - Onglet
+    // MARK: - Tab
 
-    /// L'onglet Grappe en mode replica, avec le bloc tel que `panel` le décrit.
+    /// The Cluster tab in replica mode, with the block as described by `panel`.
     private static func cluster(_ name: String, role: String, cluster: String, panel: ReplicaPanel) -> Snapshot {
         let state = ServerState(
             version: "1.0.0",

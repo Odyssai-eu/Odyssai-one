@@ -255,7 +255,7 @@ def pick_threshold(dev_sets, family, decoder="v2", grid=GRID, span_data_path=Non
 
 
 if __name__ == "__main__":  # self-test on the fragment cases seen in run C
-    text = "Le formulaire indique [pavel_200015@summit15.example.org] dans adresse courriel."
+    text = "The form shows [pavel_200015@summit15.example.org] in the email address field."
     names = ["EMAIL_ADDRESS", "PERSON"]
     import unicodedata  # noqa
     # fake token offsets: split at every non-alnum boundary

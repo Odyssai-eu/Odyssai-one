@@ -14,21 +14,21 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-# VENDORISÉ — ce fichier n'est PAS de nous. Copie verbatim de
+# VENDORED — this file is NOT ours. Verbatim copy of
 #   https://huggingface.co/pipenetwork/Laguna-S-2.1-MLX-8bit/blob/main/laguna.py
-#   (source : https://github.com/PipeNetwork/laguna-mlx, récupéré 2026-07-25)
-# Garder byte-identique à l'upstream sauf ce bloc, pour que le diff d'une
-# future mise à jour reste lisible.
+#   (source: https://github.com/PipeNetwork/laguna-mlx, retrieved 2026-07-25)
+# Keep byte-identical to upstream except this block, so the diff of a
+# future update stays readable.
 #
-# Pourquoi vendoriser : mlx-lm n'a AUCUN support de `laguna` — issue
-# ml-explore/mlx-lm #1378, ouverte depuis 2026-06-08, et 0.31.3 (la version
-# épinglée dans requirements-node.txt) est déjà la dernière publiée. Sans ce
-# module, tout chargement de Laguna meurt sur "Model type laguna not supported".
+# Why vendor: mlx-lm has NO support for `laguna` — issue
+# ml-explore/mlx-lm #1378, open since 2026-06-08, and 0.31.3 (the version
+# pinned in requirements-node.txt) is already the latest release. Without this
+# module, any Laguna load dies on "Model type laguna not supported".
 #
-# Attention au layout des poids : ce module attend les quants pipenetwork.
-# Le quant Q9 d'inferencerlabs est INCOMPATIBLE — préfixe `language_model.`,
-# routeur en `mlp.gate.proj.*`, et `switch_mlp.gate_up_proj` fusionné là où
-# SwitchGLU veut `gate_proj`/`up_proj` séparés. Ne pas perdre de temps dessus.
+# Watch the weight layout: this module expects pipenetwork quants.
+# The Q9 quant from inferencerlabs is INCOMPATIBLE — `language_model.` prefix,
+# router at `mlp.gate.proj.*`, and `switch_mlp.gate_up_proj` fused where
+# SwitchGLU wants separate `gate_proj`/`up_proj`. Don't waste time on it.
 #
 # MLX port of poolside/Laguna-S-2.1 (118B-A8B sparse MoE).
 #

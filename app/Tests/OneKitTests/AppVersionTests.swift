@@ -3,7 +3,7 @@ import OneKit
 
 @Suite("AppVersion.display")
 struct AppVersionTests {
-    @Test("version courte et build")
+    @Test("short version and build")
     func fullDictionary() {
         let info: [String: Any] = [
             "CFBundleShortVersionString": "0.1.0",
@@ -12,13 +12,13 @@ struct AppVersionTests {
         #expect(AppVersion.display(info: info) == "0.1.0 (42)")
     }
 
-    @Test("sans CFBundleVersion")
+    @Test("without CFBundleVersion")
     func missingBuild() {
         let info: [String: Any] = ["CFBundleShortVersionString": "0.1.0"]
         #expect(AppVersion.display(info: info) == "0.1.0")
     }
 
-    @Test("CFBundleVersion vide")
+    @Test("empty CFBundleVersion")
     func emptyBuild() {
         let info: [String: Any] = [
             "CFBundleShortVersionString": "0.1.0",
@@ -27,17 +27,17 @@ struct AppVersionTests {
         #expect(AppVersion.display(info: info) == "0.1.0")
     }
 
-    @Test("dictionnaire vide")
+    @Test("empty dictionary")
     func emptyDictionary() {
         #expect(AppVersion.display(info: [:]) == "dev")
     }
 
-    @Test("dictionnaire nil")
+    @Test("nil dictionary")
     func nilDictionary() {
         #expect(AppVersion.display(info: nil) == "dev")
     }
 
-    @Test("version courte vide")
+    @Test("empty short version")
     func emptyShortVersion() {
         let info: [String: Any] = [
             "CFBundleShortVersionString": "",
@@ -46,7 +46,7 @@ struct AppVersionTests {
         #expect(AppVersion.display(info: info) == "dev")
     }
 
-    @Test("version courte qui n'est pas une chaîne")
+    @Test("short version that is not a string")
     func nonStringShortVersion() {
         let info: [String: Any] = [
             "CFBundleShortVersionString": 1,

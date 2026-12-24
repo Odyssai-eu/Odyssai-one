@@ -1,7 +1,7 @@
-"""Confiance du code d'un modele : registre `trusted-code.json`, empreinte, consentement, telechargement.
+"""Trust in a model's code: `trusted-code.json` registry, fingerprint, consent, download.
 
-Dossiers factices dans `tmp_path`, faux runner comme dans `test_models.py` (mode dans `mode.txt`).
-Le modele telecharge passe par un serveur HTTP local (127.0.0.1), jamais par Internet.
+Fake folders in `tmp_path`, fake runner as in `test_models.py` (mode in `mode.txt`).
+The downloaded model goes through a local HTTP server (127.0.0.1), never through the Internet.
 """
 
 import hashlib
@@ -39,7 +39,7 @@ def write(path: Path, text: str) -> Path:
 def model(
     folder: Path, weights: int = 100, config: str | None = CONFIG_TEXT, mode: str | None = None
 ) -> Path:
-    """Dossier de modele factice. `config=None` : pas de config.json. `mode` : ecrit mode.txt."""
+    """Fake model folder. `config=None`: no config.json. `mode`: writes mode.txt."""
     folder.mkdir(parents=True, exist_ok=True)
     if config is not None:
         (folder / "config.json").write_text(config, encoding="utf-8")
@@ -50,7 +50,7 @@ def model(
 
 
 def coded(root: Path, name: str, mode: str = "gen", weights: int = 100) -> Path:
-    """Modele avec un fichier Python, chargeable par le faux runner."""
+    """Model with a Python file, loadable by the fake runner."""
     folder = model(root / name, weights=weights, mode=mode)
     write(folder / "modeling.py", "MODELE = 1\n")
     return folder
@@ -61,7 +61,7 @@ def file_sha(path: Path) -> str:
 
 
 def origin(folder: Path, files: dict[str, str]) -> None:
-    """Ecrit l'origine d'un telechargement (source `url`). Documentaire : elle ne donne aucune confiance."""
+    """Writes the origin of a download (source `url`). Informational only: it grants no trust."""
     write(folder / models.ORIGIN_NAME, json.dumps({"source": "url", "id": folder.name, "files": files}))
 
 
@@ -99,7 +99,7 @@ def state(base: str) -> dict:
 
 
 def served_entry(served: dict, server_base: str, model_id: str, files: dict[str, bytes]) -> dict:
-    """Entree de modele (source `url`) dont les fichiers sont servis par `files_server` (sous `model_id/`)."""
+    """Model entry (source `url`) whose files are served by `files_server` (under `model_id/`)."""
     for name, data in files.items():
         served[f"{model_id}/{name}"] = data
     return {
@@ -119,7 +119,7 @@ def ram():
 
 @pytest.fixture
 def local(serve, tmp_path, ram):
-    """Serveur dont le dossier de modeles est `tmp_path/models`, configuration dans `tmp_path/home`."""
+    """Server whose models folder is `tmp_path/models`, configuration in `tmp_path/home`."""
     root = tmp_path / "models"
     engine = Engine(
         Config(models_dir=root),
@@ -135,7 +135,7 @@ def local(serve, tmp_path, ram):
 
 @pytest.fixture
 def files_server():
-    """Sert `served` (chemin -> octets) sur 127.0.0.1. Rend (dictionnaire, URL de base)."""
+    """Serves `served` (path -> bytes) on 127.0.0.1. Returns (dictionary, base URL)."""
     served: dict[str, bytes] = {}
 
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -225,7 +225,7 @@ def test_auto_map_in_any_root_config_means_custom_code(tmp_path, name):
 
 
 def test_unreadable_config_without_py_is_not_custom_code(tmp_path):
-    assert models.has_custom_code(model(tmp_path / "e", config="{pas du json")) is False
+    assert models.has_custom_code(model(tmp_path / "e", config="{not json")) is False
 
 
 # --- code_digest -----------------------------------------------------------------------------
@@ -279,25 +279,25 @@ def test_code_digest_ignores_weights_and_mode_file(tmp_path):
     folder = coded(tmp_path, "m", mode="gen")
     before = models.code_digest(folder)
     (folder / "model.safetensors").write_bytes(b"y" * 5000)
-    write(folder / "mode.txt", "autre")
+    write(folder / "mode.txt", "other")
     assert models.code_digest(folder) == before
 
 
-# --- registre : fichier, modes, relecture ----------------------------------------------------
+# --- registry: file, modes, re-read ----------------------------------------------------------
 
 
 def test_consent_writes_the_registry_next_to_config_with_resolved_keys_and_0600(local, tmp_path):
     base, engine, root = local
     coded(root, "code")
-    coded(root, "autre")
-    for name in ("code", "autre"):
+    coded(root, "other")
+    for name in ("code", "other"):
         status, _ = js(base, "POST", "/admin/load", {"model": name, "allow_code": True})
         assert status == 202
         assert engine.wait_loaded(TIMEOUT)
     home = tmp_path / "home"
     approved = home / "trusted-code.json"
     assert os.stat(approved).st_mode & 0o777 == 0o600
-    expected = {str((root / name).resolve()): models.code_digest(root / name) for name in ("code", "autre")}
+    expected = {str((root / name).resolve()): models.code_digest(root / name) for name in ("code", "other")}
     assert registry(home) == expected
     assert list(registry(home)) == sorted(expected)
 
@@ -315,7 +315,7 @@ def test_without_config_path_nothing_is_written(tmp_path):
     assert list(tmp_path.rglob("trusted-code.json")) == []
 
 
-@pytest.mark.parametrize("content", ["{pas du json", "[]", '{"/chemin": 3}', ""])
+@pytest.mark.parametrize("content", ["{not json", "[]", '{"/chemin": 3}', ""])
 def test_corrupted_registry_reads_as_empty_without_error(serve, tmp_path, content):
     root = tmp_path / "models"
     folder = coded(root, "code")
@@ -353,11 +353,11 @@ def test_a_restarted_engine_rereads_the_registry_from_disk(tmp_path):
         second.shutdown()
 
 
-# --- consentement et ATTAQUE -----------------------------------------------------------------
+# --- consent and ATTACK -----------------------------------------------------------------
 
 
 def test_attack_forged_folder_with_matching_origin_is_428(local):
-    """ATTAQUE : un dossier fabrique, avec un .py et une origine aux empreintes exactes, doit etre refuse."""
+    """ATTACK: a forged folder, with a .py file and an origin with exact fingerprints, must be refused."""
     base, engine, root = local
     folder = coded(root, "forge")
     origin(
@@ -406,8 +406,8 @@ def test_allow_code_loads_the_untrusted_model(local):
 
 
 def test_consent_follows_the_content_of_the_code(local, tmp_path):
-    """allow_code reussi -> inscrit ; rechargement sans allow_code -> 202 ; .py modifie -> 428 ;
-    allow_code -> 202 et le registre porte le nouveau digest."""
+    """successful allow_code -> registered; reload without allow_code -> 202; .py modified -> 428;
+    allow_code -> 202 and the registry carries the new digest."""
     base, engine, root = local
     folder = coded(root, "code")
     status, _ = js(base, "POST", "/admin/load", {"model": "code", "allow_code": True})
@@ -431,13 +431,13 @@ def test_consent_follows_the_content_of_the_code(local, tmp_path):
 
 def test_failed_load_with_allow_code_registers_nothing(local, tmp_path):
     base, engine, root = local
-    coded(root, "casse", mode="die")
-    status, _ = js(base, "POST", "/admin/load", {"model": "casse", "allow_code": True})
+    coded(root, "broken", mode="die")
+    status, _ = js(base, "POST", "/admin/load", {"model": "broken", "allow_code": True})
     assert status == 202
     assert engine.wait_loaded(TIMEOUT)
     assert state(base)["error"] is not None
     assert not (tmp_path / "home" / "trusted-code.json").exists()
-    status, obj = js(base, "POST", "/admin/load", {"model": "casse"})
+    status, obj = js(base, "POST", "/admin/load", {"model": "broken"})
     assert (status, obj["error"]["type"]) == (428, "untrusted_model_code")
 
 
@@ -449,13 +449,13 @@ def test_too_large_and_untrusted_gives_428_first_and_allow_code_type_is_checked(
     assert (status, obj["error"]["type"]) == (428, "untrusted_model_code")
     status, obj = js(base, "POST", "/admin/load", {"model": "gros", "allow_code": True})
     assert (status, obj["error"]["type"]) == (422, "model_too_large")
-    status, obj = js(base, "POST", "/admin/load", {"model": "gros", "allow_code": "oui"})
+    status, obj = js(base, "POST", "/admin/load", {"model": "gros", "allow_code": "yes"})
     assert (status, obj["error"]["type"]) == (400, "invalid_request_error")
     assert not engine.loading
     assert state(base)["runner"] == "absent"
 
 
-# --- scan et /admin/models/local -------------------------------------------------------------
+# --- scan and /admin/models/local -------------------------------------------------------------
 
 
 def test_scan_without_callback_trusts_only_code_free_models(tmp_path):
@@ -466,7 +466,7 @@ def test_scan_without_callback_trusts_only_code_free_models(tmp_path):
         code, {"modeling.py": file_sha(code / "modeling.py"), "config.json": file_sha(code / "config.json")}
     )
     items = {item["id"]: item for item in models.scan(root)}
-    # Une origine aux bonnes empreintes ne donne aucune confiance.
+    # An origin with the right fingerprints grants no trust.
     assert (items["code"]["custom_code"], items["code"]["trusted"]) == (True, False)
     assert (items["plain"]["custom_code"], items["plain"]["trusted"]) == (False, True)
 
@@ -550,7 +550,7 @@ def test_autoload_of_untrusted_code_sets_error_and_keeps_config_model(tmp_path):
         reloaded.shutdown()
 
 
-# --- telechargement de bout en bout ----------------------------------------------------------
+# --- end-to-end download ---------------------------------------------------------------------
 
 
 def test_download_registers_the_code_then_loads_without_consent_and_a_modified_py_is_428(
@@ -609,7 +609,7 @@ def test_failing_install_callback_puts_the_download_in_error(tmp_path, files_ser
     )
 
     def refuse(path: Path, item: dict) -> None:
-        raise OSError("registre indisponible")
+        raise OSError("registry unavailable")
 
     manager = Downloads(
         tmp_path / "models",
@@ -623,6 +623,6 @@ def test_failing_install_callback_puts_the_download_in_error(tmp_path, files_ser
         assert manager.wait(TIMEOUT)
         (state_,) = manager.list()
         assert state_["state"] == "error"
-        assert "registre indisponible" in state_["error"]
+        assert "registry unavailable" in state_["error"]
     finally:
         manager.shutdown(TIMEOUT)

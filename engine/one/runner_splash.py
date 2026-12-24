@@ -1,26 +1,27 @@
-"""Runner Splash : pont JSONL (protocole Odyssai-one) vers un serveur externe `splash serve`.
+"""Runner Splash: JSONL bridge (Odyssai-one protocol) to an external `splash serve` server.
 
-Bibliotheque standard seule. Lance `splash serve` sur un port loopback libre dans son propre groupe
-de processus, relaie jusqu'a `RUNNER_SLOTS` requetes `gen` en parallele vers `/v1/chat/completions`,
-traduit les trames SSE (texte, reflexion, appels d'outil, usage et cache) en evenements JSONL, et
-arrete proprement le groupe Splash sur `stop` ou fin de stdin.
+Standard library only. Starts `splash serve` on a free loopback port in its own process
+group, relays up to `RUNNER_SLOTS` `gen` requests in parallel to `/v1/chat/completions`,
+translates SSE frames (text, reasoning, tool calls, usage and cache) into JSONL events, and
+cleanly stops the Splash group on `stop` or end of stdin.
 
-Le runner ne survit pas a Splash : si `splash serve` meurt en service, il sort aussitot en code 1. Le
-superviseur traite alors cette fin comme celle de tout autre runner.
+The runner does not outlive Splash: if `splash serve` dies while serving, it exits immediately with code 1.
+The
+supervisor then treats this end like that of any other runner.
 
-La recette `splash.json` du dossier du modele (voir `one.splash`) ajoute ses options a `splash serve` et peut
-nommer un modele du Hub, que Splash sert alors a la place des poids du dossier, sans `--model-dir` ni
-`--draft-model`. Si elle donne `--max-concurrent-requests` ou une option du cache SSD, elle remplace la valeur
-du pont.
+The `splash.json` recipe in the model folder (see `one.splash`) adds its options to `splash serve` and can
+name a Hub model, which Splash then serves instead of the folder weights, without `--model-dir` or
+`--draft-model`. If it gives `--max-concurrent-requests` or an SSD cache option, it overrides the bridge's
+value.
 
-Environnement :
-    RUNNER_MODEL          dossier local du modele (requis)
-    RUNNER_MODEL_ID       identifiant expose a Splash (defaut : nom du dossier)
-    RUNNER_SPLASH_BIN     chemin du lanceur `splash` (requis)
-    RUNNER_DRAFT_MODEL    dossier local du brouillon DFlash2 (requis sans modele du Hub)
-    RUNNER_SPLASH_CACHE   dossier du cache SSD persistant (optionnel)
-    RUNNER_SPLASH_DISK    plafond disque du cache SSD, ex. `16G` ou `0` (defaut : `16G`)
-    RUNNER_SLOTS          requetes concurrentes max passees a Splash (defaut : 4)
+Environment:
+    RUNNER_MODEL          local model folder (required)
+    RUNNER_MODEL_ID       identifier exposed to Splash (default: folder name)
+    RUNNER_SPLASH_BIN     path to the `splash` launcher (required)
+    RUNNER_DRAFT_MODEL    local DFlash2 draft folder (required without a Hub model)
+    RUNNER_SPLASH_CACHE   persistent SSD cache folder (optional)
+    RUNNER_SPLASH_DISK    SSD cache disk cap, e.g. `16G` or `0` (default: `16G`)
+    RUNNER_SLOTS          max concurrent requests passed to Splash (default: 4)
 """
 
 from __future__ import annotations
@@ -49,11 +50,11 @@ from one.splash import (
     read_recipe,
 )
 
-# Delai d'attente maximal pour que Splash termine son echauffement (secondes).
+# Maximum wait for Splash to finish warming up (seconds).
 STARTUP_WAIT_S = 540.0
 POLL_INTERVAL_S = 0.25
 STOP_GRACE_S = 5.0
-# Delai laisse aux dernieres lignes de Splash pour passer sur stderr apres sa mort.
+# Time left for the last Splash lines to reach stderr after it dies.
 DRAIN_WAIT_S = 1.0
 STDERR_TAIL = 30
 
@@ -81,7 +82,7 @@ def _one_line(err: Exception) -> str:
 
 
 def build_splash_body(req: dict, model_id: str) -> dict:
-    """Traduit une commande JSONL `gen` d'Odyssai-one en corps OpenAI pour `splash serve`."""
+    """Translates an Odyssai-one JSONL `gen` command into an OpenAI body for `splash serve`."""
     body: dict = {
         "model": model_id,
         "messages": req["messages"],
@@ -101,7 +102,7 @@ def build_splash_body(req: dict, model_id: str) -> dict:
 
 
 def _merge_tool_delta(accum: dict[int, dict], delta: dict) -> dict:
-    """Accumule un fragment `tool_calls` OpenAI et rend le delta normalise pour `tool_delta`."""
+    """Accumulates an OpenAI `tool_calls` fragment and returns the normalized delta for `tool_delta`."""
     idx = int(delta.get("index", 0))
     fn = delta.get("function") or {}
     frag = fn.get("arguments") or ""
@@ -130,11 +131,11 @@ def _merge_tool_delta(accum: dict[int, dict], delta: dict) -> dict:
 
 
 def http_error_event(rid: str, status: int, body: str, engine: str = "splash") -> dict:
-    """Evenement `error` d'une reponse non 200 du moteur externe `engine`.
+    """`error` event for a non-200 response from the external engine `engine`.
 
-    Un 400 est un refus de la requete du client (prompt plus long que le contexte...) : l'evenement garde
-    le statut, le message, le type et le code de Splash, que le serveur rend tels quels. Autre statut :
-    erreur du runner (500).
+    A 400 is a rejection of the client request (prompt longer than the context...): the event keeps
+    Splash's status, message, type and code, which the server returns as is. Other status:
+    runner error (500).
     """
     event: dict = {"event": "error", "id": rid, "error": f"{engine} HTTP {status}: {body[:400]}"}
     if status != 400:
@@ -153,11 +154,11 @@ def http_error_event(rid: str, status: int, body: str, engine: str = "splash") -
 
 
 class SplashBackend:
-    """Cycle de vie du sous-processus `splash serve` et appels HTTP sur loopback.
+    """Lifecycle of the `splash serve` subprocess and HTTP calls over loopback.
 
-    Sous-classable pour un autre moteur OpenAI-compatible (voir `runner_neutrino`) : `ENGINE` nomme le
-    moteur dans les messages et le journal, `RUNNER` le runner dans les notes ; `_build_command`,
-    `_process_env` et `ready_event` se redefinissent.
+    Subclassable for another OpenAI-compatible engine (see `runner_neutrino`): `ENGINE` names the
+    engine in messages and the log, `RUNNER` the runner in notes; `_build_command`,
+    `_process_env` and `ready_event` are overridden.
     """
 
     ENGINE = "splash"
@@ -177,7 +178,7 @@ class SplashBackend:
         self.splash_bin = splash_bin
         self.model_path = model_path
         self.recipe = recipe = recipe or SplashRecipe()
-        # Splash repond sous l'id qu'il sert : celui du Hub, ou celui passe avec `--model-dir`.
+        # Splash responds under the id it serves: the Hub's, or the one passed with `--model-dir`.
         self.model_id = recipe.hub_model or model_id
         self.draft_path = draft_path
         self.cache_dir = cache_dir
@@ -214,7 +215,7 @@ class SplashBackend:
         if CONCURRENCY_OPTION not in names:
             cmd.extend([CONCURRENCY_OPTION, str(self.max_concurrent)])
         if names & CACHE_OPTIONS:
-            pass  # la recette regle seule le cache SSD
+            pass  # the recipe sets the SSD cache on its own
         elif self.cache_size == "0":
             cmd.extend(["--max-cache-disk", "0"])
         elif self.cache_dir:
@@ -241,11 +242,11 @@ class SplashBackend:
             stderr.flush()
 
     def _process_env(self) -> dict[str, str] | None:
-        """Environnement de `splash serve` : None pour hériter de celui du runner."""
+        """Environment for `splash serve`: None to inherit the runner's."""
         return None
 
     def ready_event(self, load_s: float) -> dict:
-        """Evenement `ready` publie quand le moteur repond sur `/v1/models`."""
+        """`ready` event published when the engine responds on `/v1/models`."""
         return {
             "event": "ready",
             "rank": 0,
@@ -258,8 +259,8 @@ class SplashBackend:
         }
 
     def start(self, stderr, timeout_s: float = STARTUP_WAIT_S) -> float:
-        """Demarre `splash serve` et attend `/v1/models`. Rend la duree de chargement."""
-        debut = time.monotonic()
+        """Start `splash serve` and wait for `/v1/models`. Returns the load duration."""
+        start_at = time.monotonic()
         self.port = _free_port()
         cmd = self._build_command(self.port)
         proc = subprocess.Popen(
@@ -278,27 +279,27 @@ class SplashBackend:
 
         url = f"http://127.0.0.1:{self.port}/v1/models"
         headers = {"Authorization": f"Bearer {self.api_key}"}
-        deadline = debut + timeout_s
+        deadline = start_at + timeout_s
         while time.monotonic() < deadline:
             if proc.poll() is not None:
                 with self._tail_lock:
                     detail = "".join(self._tail).strip()
-                raise RuntimeError(f"{self.ENGINE} s'est arrete (code {proc.returncode}) : {detail}")
+                raise RuntimeError(f"{self.ENGINE} stopped (code {proc.returncode}): {detail}")
             try:
                 req = urllib.request.Request(url, headers=headers)
                 with urllib.request.urlopen(req, timeout=2) as resp:
                     if resp.status == 200:
-                        return round(time.monotonic() - debut, 3)
+                        return round(time.monotonic() - start_at, 3)
             except (urllib.error.URLError, OSError, http.client.HTTPException):
                 pass
             time.sleep(POLL_INTERVAL_S)
         self.stop()
-        raise RuntimeError(f"delai depasse ({timeout_s}s) en attendant {self.ENGINE}")
+        raise RuntimeError(f"timeout ({timeout_s}s) while waiting for {self.ENGINE}")
 
     def wait_death(self) -> int | None:
-        """Attend la fin de Splash. Rend son code s'il est mort de lui-meme, None si `stop` l'a arrete.
+        """Wait for Splash to exit. Returns its code if it died on its own, None if `stop` stopped it.
 
-        Splash relance seul son moteur natif : la fin de `splash serve` est donc definitive.
+        Splash restarts only its native engine: the end of `splash serve` is therefore final.
         """
         proc = self._proc
         if proc is None:
@@ -307,15 +308,15 @@ class SplashBackend:
         if self._proc is not proc:
             return None
         try:
-            os.killpg(proc.pid, signal.SIGKILL)  # un moteur natif orphelin garderait la memoire du modele
+            os.killpg(proc.pid, signal.SIGKILL)  # an orphaned native engine would keep the model's memory
         except OSError:
-            pass  # plus personne dans le groupe
+            pass  # nobody left in the group
         if self._drain is not None:
             self._drain.join(timeout=DRAIN_WAIT_S)
         return code
 
     def stop(self) -> None:
-        """Arrete proprement tout le groupe de processus Splash (SIGTERM puis SIGKILL)."""
+        """Cleanly stops the whole Splash process group (SIGTERM then SIGKILL)."""
         proc = self._proc
         self._proc = None
         if proc is None or proc.poll() is not None:
@@ -334,10 +335,11 @@ class SplashBackend:
             proc.wait(timeout=5)
 
     def cancel(self, rid: str) -> None:
-        """Interrompt la requete HTTP active `rid` : coupe la socket pour annuler cote moteur.
+        """Interrupts the active HTTP request `rid`: cuts the socket to cancel on the engine side.
 
-        `shutdown` et non `conn.close` : si le moteur repond `Connection: close`, http.client a deja lache la
-        connexion et la reponse garde la socket ouverte.
+        `shutdown` and not `conn.close`: if the engine replies `Connection: close`, http.client has already
+        dropped the
+        connection and the response keeps the socket open.
         """
         with self._active_lock:
             self._cancelled.add(rid)
@@ -349,7 +351,7 @@ class SplashBackend:
                     pass
 
     def stream_chat(self, req: dict, emit) -> None:
-        """Execute une requete `gen` sur Splash et emet les evenements JSONL jusqu'au terminal."""
+        """Runs a `gen` request on Splash and emits JSONL events up to the terminal one."""
         rid = str(req["id"])
         body = json.dumps(build_splash_body(req, self.model_id), ensure_ascii=False).encode("utf-8")
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=600)
@@ -371,7 +373,7 @@ class SplashBackend:
             conn.connect()
             with self._active_lock:
                 if rid in self._cancelled:
-                    raise ConnectionAbortedError("requete annulee")
+                    raise ConnectionAbortedError("request cancelled")
                 self._sockets[rid] = conn.sock
             conn.request(
                 "POST",
@@ -443,8 +445,8 @@ class SplashBackend:
                     merged = _merge_tool_delta(tool_accum, tc)
                     emit({"event": "tool_delta", "id": rid, "ntoks": ntoks, "call": merged})
             with self._active_lock:
-                if rid in self._cancelled:  # la socket coupee se lit comme une fin de flux
-                    raise ConnectionAbortedError("requete annulee")
+                if rid in self._cancelled:  # a dropped socket reads as end of stream
+                    raise ConnectionAbortedError("request cancelled")
         except Exception as err:
             with self._active_lock:
                 cancelled = rid in self._cancelled
@@ -491,19 +493,19 @@ class SplashBackend:
 
 
 class Terminated(BaseException):
-    """SIGTERM recu : sort de `serve` par son `finally`, qui arrete Splash."""
+    """SIGTERM received: exits `serve` through its `finally`, which stops Splash."""
 
 
 def _on_sigterm(signum, frame) -> None:
-    # Quitter l'app envoie SIGTERM au serveur et a ses sous-processus (`Process.terminate`), donc ici.
-    # Splash vit dans son propre groupe : sans cet arret il resterait orphelin, le modele en memoire.
-    signal.signal(signal.SIGTERM, signal.SIG_IGN)  # un second SIGTERM n'interrompt pas l'arret
+    # Quitting the app sends SIGTERM to the server and its subprocesses (`Process.terminate`), so here.
+    # Splash lives in its own group: without this stop it would stay orphaned, with the model in memory.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)  # a second SIGTERM does not interrupt the shutdown
     raise Terminated
 
 
 def serve(backend: SplashBackend, stdin, stdout, stderr) -> int:
-    """Demarre Splash, sert les commandes JSONL en parallele, puis arrete Splash proprement, y compris
-    sur `Terminated` (SIGTERM, voir `main`)."""
+    """Start Splash, serve JSONL commands in parallel, then stop Splash cleanly, including
+    on `Terminated` (SIGTERM, see `main`)."""
     out_lock = threading.Lock()
 
     def emit(event: dict) -> None:
@@ -522,7 +524,7 @@ def _serve(backend: SplashBackend, stdin, emit, stderr) -> int:
     try:
         load_s = backend.start(stderr)
     except Exception as err:
-        note(f"demarrage impossible ({type(err).__name__}) : {_one_line(err)}")
+        note(f"startup impossible ({type(err).__name__}): {_one_line(err)}")
         return 1
 
     emit(backend.ready_event(load_s))
@@ -530,8 +532,8 @@ def _serve(backend: SplashBackend, stdin, emit, stderr) -> int:
     def exit_with_splash() -> None:
         code = backend.wait_death()
         if code is not None:
-            note(f"{backend.ENGINE} est mort en service (code {code})")
-            os._exit(1)  # le fil principal est bloque dans la lecture de stdin
+            note(f"{backend.ENGINE} died while serving (code {code})")
+            os._exit(1)  # the main thread is blocked reading stdin
 
     threading.Thread(target=exit_with_splash, daemon=True).start()
 
@@ -543,7 +545,7 @@ def _serve(backend: SplashBackend, stdin, emit, stderr) -> int:
             try:
                 req = json.loads(raw_line)
             except ValueError:
-                note("ligne ignoree (pas du JSON)")
+                note("line ignored (not JSON)")
                 continue
             if not isinstance(req, dict):
                 continue
@@ -559,7 +561,7 @@ def _serve(backend: SplashBackend, stdin, emit, stderr) -> int:
             elif cmd == "stop":
                 break
             else:
-                note(f"commande ignoree : {cmd!r}")
+                note(f"command ignored: {cmd!r}")
     finally:
         backend.stop()
     emit({"event": "bye"})
@@ -567,9 +569,9 @@ def _serve(backend: SplashBackend, stdin, emit, stderr) -> int:
 
 
 def run(backend: SplashBackend) -> int:
-    """Fin commune des runners : protocole sur le descripteur de sortie d'origine, SIGTERM, arret du moteur.
+    """Common end of runners: protocol on the original output descriptor, SIGTERM, engine shutdown.
 
-    Le descripteur 1 est reserve au protocole : les prints du moteur et des bibliotheques vont sur stderr.
+    Descriptor 1 is reserved for the protocol: prints from the engine and libraries go to stderr.
     """
     protocole = os.fdopen(os.dup(1), "w", encoding="utf-8", buffering=1)
     os.dup2(2, 1)
@@ -586,10 +588,10 @@ def main() -> int:
     splash_bin = os.environ.get("RUNNER_SPLASH_BIN", "")
     draft_path = os.environ.get("RUNNER_DRAFT_MODEL", "")
     if not model_path or not Path(model_path).is_dir():
-        sys.stderr.write(f"runner_splash: RUNNER_MODEL invalide : {model_path!r}\n")
+        sys.stderr.write(f"runner_splash: invalid RUNNER_MODEL: {model_path!r}\n")
         return 2
     if not splash_bin or not Path(splash_bin).is_file():
-        sys.stderr.write(f"runner_splash: RUNNER_SPLASH_BIN invalide : {splash_bin!r}\n")
+        sys.stderr.write(f"runner_splash: invalid RUNNER_SPLASH_BIN: {splash_bin!r}\n")
         return 2
     try:
         recipe = read_recipe(Path(model_path)) or SplashRecipe()
@@ -597,7 +599,7 @@ def main() -> int:
         sys.stderr.write(f"runner_splash: {err}\n")
         return 2
     if recipe.hub_model is None and (not draft_path or not Path(draft_path).is_dir()):
-        sys.stderr.write(f"runner_splash: RUNNER_DRAFT_MODEL invalide : {draft_path!r}\n")
+        sys.stderr.write(f"runner_splash: invalid RUNNER_DRAFT_MODEL: {draft_path!r}\n")
         return 2
 
     model_id = os.environ.get("RUNNER_MODEL_ID") or Path(model_path).name

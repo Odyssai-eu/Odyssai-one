@@ -1,4 +1,4 @@
-"""Etat de la machine pour la route de statut : memoire et numero de build. Bibliotheque standard."""
+"""Machine state for the status route: memory and build number. Standard library."""
 
 from __future__ import annotations
 
@@ -9,14 +9,14 @@ from pathlib import Path
 
 BUILD_FILE = Path(__file__).resolve().parents[2] / "BUILD"
 MEMORY_TTL_S = 5.0
-# Pages comptees comme utilisees : actives, verrouillees (wired) et compressees.
+# Pages counted as used: active, wired and compressed.
 USED_PAGES = ("Pages active", "Pages wired down", "Pages occupied by compressor")
 
 _cache: tuple[float, dict | None] = (0.0, None)
 
 
 def build() -> str | None:
-    """Numero de build du bundle (fichier BUILD pose par build_app.sh), None hors bundle."""
+    """Bundle build number (BUILD file placed by build_app.sh), None outside a bundle."""
     try:
         return BUILD_FILE.read_text(encoding="utf-8").strip() or None
     except OSError:
@@ -24,7 +24,7 @@ def build() -> str | None:
 
 
 def parse_vm_stat(text: str) -> int | None:
-    """Octets utilises d'apres la sortie de `vm_stat`, None si elle n'est pas lisible."""
+    """Bytes used from the output of `vm_stat`, None if it is unreadable."""
     size = re.search(r"page size of (\d+) bytes", text)
     if size is None:
         return None
@@ -42,7 +42,7 @@ def _run(command: list[str]) -> str:
 
 
 def memory() -> dict | None:
-    """{"total_bytes", "used_bytes"} de la machine, relu au plus toutes les 5 s ; None si illisible."""
+    """{"total_bytes", "used_bytes"} of the machine, re-read at most every 5 s; None if unreadable."""
     global _cache
     now = time.monotonic()
     if _cache[1] is not None and now - _cache[0] < MEMORY_TTL_S:

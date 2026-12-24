@@ -30,9 +30,9 @@ private func event(_ seq: Int) -> ActivityEvent {
     ActivityEvent(seq: seq, ts: Double(seq), kind: "request")
 }
 
-@Suite("Dashboard : santé et textes")
+@Suite("Dashboard: health and text")
 struct DashboardHealthTests {
-    @Test("serveur injoignable")
+    @Test("server unreachable")
     func unreachable() {
         let dashboard = Dashboard(state: nil, memory: nil)
         #expect(dashboard.health == .unreachable)
@@ -40,7 +40,7 @@ struct DashboardHealthTests {
         #expect(dashboard.symbolName == "exclamationmark.triangle")
     }
 
-    @Test("service suspendu, même si le runner est prêt")
+    @Test("service suspended, even if the runner is ready")
     func suspended() {
         let dashboard = Dashboard(state: state(server: "stopped", runner: "ready"), memory: nil)
         #expect(dashboard.health == .suspended)
@@ -48,7 +48,7 @@ struct DashboardHealthTests {
         #expect(dashboard.symbolName == "pause.circle")
     }
 
-    @Test("correspondance runner -> santé, texte et symbole")
+    @Test("runner -> health, text and symbol mapping")
     func runnerMapping() {
         let cases: [(runner: String, health: EngineHealth, text: String, symbol: String)] = [
             ("absent", .noModel, "Aucun modèle", "circle.hexagongrid"),
@@ -75,33 +75,33 @@ struct DashboardHealthTests {
         #expect(Dashboard(state: nil, memory: nil).modeText == "—")
     }
 
-    @Test("modèle présent et absent")
+    @Test("model present and absent")
     func model() {
         #expect(Dashboard(state: state(model: "qwen3"), memory: nil).modelText == "qwen3")
         #expect(Dashboard(state: state(model: nil), memory: nil).modelText == "aucun modèle")
         #expect(Dashboard(state: state(model: ""), memory: nil).modelText == "aucun modèle")
     }
 
-    @Test("file")
+    @Test("queue")
     func queue() {
         #expect(Dashboard(state: state(queue: 3), memory: nil).queueText == "File : 3")
         #expect(Dashboard(state: nil, memory: nil).queueText == "File : —")
     }
 
-    @Test("file : valeur seule, pour la grille libellé-valeur")
+    @Test("queue: value only, for the label-value grid")
     func queueValue() {
         #expect(Dashboard(state: state(queue: 0), memory: nil).queueValue == "0")
         #expect(Dashboard(state: state(queue: 3), memory: nil).queueValue == "3")
         #expect(Dashboard(state: nil, memory: nil).queueValue == "—")
     }
 
-    @Test("débit : virgule française, tiret si absent")
+    @Test("throughput: French comma, dash if absent")
     func tps() {
         #expect(Dashboard(state: state(tps: 31.5), memory: nil).tpsText == "31,5 tok/s")
         #expect(Dashboard(state: state(tps: nil), memory: nil).tpsText == "—")
     }
 
-    @Test("RAM utilisée et totale, une décimale au plus")
+    @Test("RAM used and total, at most one decimal")
     func memory() {
         let usedBytes = UInt64(18.2 * Double(gibibyte))
         let memory = MemoryUsage(usedBytes: usedBytes, totalBytes: 32 * gibibyte)
@@ -109,7 +109,7 @@ struct DashboardHealthTests {
         #expect(Dashboard(state: nil, memory: nil).memoryText == "—")
     }
 
-    @Test("RAM : valeur seule, pour la grille libellé-valeur")
+    @Test("RAM: value only, for the label-value grid")
     func memoryValue() {
         let memory = MemoryUsage(usedBytes: UInt64(18.2 * Double(gibibyte)), totalBytes: 32 * gibibyte)
         #expect(Dashboard(state: nil, memory: memory).memoryValue == "18,2 / 32 Go")
@@ -117,14 +117,14 @@ struct DashboardHealthTests {
         #expect(Dashboard(state: nil, memory: MemoryUsage(usedBytes: 0, totalBytes: 0)).memoryValue == "—")
     }
 
-    @Test("endpoint présent et absent")
+    @Test("endpoint present and absent")
     func endpoint() {
         #expect(Dashboard(state: state(endpoint: "http://127.0.0.1:8686/v1"), memory: nil).endpointText
             == "http://127.0.0.1:8686/v1")
         #expect(Dashboard(state: state(endpoint: nil), memory: nil).endpointText == "—")
     }
 
-    @Test("erreur présente, absente, vide")
+    @Test("error present, absent, empty")
     func errorText() {
         #expect(Dashboard(state: state(error: "OOM"), memory: nil).errorText == "OOM")
         #expect(Dashboard(state: state(error: nil), memory: nil).errorText == nil)
@@ -134,14 +134,14 @@ struct DashboardHealthTests {
 
 @Suite("ActivityLog")
 struct ActivityLogTests {
-    @Test("fusion sans doublon de seq, plus récent en premier")
+    @Test("merge without duplicate seq, most recent first")
     func mergedWithoutDuplicates() {
         let current = [event(1), event(2), event(3)]
         let merged = ActivityLog.merged(current, with: [event(3), event(4)])
         #expect(merged.map(\.seq) == [4, 3, 2, 1])
     }
 
-    @Test("limite : garde les plus récents")
+    @Test("limit: keeps the most recent")
     func limit() {
         let fresh = (1...25).map(event)
         let merged = ActivityLog.merged([], with: fresh)
@@ -150,13 +150,13 @@ struct ActivityLogTests {
         #expect(merged.last?.seq == 6)
     }
 
-    @Test("limite explicite")
+    @Test("explicit limit")
     func explicitLimit() {
         let merged = ActivityLog.merged([], with: (1...5).map(event), limit: 2)
         #expect(merged.map(\.seq) == [5, 4])
     }
 
-    @Test("listes vides")
+    @Test("empty lists")
     func emptyLists() {
         #expect(ActivityLog.merged([], with: []).isEmpty)
         #expect(ActivityLog.merged([event(1)], with: []).map(\.seq) == [1])
@@ -170,9 +170,9 @@ struct ActivityLogTests {
     }
 }
 
-@Suite("Dashboard : drafter")
+@Suite("Dashboard: drafter")
 struct DashboardDraftTests {
-    @Test("DRAFT OK seulement quand le modele tourne avec son drafter")
+    @Test("DRAFT OK only when the model is running with its drafter")
     func draft() throws {
         let json = #"{"runner": "ready", "model": "m", "drafter": {"kind": "dflash"}}"#
         let decoded = try JSONDecoder().decode(ServerState.self, from: Data(json.utf8))
@@ -189,5 +189,26 @@ struct DashboardDraftTests {
 
         let again = try JSONDecoder().decode(ServerState.self, from: JSONEncoder().encode(decoded))
         #expect(again == decoded)
+    }
+}
+
+@Suite("Dashboard: license credit")
+struct DashboardAttributionTests {
+    @Test("the credit sent by the engine is shown word for word, in both languages", arguments: [Language.fr, .en])
+    func credit(language: Language) throws {
+        let json = #"{"runner": "ready", "model": "m", "attribution": "Powered by Neutrino, Fermion Research"}"#
+        let decoded = try JSONDecoder().decode(ServerState.self, from: Data(json.utf8))
+        Copy.$pinnedLanguage.withValue(language) {
+            #expect(Dashboard(state: decoded, memory: nil).attributionText == "Powered by Neutrino, Fermion Research")
+        }
+        #expect(try JSONDecoder().decode(ServerState.self, from: JSONEncoder().encode(decoded)) == decoded)
+    }
+
+    @Test("no credit without a model, or when the engine sends none")
+    func noCredit() throws {
+        for json in [#"{"runner": "absent", "attribution": "x"}"#, #"{"runner": "ready", "model": "m"}"#] {
+            let decoded = try JSONDecoder().decode(ServerState.self, from: Data(json.utf8))
+            #expect(Dashboard(state: decoded, memory: nil).attributionText == nil)
+        }
     }
 }

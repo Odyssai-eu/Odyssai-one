@@ -1,18 +1,18 @@
 import OneKit
 import SwiftUI
 
-/// Menu de la barre des menus : l'essentiel (nom, état, modèle, débit, endpoint), le texte d'erreur,
-/// le bouton du tableau de bord et Quitter. Tout le reste vit dans la fenêtre « Tableau de bord ».
-/// La vue ne lit aucun objet observable : les données arrivent par paramètres, les actions repartent par fermetures.
+/// Menu bar menu: the essentials (name, state, model, throughput, endpoint), the error text,
+/// the dashboard button and Quit. Everything else lives in the "Dashboard" window.
+/// The view reads no observable object: data comes in via parameters, actions go out via closures.
 public struct MenuView: View {
-    /// Processus du serveur (démarrage, marche, panne…).
+    /// Server process (starting, running, failure…).
     public var engine: EngineState
-    /// Tableau de bord, présent quand le serveur tourne (même si injoignable : `state` est alors nil).
+    /// Dashboard, present when the server is running (even if unreachable: `state` is then nil).
     public var dashboard: Dashboard?
     public var version: String
-    /// Ouvre la fenêtre « Tableau de bord ».
+    /// Opens the "Dashboard" window.
     public var onOpenDashboard: () -> Void
-    /// Relance le serveur (bouton de la panne).
+    /// Restarts the server (failure button).
     public var onRestart: () -> Void
     public var onQuit: () -> Void
 
@@ -36,12 +36,15 @@ public struct MenuView: View {
         VStack(alignment: .leading, spacing: 10) {
             header
             if let dashboard {
-                // Une colonne de libellés pour toutes les lignes : plus large quand une ligne d'activité est là.
+                // One label column for all rows: wider when an activity row is present.
                 let labelWidth: CGFloat = dashboard.isRunning ? 96 : 64
                 VStack(alignment: .leading, spacing: 6) {
                     InfoRow(label: Copy.model, value: dashboard.modelText, labelWidth: labelWidth)
                     if let draft = dashboard.draftText {
                         InfoRow(label: Copy.drafter, value: draft, labelWidth: labelWidth)
+                    }
+                    if let attribution = dashboard.attributionText {
+                        AttributionText(attribution)
                     }
                     if let embeddings = dashboard.embeddingsSummaryText {
                         InfoRow(label: Copy.embeddings, value: embeddings, labelWidth: labelWidth)
@@ -105,8 +108,8 @@ public struct MenuView: View {
         }
     }
 
-    /// Pastille et libellé : ceux du tableau de bord quand il est présent, sinon ceux du processus.
-    /// Pendant une requête, le libellé compte les requêtes en cours.
+    /// Badge and label: those of the dashboard when it is present, otherwise those of the process.
+    /// During a request, the label counts the requests in progress.
     private var status: (text: String, tint: Color) {
         if let dashboard {
             let text = dashboard.isRunning ? dashboard.runningTitle : dashboard.statusText

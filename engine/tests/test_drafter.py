@@ -1,7 +1,7 @@
-"""Drafter speculatif (MTP) : un modele dont le dossier contient `drafter/config.json` se charge avec le
-runner mlx-vlm, lance par l'interpreteur `decision_pythons["mlxvlm"]`.
+"""Speculative drafter (MTP): a model whose folder contains `drafter/config.json` is loaded with the
+mlx-vlm runner, launched by the `decision_pythons["mlxvlm"]` interpreter.
 
-Faux runners seulement (`fake_runner.py`, mode dans `mode.txt` du modele) : aucun modele n'est charge.
+Fake runners only (`fake_runner.py`, mode in the model's `mode.txt`): no model is loaded.
 """
 
 import hashlib
@@ -27,7 +27,7 @@ CONFIG_NAMES = ("config.json", "tokenizer_config.json", "processor_config.json",
 
 
 def model(folder: Path, mode: str = "gen", config: str = CONFIG_TEXT) -> Path:
-    """Dossier de modele factice : config, poids, mode.txt."""
+    """Fake model folder: config, weights, mode.txt."""
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "config.json").write_text(config, encoding="utf-8")
     (folder / "model.safetensors").write_bytes(b"x" * 100)
@@ -36,7 +36,7 @@ def model(folder: Path, mode: str = "gen", config: str = CONFIG_TEXT) -> Path:
 
 
 def with_drafter(folder: Path, mode: str = "gen", config: str = DRAFTER_TEXT) -> Path:
-    """Ajoute un drafter (`drafter/config.json` + poids) au modele `folder`."""
+    """Adds a drafter (`drafter/config.json` + weights) to the `folder` model."""
     draft = folder / "drafter"
     draft.mkdir(parents=True, exist_ok=True)
     (draft / "config.json").write_text(config, encoding="utf-8")
@@ -45,7 +45,7 @@ def with_drafter(folder: Path, mode: str = "gen", config: str = DRAFTER_TEXT) ->
 
 
 def js(base: str, method: str, path: str, payload=None) -> tuple[int, dict]:
-    """Requete HTTP reelle, corps JSON rendu."""
+    """Real HTTP request, JSON body returned."""
     parts = urlsplit(base)
     conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=TIMEOUT)
     try:
@@ -71,16 +71,16 @@ def file_sha(path: Path) -> str:
 
 
 def runner_for(path: str) -> Runner:
-    """Faux runner dont le mode est lu dans `mode.txt` du modele."""
+    """Fake runner whose mode is read from the model's `mode.txt`."""
     mode = (Path(path) / "mode.txt").read_text(encoding="utf-8").strip()
     return Runner([sys.executable, str(FAKE), mode], {"MLX_WORLD_SIZE": "1"})
 
 
 @pytest.fixture
 def build(serve):
-    """Fabrique de serveurs sur un Engine qui enregistre les appels des deux fabriques de runner.
+    """Factory of servers on an Engine that records calls from both runner factories.
 
-    `build(tmp_path, pythons)` rend (base, engine, root, calls). Les Engines sont arretes a la fin.
+    `build(tmp_path, pythons)` returns (base, engine, root, calls). Engines are stopped at the end.
     """
     engines: list[Engine] = []
 
@@ -103,7 +103,7 @@ def build(serve):
             load_timeout_s=TIMEOUT,
             ram_bytes=lambda: BIG_RAM,
             decision_pythons=pythons,
-            decision_probe=lambda path: {"ok": False, "error": "pas un modele de decision"},
+            decision_probe=lambda path: {"ok": False, "error": "not a decision model"},
         )
         engines.append(engine)
         return serve(engine), engine, root, calls
@@ -118,7 +118,7 @@ def local(build, tmp_path):
     return build(tmp_path, {"mlx": sys.executable, "mlxvlm": "/some/python"})
 
 
-# --- commande du runner mlx-vlm ----------------------------------------------------------------
+# --- mlx-vlm runner command --------------------------------------------------------------------
 
 
 def test_drafter_runner_command_launches_the_vlm_runner_with_its_env(tmp_path):
@@ -130,10 +130,10 @@ def test_drafter_runner_command_launches_the_vlm_runner_with_its_env(tmp_path):
     assert env["RUNNER_MODEL"] == str(model_dir.resolve())
     assert env["RUNNER_DRAFT_MODEL"] == str(draft_dir.resolve())
     assert env["HF_HUB_OFFLINE"] == "1"
-    assert "MLX_METAL_FAST_SYNCH" not in env  # fige la generation speculative (voir supervisor)
+    assert "MLX_METAL_FAST_SYNCH" not in env  # freezes speculative generation (see supervisor)
 
 
-# --- chargement : choix de la fabrique ----------------------------------------------------------
+# --- loading: factory selection -----------------------------------------------------------------
 
 
 def test_model_with_drafter_loads_with_the_vlm_runner_of_the_mlxvlm_python(local):
@@ -170,17 +170,17 @@ def test_drafter_without_mlxvlm_python_is_422_and_changes_nothing(build, tmp_pat
 
 def test_runner_that_dies_before_ready_shows_its_stderr_in_state(local):
     base, engine, root, calls = local
-    with_drafter(model(root / "casse", mode="die"))
-    status, _ = js(base, "POST", "/admin/load", {"model": "casse"})
+    with_drafter(model(root / "broken", mode="die"))
+    status, _ = js(base, "POST", "/admin/load", {"model": "broken"})
     assert status == 202
     assert engine.wait_loaded(TIMEOUT)
     s = state(base)
     assert s["runner"] == "error"
-    assert "le runner est mort avant ready" in s["error"]
-    assert "faux runner erreur 29" in s["error"]
+    assert "the runner died before ready" in s["error"]
+    assert "fake runner error 29" in s["error"]
 
 
-# --- /admin/state : drapeau annonce par le runner ------------------------------------------------
+# --- /admin/state: flag announced by the runner -------------------------------------------------
 
 
 def test_state_shows_the_drafter_announced_in_ready(local):
@@ -205,7 +205,7 @@ def test_state_drafter_is_none_without_runner(local):
     assert state(base)["drafter"] is None
 
 
-# --- scan, taille, entree locale ----------------------------------------------------------------
+# --- scan, size, local entry --------------------------------------------------------------------
 
 
 def test_scan_does_not_list_the_drafter_folder_at_top_level(tmp_path):
@@ -226,19 +226,19 @@ def test_size_bytes_includes_the_drafter_files(tmp_path):
 
 
 def test_entry_drafter_gives_its_model_type_and_none_without_drafter(tmp_path):
-    with_drafter(model(tmp_path / "avec"))
-    model(tmp_path / "sans")
+    with_drafter(model(tmp_path / "with"))
+    model(tmp_path / "without")
     items = {item["id"]: item for item in models.scan(tmp_path)}
-    assert items["avec"]["drafter"] == {"model_type": "qwen3_mtp"}
-    assert items["sans"]["drafter"] is None
+    assert items["with"]["drafter"] == {"model_type": "qwen3_mtp"}
+    assert items["without"]["drafter"] is None
 
 
 def test_entry_drafter_model_type_is_none_when_drafter_config_is_unreadable(tmp_path):
-    with_drafter(model(tmp_path / "casse"), config="{pas du json")
+    with_drafter(model(tmp_path / "broken"), config="{not json")
     assert models.scan(tmp_path)[0]["drafter"] == {"model_type": None}
 
 
-# --- synchronisation : le manifeste couvre drafter/ -------------------------------------------------
+# --- synchronization: the manifest covers drafter/ ---------------------------------------------
 
 
 def test_manifest_lists_drafter_config_at_its_relative_path(tmp_path):
@@ -249,7 +249,7 @@ def test_manifest_lists_drafter_config_at_its_relative_path(tmp_path):
     assert by_path["drafter/config.json"]["sha256"] == file_sha(folder / "drafter" / "config.json")
 
 
-# --- confiance : code dans drafter/ -----------------------------------------------------------------
+# --- trust: code in drafter/ --------------------------------------------------------------------
 
 
 def test_py_in_drafter_makes_custom_code_and_is_listed_with_its_path(tmp_path):
@@ -278,7 +278,7 @@ def test_digest_without_drafter_keeps_the_old_formula(tmp_path):
     assert models.code_digest(folder) == hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-# --- modeles vision : runner mlx-vlm sans brouillon ----------------------------------------------
+# --- vision models: mlx-vlm runner without draft -----------------------------------------------
 
 VISION_TEXT = json.dumps({"model_type": "qwen3_vl", "vision_config": {"depth": 2}})
 MTP_TEXT = json.dumps({"model_type": "qwen3", "mtp_config": {"layers": 1}})
@@ -332,7 +332,7 @@ def test_vision_model_without_mlxvlm_python_is_422_for_the_vision_reason(build, 
     status, obj = js(base, "POST", "/admin/load", {"model": "vl"})
     assert status == 422
     assert obj["error"]["type"] == "drafter_backend_not_installed"
-    assert "lit les images" in obj["error"]["message"]
+    assert "reads images" in obj["error"]["message"]
     assert calls == {"runner": [], "drafter": []}
     assert engine.vision is False
 
@@ -347,12 +347,12 @@ def test_vision_model_in_batch_goes_to_the_mlxlm_runner_and_is_not_vision(tmp_pa
     engine = Engine(
         Config(models_dir=tmp_path / "models"),
         runner_factory=lambda path: runner_for(path),
-        drafter_runner_factory=lambda python, path, draft: pytest.fail("pas de runner mlx-vlm en lot"),
+        drafter_runner_factory=lambda python, path, draft: pytest.fail("no mlx-vlm runner in batch"),
         batch_runner_factory=batch_factory,
         load_timeout_s=TIMEOUT,
         ram_bytes=lambda: BIG_RAM,
         decision_pythons={"mlx": sys.executable, "mlxvlm": "/some/python"},
-        decision_probe=lambda path: {"ok": False, "error": "pas un modele de decision"},
+        decision_probe=lambda path: {"ok": False, "error": "not a decision model"},
     )
     try:
         model(tmp_path / "models" / "vl", config=VISION_TEXT)

@@ -1,7 +1,7 @@
-"""Acces par cle d'API et publication : `/v1/*` exige la cle, `/admin/*` reste en boucle locale.
+"""API key access and exposure: `/v1/*` requires the key, `/admin/*` stays on loopback.
 
-Serveur reel sur 127.0.0.1, port libre, aucun modele charge (aucun runner ne tourne). Chaque serveur
-est arrete a la fin du test. Timeout de 5 s sur chaque requete HTTP.
+Real server on 127.0.0.1, free port, no model loaded (no runner running). Each server
+is stopped at the end of the test. 5 s timeout on each HTTP request.
 """
 
 import base64
@@ -27,10 +27,10 @@ from one.server import make_server
 
 ENGINE_DIR = Path(__file__).resolve().parents[1]
 TIMEOUT = 5
-KEY = "cle-de-test-0123456789"  # 22 caracteres
-OTHER_KEY = "autre-cle-test-987654"
-CHAT = {"model": "x", "messages": [{"role": "user", "content": "bonjour"}]}
-ANTHROPIC = {"model": "x", "max_tokens": 8, "messages": [{"role": "user", "content": "bonjour"}]}
+KEY = "test-key-0123456789"  # 22 characters
+OTHER_KEY = "other-test-key-987654"
+CHAT = {"model": "x", "messages": [{"role": "user", "content": "hello"}]}
+ANTHROPIC = {"model": "x", "max_tokens": 8, "messages": [{"role": "user", "content": "hello"}]}
 
 
 def free_port() -> int:
@@ -44,7 +44,7 @@ def auth(key: str) -> dict[str, str]:
 
 
 def call(base: str, method: str, path: str, payload=None, headers=None) -> tuple[int, dict, str]:
-    """Requete HTTP reelle, corps lu en entier. Rend (statut, en-tetes en minuscules, corps)."""
+    """Real HTTP request, body read in full. Returns (status, lowercase headers, body)."""
     parts = urlsplit(base)
     conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=TIMEOUT)
     try:
@@ -72,7 +72,7 @@ def config_path(tmp_path) -> Path:
 
 @pytest.fixture
 def start(tmp_path):
-    """Lance un serveur : (engine, base). Port de la configuration = port d'ecoute (pas de redemarrage)."""
+    """Starts a server: (engine, base). Config port = listening port (no restart)."""
     made = []
 
     def build(api_key=None, cluster_secret=None, config_path=None) -> tuple[Engine, str]:
@@ -98,7 +98,7 @@ def start(tmp_path):
         thread.join(timeout=TIMEOUT)
 
 
-# --- controle d'acces sur /v1/* --------------------------------------------------------------
+# --- access control on /v1/* ------------------------------------------------------------------
 
 
 def test_v1_routes_refuse_a_missing_key_with_401_and_www_authenticate(start):
@@ -188,7 +188,7 @@ def test_the_key_is_never_echoed_by_a_config_change(start, config_path):
     assert KEY not in raw and OTHER_KEY not in raw
 
 
-# --- POST /admin/config : publication et cle -------------------------------------------------
+# --- POST /admin/config: publishing and key ---------------------------------------------------
 
 
 def test_publish_without_key_is_accepted_and_saved(start, config_path):
@@ -248,7 +248,7 @@ def test_a_blank_pasted_key_is_refused_and_changes_nothing(start, config_path, v
     engine, base = start(api_key=KEY, config_path=config_path)
     status, _, obj = js(base, "POST", "/admin/config", {"api_key": value})
     assert (status, obj["error"]["type"]) == (400, "invalid_request_error")
-    assert obj["error"]["message"] == "api_key : une chaîne non vide, ou null"
+    assert obj["error"]["message"] == "api_key: a non-empty string, or null"
     assert engine.config.api_key == KEY
     assert not config_path.exists()
 
@@ -270,12 +270,12 @@ def test_invalid_bodies_change_nothing(start, config_path):
         {"api_key": ""},
         {"api_key": "   "},
         {"api_key": 42},
-        {"publish": "oui"},
-        {"autoload": "oui"},
+        {"publish": "yes"},
+        {"autoload": "yes"},
         {"port": 1},
         {},
         {"publish": True, "api_key": ""},
-        {"autoload": "oui", "publish": True},
+        {"autoload": "yes", "publish": True},
     ]
     for body in bad:
         status, _, obj = js(base, "POST", "/admin/config", body)
@@ -338,13 +338,13 @@ def test_local_ip_is_an_ipv4_address():
 
 def test_local_ip_falls_back_to_loopback_without_a_route(monkeypatch):
     def no_socket(*args, **kwargs):
-        raise OSError("pas de reseau")
+        raise OSError("no network")
 
     monkeypatch.setattr(app.socket, "socket", no_socket)
     assert app.local_ip() == "127.0.0.1"
 
 
-# --- main : refus d'ecouter sans secret, demarrage avec une cle -------------------------------
+# --- main: refusing to listen without a secret, starting with a key ---------------------------
 
 
 def run_main(home: Path, *args: str) -> subprocess.Popen:
@@ -360,8 +360,8 @@ def run_main(home: Path, *args: str) -> subprocess.Popen:
 
 
 def test_main_listens_on_the_network_without_any_key(tmp_path, monkeypatch):
-    """Plus de refus sans cle : `main` cree le serveur sur 0.0.0.0. Pas de vrai serveur : `make_server`
-    et `serve_forever` sont remplaces, `serve_forever` interrompt aussitot comme un Ctrl-C."""
+    """No more refusal without a key: `main` creates the server on 0.0.0.0. No real server: `make_server`
+    and `serve_forever` are replaced, `serve_forever` interrupts immediately like a Ctrl-C."""
     home = tmp_path / "home"
     home.mkdir()
     (home / "config.json").write_text(json.dumps({"models_dir": str(tmp_path / "models")}), encoding="utf-8")
@@ -403,7 +403,7 @@ def test_main_starts_on_the_network_when_the_config_has_a_key(tmp_path):
                 healthy = js(base, "GET", "/health")[0] == 200
             except (OSError, http.client.HTTPException):
                 time.sleep(0.05)
-        assert healthy, f"serveur non demarre : {proc.poll()}"
+        assert healthy, f"server not started: {proc.poll()}"
         assert js(base, "GET", "/v1/models")[0] == 401
         assert js(base, "GET", "/v1/models", headers=auth(KEY))[0] == 200
     finally:
@@ -416,7 +416,8 @@ def test_main_starts_on_the_network_when_the_config_has_a_key(tmp_path):
 
 
 def test_a_port_given_on_the_command_line_does_not_ask_for_a_restart():
-    """Le serveur lance avec `--port` ecoute ailleurs que `config.port` sans que rien n'ait change."""
+    """The server launched with `--port` listens elsewhere than `config.port` without anything having
+    changed."""
     engine = Engine(Config())
     engine.bound("127.0.0.1", 48688)
     assert engine.restart_required() is False

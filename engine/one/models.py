@@ -1,4 +1,4 @@
-"""Modeles presents sur le disque et controle de taille avant chargement. Bibliotheque standard seule."""
+"""Models present on disk and size check before loading. Standard library only."""
 
 from __future__ import annotations
 
@@ -16,38 +16,38 @@ RAM_FRACTION = 0.8
 
 
 class HashCancelled(Exception):
-    """Hachage interrompu par son événement d'annulation (voir `sha256_file`)."""
+    """Hashing interrupted by its cancellation event (see `sha256_file`)."""
 
 
-# Dossier d'un telechargement en cours ou interrompu (voir download.py) : jamais un modele.
+# Folder of a download in progress or interrupted (see download.py): never a model.
 PARTIAL_SUFFIX = ".partial"
-# Origine ecrite a la fin d'un telechargement : empreintes de tous les fichiers du modele.
-# Documentaire seulement : cette origine ne donne aucune confiance au code (voir `code_digest`).
+# Origin written at the end of a download: fingerprints of all the model's files.
+# Documentary only: this origin grants no trust to the code (see `code_digest`).
 ORIGIN_NAME = ".odyssai-one-origin.json"
-# Configurations a la racine d'un modele. Un `auto_map` y fait charger du code Python (trust_remote_code),
-# et leur contenu fait partie de l'empreinte du code.
+# Configurations at the root of a model. An `auto_map` there makes Python code load (trust_remote_code),
+# and their content is part of the code fingerprint.
 CODE_CONFIG_FILES = (
     "config.json",
     "tokenizer_config.json",
     "processor_config.json",
     "preprocessor_config.json",
 )
-# Dossier d'un drafter speculatif (MTP, DFlash, ...) : propriete du modele. Un `drafter/config.json`
-# present = un drafter.
-# Son code et ses configurations entrent dans l'empreinte et le test de code, comme ceux de la racine.
+# Folder of a speculative drafter (MTP, DFlash, ...): owned by the model. A `drafter/config.json`
+# present = a drafter.
+# Its code and configurations enter the fingerprint and the code test, like those of the root.
 DRAFTER_DIR = "drafter"
-# Tete MTP embarquee dans le modele lui-meme : avec `mtp_config` dans son config.json, le modele est son
-# propre drafter (voir `drafter_dir`).
+# MTP head embedded in the model itself: with `mtp_config` in its config.json, the model is its
+# own drafter (see `drafter_dir`).
 MTP_WEIGHTS = "mtp.safetensors"
-# Marqueurs d'un modele d'embeddings (sentence-transformers) : `modules.json` a la racine, ou le
-# `1_Pooling/config.json` seul (conversions sans `modules.json`). Un des deux suffit a reconnaitre.
+# Markers of an embeddings model (sentence-transformers): `modules.json` at the root, or the
+# `1_Pooling/config.json` alone (conversions without `modules.json`). Either one is enough to recognize it.
 MODULES_FILE = "modules.json"
 POOLING_CONFIG = "1_Pooling/config.json"
 
 
-# Familles stock dont le runner MLX ne decode pas un checkpoint compressed-tensors (FP8, ...) :
-# il lit les poids comme des octets bruts. Un tel checkpoint est refuse au chargement
-# (voir `compressed_tensors_refusal`).
+# Stock families whose MLX runner does not decode a compressed-tensors checkpoint (FP8, ...):
+# it reads the weights as raw bytes. Such a checkpoint is refused at load time
+# (see `compressed_tensors_refusal`).
 NO_COMPRESSED_TENSORS = frozenset(
     {
         "qwen2",
@@ -70,7 +70,7 @@ def _visible(name: str) -> bool:
 
 
 def folder_size(path: Path) -> int:
-    """Somme des tailles de tous les fichiers sous `path`, recursivement, liens symboliques suivis."""
+    """Sum of the sizes of all files under `path`, recursively, symlinks followed."""
     total = 0
     seen: set[str] = set()
     for dirpath, dirnames, filenames in os.walk(path, followlinks=True):
@@ -83,16 +83,16 @@ def folder_size(path: Path) -> int:
             try:
                 total += os.stat(os.path.join(dirpath, name)).st_size
             except OSError:
-                # Lien casse ou fichier disparu pendant le parcours : il ne pese rien.
+                # Broken link or file gone during the walk: it weighs nothing.
                 continue
     return total
 
 
 def _is_model_dir(folder: Path) -> bool:
-    # Recette Splash seule (`splash.json`, modele du Hub) : un modele que Splash sert sans poids locaux.
+    # Splash recipe alone (`splash.json`, Hub model): a model that Splash serves without local weights.
     if (folder / "splash.json").is_file() and not (folder / "config.json").is_file():
         return True
-    # Neutrino-2 : poids `.weights` (pas de .safetensors), servis par le moteur fermion.
+    # Neutrino-2: `.weights` weights (no .safetensors), served by the fermion engine.
     if neutrino.is_neutrino(folder):
         return True
     if not (folder / "config.json").is_file():
@@ -109,7 +109,8 @@ def _read_config(folder: Path) -> dict[str, Any]:
 
 
 def _mlx_lm_package() -> Path | None:
-    """Dossier du paquet mlx-lm de cet interpreteur (celui du runner texte), sans l'importer ; None sinon."""
+    """Folder of the mlx-lm package of this interpreter (the one used by the text runner), without importing
+    it; None otherwise."""
     import importlib.util
 
     try:
@@ -122,7 +123,7 @@ def _mlx_lm_package() -> Path | None:
 
 
 def _mlx_lm_table(package: Path, name: str) -> dict:
-    """Table de renommage `name` de mlx-lm (`MODEL_REMAPPING`, ...), lue dans `utils.py` sans l'importer."""
+    """Renaming table `name` of mlx-lm (`MODEL_REMAPPING`, ...), read from `utils.py` without importing it."""
     import ast
 
     try:
@@ -141,17 +142,18 @@ def _mlx_lm_table(package: Path, name: str) -> dict:
 
 
 def mlx_lm_knows(path: Path | str, package: Path | None = None) -> bool:
-    """Vrai si mlx-lm sait construire ce modele : `models/<model_type>.py`, apres sa table de renommage.
+    """True if mlx-lm knows how to build this model: `models/<model_type>.py`, after its renaming table.
 
-    `package` : dossier du paquet mlx-lm, par defaut celui de cet interpreteur. Sans paquet trouve ou sans
-    `model_type` lisible, rend True : rien n'est presume, le runner dira lui-meme ce qu'il refuse.
+    `package`: folder of the mlx-lm package, by default the one of this interpreter. With no package found or
+    no
+    readable `model_type`, returns True: nothing is assumed, the runner will say itself what it refuses.
     """
     config = _read_config(Path(path))
     model_type = config.get("model_type")
     package = package if package is not None else _mlx_lm_package()
     if package is None or not isinstance(model_type, str) or not model_type:
         return True
-    # Meme ordre que `mlx_lm.utils._get_classes` : architecture d'abord, puis renommage du type.
+    # Same order as `mlx_lm.utils._get_classes`: architecture first, then type renaming.
     architectures = config.get("architectures") or ()
     if isinstance(architectures, str):
         architectures = (architectures,)
@@ -164,17 +166,17 @@ def mlx_lm_knows(path: Path | str, package: Path | None = None) -> bool:
 
 
 def is_vision(path: Path | str) -> bool:
-    """Vrai si le `config.json` du dossier porte une cle `vision_config` dont la valeur est un objet.
-    Ne leve jamais : un fichier absent ou illisible donne False."""
+    """True if the folder's `config.json` has a `vision_config` key whose value is an object.
+    Never raises: a missing or unreadable file gives False."""
     return isinstance(_read_config(Path(path)).get("vision_config"), dict)
 
 
 def drafter_dir(path: Path) -> Path | None:
-    """Dossier du drafter du modele `path`, ou None.
+    """Folder of the drafter of model `path`, or None.
 
-    `<path>/drafter` si ce dossier contient un `config.json` (un drafter). Sinon, si le dossier porte
-    `mtp.safetensors` ET un `mtp_config` (objet) dans son `config.json`, le modele est son propre
-    brouillon : `path` lui-meme. Sinon None.
+    `<path>/drafter` if this folder contains a `config.json` (a drafter). Otherwise, if the folder has
+    `mtp.safetensors` AND an `mtp_config` (object) in its `config.json`, the model is its own
+    draft: `path` itself. Otherwise None.
     """
     root = Path(path)
     folder = root / DRAFTER_DIR
@@ -186,9 +188,9 @@ def drafter_dir(path: Path) -> Path | None:
 
 
 def drafter_info(path: Path) -> dict | None:
-    """None sans drafter, sinon `{"model_type": ...}` lu dans le `config.json` du drafter (None si illisible).
+    """None without a drafter, else `{"model_type": ...}` from the drafter's `config.json` (None: unreadable).
 
-    Pour un modele qui est son propre brouillon, c'est le `config.json` du modele lui-meme."""
+    For a model that is its own draft, it is the model's own `config.json`."""
     folder = drafter_dir(path)
     if folder is None:
         return None
@@ -196,7 +198,7 @@ def drafter_info(path: Path) -> dict | None:
 
 
 def sha256_file(path: Path, cancel: threading.Event | None = None) -> str:
-    """Empreinte sha256 hexadecimale. `cancel` (optionnel) est lu entre deux blocs ; s'il est pose, leve
+    """Hexadecimal sha256 fingerprint. `cancel` (optional) is read between two blocks; if set, raises
     `HashCancelled`."""
     digest = hashlib.sha256()
     with path.open("rb") as stream:
@@ -208,10 +210,11 @@ def sha256_file(path: Path, cancel: threading.Event | None = None) -> str:
 
 
 def code_files(path: Path) -> list[str]:
-    """Chemins relatifs (avec `/`) de tous les `*.py` du dossier, tries.
+    """Relative paths (with `/`) of all `*.py` files in the folder, sorted.
 
-    Recursif. Dossiers et fichiers caches (nom commencant par `.`) ignores. Un lien vers un dossier est suivi,
-    sauf s'il ramene a un dossier deja present sur le chemin courant : pas de boucle.
+    Recursive. Hidden folders and files (names starting with `.`) are ignored. A symlink to a folder is
+    followed,
+    unless it leads back to a folder already on the current path: no loop.
     """
     root = Path(path)
     found: list[str] = []
@@ -241,7 +244,7 @@ def code_files(path: Path) -> list[str]:
 
 
 def _json_object(path: Path) -> dict | None:
-    """Contenu de `path` si c'est un objet JSON lisible, sinon None."""
+    """Contents of `path` if it is a readable JSON object, otherwise None."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -250,15 +253,15 @@ def _json_object(path: Path) -> dict | None:
 
 
 def _config_paths(root: Path) -> list[Path]:
-    """Configurations de code du modele : celles de la racine, puis celles de `drafter/`."""
+    """Model code configurations: those at the root, then those in `drafter/`."""
     return [root / name for name in CODE_CONFIG_FILES] + [
         root / DRAFTER_DIR / name for name in CODE_CONFIG_FILES
     ]
 
 
 def has_custom_code(path: Path) -> bool:
-    """Vrai si le modele embarque du code Python : un `*.py` (drafter compris), ou un `auto_map` dans une
-    configuration de code, a la racine ou dans `drafter/`."""
+    """True if the model embeds Python code: a `*.py` (drafter included), or an `auto_map` in a
+    code configuration, at the root or in `drafter/`."""
     root = Path(path)
     if code_files(root):
         return True
@@ -268,13 +271,13 @@ def has_custom_code(path: Path) -> bool:
 
 
 def code_digest(path: Path) -> str:
-    """Empreinte du code d'un modele : sha256 hexadecimal de la liste triee `<chemin>\\t<sha256>` par fichier.
+    """Fingerprint of a model's code: hex sha256 of the sorted list `<path>\\t<sha256>` per file.
 
-    Fichiers : tous les `*.py` (`code_files`) et les `CODE_CONFIG_FILES` presents a la racine, puis les
-    memes configurations dans `drafter/` (cle `drafter/<nom>`). Changer un de ces fichiers change
-    l'empreinte ; les poids, `mode.txt` et le reste n'y entrent pas. Sans `drafter/`, la liste est celle
-    d'avant.
-    Leve OSError si un fichier listé devient illisible.
+    Files: all `*.py` (`code_files`) and the `CODE_CONFIG_FILES` present at the root, then the
+    same configurations in `drafter/` (key `drafter/<name>`). Changing one of these files changes
+    the fingerprint; weights, `mode.txt` and the rest are not included. Without `drafter/`, the list is the
+    same as before.
+    Raises OSError if a listed file becomes unreadable.
     """
     root = Path(path)
     rows = [(rel, sha256_file(root / rel)) for rel in code_files(root)]
@@ -289,16 +292,16 @@ def code_digest(path: Path) -> str:
 
 
 def is_embeddings(path: Path | str) -> bool:
-    """Vrai si `path` est un modele d'embeddings : `modules.json` (fichier) a la racine, ou
-    `1_Pooling/config.json` (fichier). Seule regle de reconnaissance."""
+    """True if `path` is an embeddings model: `modules.json` (file) at the root, or
+    `1_Pooling/config.json` (file). The only recognition rule."""
     root = Path(path)
     return (root / MODULES_FILE).is_file() or (root / POOLING_CONFIG).is_file()
 
 
 def embeddings_refusal(path: Path | str) -> str | None:
-    """Message de refus si un module de pooling cite par `modules.json` n'a pas son `config.json`, None sinon.
+    """Refusal message if a pooling module referenced by `modules.json` lacks its `config.json`, else None.
 
-    Sans `modules.json`, ou illisible ou mal forme : None. Ne leve jamais.
+    Without `modules.json`, or if it is unreadable or malformed: None. Never raises.
     """
     root = Path(path)
     data = _json_list(root / MODULES_FILE)
@@ -313,15 +316,15 @@ def embeddings_refusal(path: Path | str) -> str | None:
         config = Path(rel) / "config.json"
         if not (root / config).is_file():
             return (
-                "modèle d'embeddings incomplet : `"
-                f"{config.as_posix()}` manque (le pooling y est décrit ; sans lui les vecteurs seraient faux)"
-                " — prendre une conversion qui le contient"
+                "incomplete embeddings model: `"
+                f"{config.as_posix()}` is missing (it describes the pooling; vectors would be wrong)"
+                " — use a conversion that includes it"
             )
     return None
 
 
 def _json_list(path: Path) -> list | None:
-    """Contenu de `path` si c'est une liste JSON lisible, sinon None."""
+    """Contents of `path` if it is a readable JSON list, otherwise None."""
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -332,7 +335,7 @@ def _json_list(path: Path) -> list | None:
 def _entry(folder: Path, model_id: str, trusted: Callable[[Path], bool] | None) -> dict:
     config = _read_config(folder)
     custom = has_custom_code(folder)
-    # Sans code, rien a approuver : de confiance. Avec code, seul le callback (le registre) decide.
+    # Without code, nothing to approve: trusted. With code, only the callback (the registry) decides.
     return {
         "id": model_id,
         "path": str(folder.resolve()),
@@ -355,10 +358,10 @@ def _subdirs(folder: Path) -> list[Path]:
 
 
 def scan(models_dir: Path | str, trusted: Callable[[Path], bool] | None = None) -> list[dict]:
-    """Liste les modeles de `models_dir`, cherches a deux niveaux : `<dossier>` et `<editeur>/<dossier>`.
+    """Lists the models in `models_dir`, searched at two levels: `<folder>` and `<publisher>/<folder>`.
 
-    `trusted(path)` dit si le code d'un modele avec code est approuve. Sans callback, tout modele avec
-    code est non approuve. Un modele sans code est toujours de confiance (rien a approuver).
+    `trusted(path)` says whether the code of a model with code is approved. Without a callback, any model with
+    code is unapproved. A model without code is always trusted (nothing to approve).
     """
     root = Path(models_dir)
     if not root.is_dir():
@@ -383,9 +386,9 @@ def fits(size_bytes: int, ram_bytes: int) -> bool:
 
 
 def compressed_tensors_refusal(folder: Path) -> str | None:
-    """Message de refus si le modele de `folder` est un checkpoint compressed-tensors d'une famille de
-    `NO_COMPRESSED_TENSORS`, None sinon. Ne leve jamais : un `quantization_config` ou un `model_type` mal
-    formes ne refusent rien (la liste locale les affiche tels quels).
+    """Refusal message if the model in `folder` is a compressed-tensors checkpoint of a family in
+    `NO_COMPRESSED_TENSORS`, otherwise None. Never raises: a malformed `quantization_config` or `model_type`
+    refuses nothing (the local list displays them as they are).
     """
     config = _read_config(Path(folder))
     quant = config.get("quantization_config")
@@ -395,13 +398,13 @@ def compressed_tensors_refusal(folder: Path) -> str | None:
     if not isinstance(model_type, str) or model_type not in NO_COMPRESSED_TENSORS:
         return None
     return (
-        "checkpoint quantifié pour vLLM (compressed-tensors, ex. FP8) : le module "
-        f"'{model_type}' ne le décode pas — charger une conversion MLX (mlx_lm.convert depuis le bf16)"
+        "checkpoint quantized for vLLM (compressed-tensors, e.g. FP8): the module "
+        f"'{model_type}' does not decode it — load an MLX conversion (mlx_lm.convert from bf16)"
     )
 
 
 def resolve(models_dir: Path | str, ref: str) -> Path | None:
-    """Chemin du modele designe par `ref` : son id dans la liste locale, sinon un dossier existant."""
+    """Path of the model designated by `ref`: its id in the local list, otherwise an existing folder."""
     if not ref:
         return None
     for item in scan(models_dir):

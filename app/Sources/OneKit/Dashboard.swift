@@ -1,6 +1,6 @@
 import Foundation
 
-/// Santé du moteur, telle que le tableau de bord la présente.
+/// Engine health, as presented by the dashboard.
 public enum EngineHealth: Sendable, Equatable {
     case unreachable
     case noModel
@@ -11,8 +11,8 @@ public enum EngineHealth: Sendable, Equatable {
     case suspended
 }
 
-/// Présentation pure de l'état du serveur et de la mémoire. Aucun accès au réseau ni au système.
-/// `state` nil signifie : serveur injoignable.
+/// Pure presentation of server state and memory. No network or system access.
+/// `state` nil means: server unreachable.
 public struct Dashboard: Sendable, Equatable {
     public let state: ServerState?
     public let memory: MemoryUsage?
@@ -50,7 +50,7 @@ public struct Dashboard: Sendable, Equatable {
         }
     }
 
-    /// Nom SF Symbol de l'icône de la barre de menus.
+/// SF Symbol name of the menu bar icon.
     public var symbolName: String {
         switch health {
         case .unreachable: "exclamationmark.triangle"
@@ -82,7 +82,7 @@ public struct Dashboard: Sendable, Equatable {
         return model
     }
 
-    /// « DRAFT OK » quand le modèle chargé tourne avec son drafter, suivi du genre s'il est connu ; nil sinon.
+/// "DRAFT OK" when the loaded model runs with its drafter, followed by the kind if known; nil otherwise.
     public var draftText: String? {
         guard let state, state.model != nil, let kind = state.drafterKind,
               state.runner == "ready" || state.runner == "busy"
@@ -92,7 +92,7 @@ public struct Dashboard: Sendable, Equatable {
         return kind.isEmpty ? Copy.draftOK : "\(Copy.draftOK) · \(kind)"
     }
 
-    /// Nombre de requêtes en file, seul ; « — » si le serveur est injoignable.
+/// Number of queued requests, alone; "—" if the server is unreachable.
     public var queueValue: String {
         state.map { String($0.queue) } ?? "—"
     }
@@ -108,23 +108,31 @@ public struct Dashboard: Sendable, Equatable {
         return "\(NumberText.oneDecimal(tps)) tok/s"
     }
 
-    /// Activité du runner de conversation ; le bloc de repos sans état.
+    /// Credit required by the license of the loaded model, word for word and never translated; nil otherwise.
+    public var attributionText: String? {
+        guard let state, state.model != nil, let text = state.attribution, !text.isEmpty else {
+            return nil
+        }
+        return text
+    }
+
+    /// Conversation runner activity; the idle block is stateless.
     public var activity: ServerState.Activity {
         state?.activity ?? .rest
     }
 
-    /// Vrai pendant qu'au moins une requête tourne sur ce Mac.
+    /// True while at least one request is running on this Mac.
     public var isRunning: Bool {
         activity.active > 0
     }
 
-    /// « En cours · 3 requêtes », pour le titre d'état du menu.
+    /// "Running · 3 requests", for the menu status title.
     public var runningTitle: String {
         Copy.runningRequests(activity.active)
     }
 
-    /// « 1 240 / 3 000 jetons » ; nil quand aucune requête active ne préremplit.
-    /// Sans avancement connu (runner mlx-vlm), la taille du prompt seule : « 3 000 jetons ».
+    /// "1 240 / 3 000 tokens"; nil when no active request is prefilling.
+    /// Without known progress (mlx-vlm runner), the prompt size alone: "3 000 tokens".
     public var prefillText: String? {
         guard let prefill = activity.prefill, prefill.total > 0 else {
             return nil
@@ -135,7 +143,7 @@ public struct Dashboard: Sendable, Equatable {
         return Copy.prefillValue(NumberText.grouped(prefill.done), NumberText.grouped(prefill.total))
     }
 
-    /// « 412 jetons · 48,2 tok/s » ; nil sans jeton généré. Le débit n'apparaît que lorsqu'il est connu.
+    /// "412 tokens · 48.2 tok/s"; nil without generated tokens. Throughput only appears when known.
     public var generationText: String? {
         guard activity.decodeTokens > 0 else {
             return nil
@@ -147,12 +155,12 @@ public struct Dashboard: Sendable, Equatable {
         return "\(tokens) · \(NumberText.oneDecimal(tps)) tok/s"
     }
 
-    /// Requêtes en file sur ce Mac, ou nil quand la file est vide.
+    /// Requests queued on this Mac, or nil when the queue is empty.
     public var waitingText: String? {
         activity.waiting > 0 ? String(activity.waiting) : nil
     }
 
-    /// « 8 requêtes dans la grappe » : somme des files de chaque cible. Nil sans cible, hors d'un master.
+    /// "8 requests in the cluster": sum of each target's queues. Nil without targets, outside a master.
     public var clusterRequestsText: String? {
         guard let targets = state?.targets, !targets.isEmpty else {
             return nil
@@ -160,7 +168,7 @@ public struct Dashboard: Sendable, Equatable {
         return Copy.requestsInCluster(targets.reduce(0) { $0 + $1.queue })
     }
 
-    /// Débit de la tuile : l'instantané pendant une génération, le dernier débit sinon.
+    /// Tile throughput: the snapshot during a generation, the last throughput otherwise.
     public var throughputText: String {
         if activity.decodeTokens > 0, let tps = activity.tps {
             return "\(NumberText.oneDecimal(tps)) tok/s"
@@ -175,7 +183,7 @@ public struct Dashboard: Sendable, Equatable {
         return memory.totalBytes > 0
     }
 
-    /// « 18,2 / 32 Go », seul ; « — » si la mémoire est inconnue. Les gibioctets servent d'unité.
+    /// "18.2 / 32 GB", alone; "—" if memory is unknown. Gibibytes are used as the unit.
     public var memoryValue: String {
         guard let memory, hasMemory else {
             return "—"
@@ -186,7 +194,7 @@ public struct Dashboard: Sendable, Equatable {
         return "\(used) / \(total) \(Copy.gigabyte)"
     }
 
-    /// « RAM 18,2 / 32 Go » ; « — » si la mémoire est inconnue.
+    /// "RAM 18.2 / 32 GB"; "—" if memory is unknown.
     public var memoryText: String {
         hasMemory ? "\(Copy.ram) \(memoryValue)" : "—"
     }
@@ -198,7 +206,7 @@ public struct Dashboard: Sendable, Equatable {
         return endpoint
     }
 
-    /// Message d'erreur du serveur, s'il y en a un.
+    /// Server error message, if any.
     public var errorText: String? {
         guard let error = state?.error, !error.isEmpty else {
             return nil
@@ -206,14 +214,14 @@ public struct Dashboard: Sendable, Equatable {
         return error
     }
 
-    // MARK: - Modèle d'embeddings
+    // MARK: - Embeddings model
 
-    /// Le modèle d'embeddings, nil quand le serveur n'en rend pas.
+    /// The embeddings model, nil when the server does not report one.
     public var embeddings: ServerState.Embeddings? {
         state?.embeddings
     }
 
-    /// Nom du modèle d'embeddings, « — » sans modèle.
+    /// Embeddings model name, "—" without a model.
     public var embeddingsName: String {
         guard let model = embeddings?.model, !model.isEmpty else {
             return "—"
@@ -221,7 +229,7 @@ public struct Dashboard: Sendable, Equatable {
         return model
     }
 
-    /// Chargement, prêt, en cours, erreur ; « État inconnu » pour un autre état.
+    /// Loading, ready, busy, error; "Unknown state" for any other state.
     public var embeddingsStateText: String {
         switch embeddings?.state ?? "" {
         case "loading": Copy.loading
@@ -232,7 +240,7 @@ public struct Dashboard: Sendable, Equatable {
         }
     }
 
-    /// Message d'erreur du modèle d'embeddings, s'il y en a un.
+    /// Embeddings model error message, if any.
     public var embeddingsErrorText: String? {
         guard let error = embeddings?.error, !error.isEmpty else {
             return nil
@@ -240,12 +248,12 @@ public struct Dashboard: Sendable, Equatable {
         return error
     }
 
-    /// Requêtes en cours sur le modèle d'embeddings (actives et en file), en nombre.
+    /// Running requests on the embeddings model (active and queued), as a number.
     public var embeddingsRunningText: String {
         String(embeddings?.active ?? 0)
     }
 
-    /// Décharger est possible quand un modèle d'embeddings est chargé et ne charge pas.
+    /// Unloading is possible when an embeddings model is loaded and not loading.
     public var canUnloadEmbeddings: Bool {
         guard let embeddings else {
             return false
@@ -253,7 +261,7 @@ public struct Dashboard: Sendable, Equatable {
         return embeddings.model != nil && embeddings.state != "loading"
     }
 
-    /// « bge-m3 · Prêt » pour le menu ; nil sans modèle d'embeddings.
+    /// "bge-m3 · Ready" for the menu; nil without an embeddings model.
     public var embeddingsSummaryText: String? {
         guard embeddings != nil else {
             return nil
@@ -262,9 +270,9 @@ public struct Dashboard: Sendable, Equatable {
     }
 }
 
-/// Fusion des événements d'activité reçus par tranches.
+/// Merging of activity events received in chunks.
 public enum ActivityLog {
-    /// Fusionne sans doublon de `seq`, garde les `limit` plus récents, le plus récent en premier.
+    /// Merges without duplicate `seq`, keeps the `limit` most recent, most recent first.
     public static func merged(_ current: [ActivityEvent], with new: [ActivityEvent], limit: Int = 20) -> [ActivityEvent] {
         var bySeq: [Int: ActivityEvent] = [:]
         for event in current {
@@ -277,7 +285,7 @@ public enum ActivityLog {
         return Array(newestFirst.prefix(max(0, limit)))
     }
 
-    /// Plus grand `seq` connu, ou 0 si la liste est vide.
+    /// Highest known `seq`, or 0 if the list is empty.
     public static func lastSeq(_ events: [ActivityEvent]) -> Int {
         events.map(\.seq).max() ?? 0
     }

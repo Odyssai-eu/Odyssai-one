@@ -1,16 +1,16 @@
 import Foundation
 
-/// Faux serveur de grappe : un python3 lancé par le test. Il sert les routes de `script.json` (relu à chaque
-/// requête, donc modifiable pendant un test) et journalise chaque requête dans `requests.jsonl`.
-/// `GET /health` répond 200 par défaut. Le répertoire est sur la ligne de commande : un oubli se voit avec `pgrep -f`.
+/// Fake cluster server: a python3 launched by the test. It serves the routes from `script.json` (re-read on each
+/// request, so it can be modified during a test) and logs each request to `requests.jsonl`.
+/// `GET /health` returns 200 by default. The directory is on the command line: a mistake shows up with `pgrep -f`.
 final class ReplicaTestServer {
-    /// Une requête reçue : méthode, chemin, corps brut (vide si absent).
+    /// A received request: method, path, raw body (empty if absent).
     struct Recorded {
         let method: String
         let path: String
         let rawBody: String
 
-        /// Corps JSON décodé ; vide si absent ou invalide.
+        /// Decoded JSON body; empty if absent or invalid.
         var body: [String: Any] {
             guard let data = rawBody.data(using: .utf8),
                   let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
@@ -19,11 +19,11 @@ final class ReplicaTestServer {
             return object
         }
 
-        /// « MÉTHODE /chemin », pour comparer l'ordre des requêtes.
+        /// "METHOD /path", to compare the order of requests.
         var line: String { "\(method) \(path)" }
     }
 
-    /// Réponse d'une route : code HTTP et corps JSON.
+    /// Response of a route: HTTP status code and JSON body.
     struct Route {
         let status: Int
         let body: Any
@@ -87,7 +87,7 @@ final class ReplicaTestServer {
         self.directory = directory
     }
 
-    /// Lance le serveur avec ces routes. Attend son port (au plus 5 s).
+    /// Starts the server with these routes. Waits for its port (at most 5 s).
     static func start(routes: [String: Route]) async throws -> ReplicaTestServer {
         let directory = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             .appendingPathComponent("odyssai-one-tests-replica-\(UUID().uuidString)", isDirectory: true)
@@ -121,7 +121,7 @@ final class ReplicaTestServer {
         return server
     }
 
-    /// Remplace les routes ; prend effet à la requête suivante. `GET /health` reste en 200 si non précisé.
+    /// Replaces the routes; takes effect on the next request. `GET /health` stays at 200 if not specified.
     func setRoutes(_ routes: [String: Route]) throws {
         var all = routes
         if all["GET /health"] == nil {
@@ -135,7 +135,7 @@ final class ReplicaTestServer {
         try data.write(to: directory.appendingPathComponent("script.json"), options: .atomic)
     }
 
-    /// Requêtes reçues jusqu'ici, dans l'ordre.
+    /// Requests received so far, in order.
     func requests() -> [Recorded] {
         let url = directory.appendingPathComponent("requests.jsonl")
         guard let text = try? String(contentsOf: url, encoding: .utf8) else {
@@ -151,7 +151,7 @@ final class ReplicaTestServer {
         }
     }
 
-    /// Requêtes reçues hors `/health` (la sonde de redémarrage n'intéresse pas les tests de séquence).
+    /// Requests received other than `/health` (the restart probe is not relevant to sequence tests).
     func requestLines() -> [String] {
         requests().filter { $0.path != "/health" }.map(\.line)
     }
@@ -160,7 +160,7 @@ final class ReplicaTestServer {
         guard let process, process.isRunning else {
             return
         }
-        // Pas de waitUntilExit : appelé depuis un test @MainActor, il bloquerait le thread principal.
+        // No waitUntilExit: called from a @MainActor test, it would block the main thread.
         process.terminate()
     }
 
@@ -173,7 +173,7 @@ enum ReplicaTestError: Error {
     case serverNotReady
 }
 
-/// Réponse JSON d'état de la grappe, avec les champs par défaut du serveur.
+/// Cluster state JSON response, with the server's default fields.
 func replicaState(mode: String = "replica", role: String, cluster: String = "", restartRequired: Bool = false) -> ReplicaTestServer.Route {
     ReplicaTestServer.Route(status: 200, body: [
         "version": "0.1.0", "mode": mode, "server": "running", "runner": "absent", "kind": NSNull(),

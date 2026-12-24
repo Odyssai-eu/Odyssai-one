@@ -1,7 +1,7 @@
 # Copyright © 2026 odyssai.eu
 #
-# MiniMax-M3 — text tower of minimax_m3_vl, vendored for mlx-lm (nuit du
-# 2026-06-12, mission « casser le mur »). Reference math ported VERBATIM from
+# MiniMax-M3 — text tower of minimax_m3_vl, vendored for mlx-lm (night of
+# 2026-06-12, mission "break the wall"). Reference math ported VERBATIM from
 # transformers main: models/minimax_m3_vl/modeling_minimax_m3_vl.py
 # (eager path: MSA sparse attention implemented as an additive block mask).
 #
@@ -593,11 +593,11 @@ class MiniMaxM3Model(nn.Module):
         if self.pipeline_rank < self.pipeline_size - 1:
             h = mx.distributed.recv_like(h, (self.pipeline_rank + 1))
 
-        # Itération robuste aux DEUX conventions de découpe pipeline :
-        #   - mlx-lm .pipeline() : liste paddée de None (start_idx..end_idx)
-        #   - auto_parallel (engine) : tranche COMPACTE + wrappers de comms,
-        #     sans remettre num_layers (sa whitelist isinstance ne nous
-        #     connaît pas) — l'arithmétique start_idx+i ferait IndexError.
+        # Iteration robust to BOTH pipeline split conventions:
+        #   - mlx-lm .pipeline(): list padded with None (start_idx..end_idx)
+        #   - auto_parallel (engine): COMPACT slice + comm wrappers,
+        #     without resetting num_layers (its isinstance whitelist does not
+        #     know us) — the start_idx+i arithmetic would raise IndexError.
         ci = 0
         for layer in self.layers:
             if layer is None:

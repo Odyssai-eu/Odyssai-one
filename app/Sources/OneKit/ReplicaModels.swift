@@ -1,6 +1,6 @@
 import Foundation
 
-/// Un pair découvert sur le réseau local (`GET /admin/peers`). `txt` porte `role`, `version`, `model`, `cluster`.
+/// A peer discovered on the local network (`GET /admin/peers`). `txt` carries `role`, `version`, `model`, `cluster`.
 public struct Peer: Codable, Sendable, Equatable, Identifiable {
     public var name: String
     public var host: String
@@ -9,7 +9,7 @@ public struct Peer: Codable, Sendable, Equatable, Identifiable {
 
     public var id: String { name }
 
-    /// Rôle annoncé par le pair (`master` ou `replica`), chaîne vide si absent.
+    /// Role announced by the peer (`master` or `replica`), empty string if absent.
     public var role: String { txt["role"] ?? "" }
 
     public init(name: String, host: String, port: Int, txt: [String: String] = [:]) {
@@ -28,7 +28,7 @@ public struct Peer: Codable, Sendable, Equatable, Identifiable {
         name = try container.decodeIfPresent(String.self, forKey: .name) ?? ""
         host = try container.decodeIfPresent(String.self, forKey: .host) ?? ""
         port = try container.decodeIfPresent(Int.self, forKey: .port) ?? 0
-        // Seules les valeurs textuelles sont gardées : une valeur d'un autre type ne fait perdre que sa clé.
+        // Only textual values are kept: a value of another type only loses its key.
         let raw = (try? container.decode([String: DetailValue].self, forKey: .txt)) ?? [:]
         txt = raw.compactMapValues { value in
             if case .string(let text) = value {
@@ -39,13 +39,13 @@ public struct Peer: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
-/// Un replica tel que le master le voit (`GET /admin/replicas`). Décodage tolérant : `null` et clés inconnues
-/// ne font jamais échouer la lecture.
+/// A replica as the master sees it (`GET /admin/replicas`). Tolerant decoding: `null` and unknown keys
+/// never make reading fail.
 public struct ReplicaStatus: Codable, Sendable, Equatable, Identifiable {
     public var name: String
     public var host: String
     public var port: Int
-    /// `ok` ou `unreachable`.
+    /// `ok` or `unreachable`.
     public var status: String
     public var runner: String?
     public var model: String?
@@ -53,11 +53,11 @@ public struct ReplicaStatus: Codable, Sendable, Equatable, Identifiable {
     public var tps: Double?
     public var freeDiskBytes: Int64?
     public var ramBytes: Int64?
-    /// `idle`, `syncing`, `loading`, `ready` ou `error`.
+    /// `idle`, `syncing`, `loading`, `ready` or `error`.
     public var phase: String
     public var bytesDone: Int64?
     public var bytesTotal: Int64?
-    /// Code d'erreur du serveur (`model_too_large`, `load_timeout`…) ou texte libre.
+    /// Server error code (`model_too_large`, `load_timeout`…) or free text.
     public var error: String?
 
     public var id: String { name }
@@ -121,10 +121,10 @@ public struct ReplicaStatus: Codable, Sendable, Equatable, Identifiable {
     }
 }
 
-/// Code d'appairage émis par le master (`POST /admin/cluster/pairing-code`) : valable 10 minutes, usage unique.
+/// Pairing code issued by the master (`POST /admin/cluster/pairing-code`): valid for 10 minutes, single use.
 public struct PairingCode: Codable, Sendable, Equatable {
     public var code: String
-    /// Secondes Unix.
+    /// Unix seconds.
     public var expiresAt: Double
 
     public init(code: String, expiresAt: Double) {
@@ -144,19 +144,19 @@ public struct PairingCode: Codable, Sendable, Equatable {
     }
 }
 
-/// Sous-ensemble de `GET /admin/config` utile à l'app. Les autres clés sont ignorées.
+/// Subset of `GET /admin/config` useful to the app. Other keys are ignored.
 public struct EngineConfig: Codable, Sendable, Equatable {
     public var mode: String
     public var host: String
     public var port: Int
     public var autoload: Bool
-    /// Vrai quand une clé d'API est enregistrée.
+    /// True when an API key is stored.
     public var apiKeySet: Bool
-    /// Vrai quand le serveur est configuré pour écouter sur le réseau local (`host` = `0.0.0.0`).
+    /// True when the server is configured to listen on the local network (`host` = `0.0.0.0`).
     public var published: Bool
-    /// Dossier des modèles (`models_dir`), chemin absolu ; nil si le serveur ne l'a pas rendu.
+    /// Models folder (`models_dir`), absolute path; nil if the server did not return it.
     public var modelsDir: String?
-    /// Lot continu (`batch`) : le runner de conversation sert plusieurs requêtes à la fois. Faux si absent.
+    /// Continuous batching (`batch`): the chat runner serves several requests at once. False if absent.
     public var batch: Bool
 
     public init(mode: String = "normal", host: String = "127.0.0.1", port: Int = 8686, autoload: Bool = false,
@@ -190,7 +190,7 @@ public struct EngineConfig: Codable, Sendable, Equatable {
     }
 }
 
-/// Pages de réponse des routes de grappe. Un élément mal formé est écarté, les autres sont gardés.
+/// Response pages of the cluster routes. A malformed item is dropped, the others are kept.
 struct ReplicasPage: Decodable {
     let replicas: [ReplicaStatus]
 
@@ -217,7 +217,7 @@ struct PeersPage: Decodable {
     }
 }
 
-/// Réponse de `POST /admin/cluster/join`.
+/// Response from `POST /admin/cluster/join`.
 struct JoinResult: Decodable {
     let joined: Bool
     let cluster: String
@@ -233,7 +233,7 @@ struct JoinResult: Decodable {
     }
 }
 
-/// Réponse de `POST /admin/role`.
+/// Response from `POST /admin/role`.
 struct RoleResult: Decodable {
     let role: String
 
@@ -248,7 +248,7 @@ struct RoleResult: Decodable {
 }
 
 enum Lenient {
-    /// Décode une liste en écartant chaque élément qui ne se décode pas, sans faire échouer la liste.
+    /// Decodes a list, skipping each element that fails to decode, without failing the list.
     static func list<T: Decodable, K: CodingKey>(_ type: T.Type, in container: KeyedDecodingContainer<K>,
                                                   forKey key: K) throws -> [T] {
         guard container.contains(key) else {
@@ -260,7 +260,7 @@ enum Lenient {
             if let item = try? items.decode(T.self) {
                 kept.append(item)
             } else {
-                // Avance le curseur d'un élément, quelle que soit sa forme.
+                // Advances the cursor by one element, whatever its shape.
                 _ = try? items.decode(DetailValue.self)
             }
         }

@@ -1,4 +1,4 @@
-"""Tests de scripts/collect_licenses.py : faux site-packages et faux vendor dans tmp_path. Aucun reseau."""
+"""Tests for scripts/collect_licenses.py: fake site-packages and fake vendor in tmp_path. No network."""
 
 import importlib.util
 import subprocess
@@ -32,7 +32,7 @@ def make_dist(root: Path, dirname: str, metadata: str, files: dict[str, str | by
 
 def meta(name: str, version: str, *extra: str) -> str:
     lines = ["Metadata-Version: 2.4", f"Name: {name}", f"Version: {version}", *extra]
-    return "\n".join(lines) + "\n\nCorps de la description.\n"
+    return "\n".join(lines) + "\n\nDescription body.\n"
 
 
 @pytest.fixture
@@ -43,13 +43,13 @@ def fake_site(tmp_path):
         site,
         "alpha-1.0",
         meta("alpha", "1.0"),
-        {"LICENSE": "Texte ALPHA racine\n"},
+        {"LICENSE": "ALPHA root text\n"},
     )
     make_dist(
         site,
         "beta-2.0",
         meta("beta", "2.0"),
-        {"licenses/LICENSE.txt": "Texte BETA\n", "licenses/sub/NOTICE": "Avis BETA\n"},
+        {"licenses/LICENSE.txt": "BETA text\n", "licenses/sub/NOTICE": "BETA notice\n"},
     )
     make_dist(site, "gamma-3.0", meta("gamma", "3.0", "License-Expression: MIT"))
     make_dist(
@@ -65,10 +65,10 @@ def fake_site(tmp_path):
 def fake_vendor(tmp_path):
     vendor = tmp_path / "vendor"
     (vendor / "decision").mkdir(parents=True)
-    (vendor / "decision" / "LICENSE-eikos").write_text("Licence MIT eikos\n", encoding="utf-8")
+    (vendor / "decision" / "LICENSE-eikos").write_text("eikos MIT license\n", encoding="utf-8")
     (vendor / "decision" / "d3").mkdir()
-    (vendor / "decision" / "d3" / "LICENSE-APACHE-2.0.txt").write_text("Apache texte\n", encoding="utf-8")
-    (vendor / "runner.py").write_text("print('pas une licence')\n", encoding="utf-8")
+    (vendor / "decision" / "d3" / "LICENSE-APACHE-2.0.txt").write_text("Apache text\n", encoding="utf-8")
+    (vendor / "runner.py").write_text("print('not a license')\n", encoding="utf-8")
     return vendor
 
 
@@ -100,11 +100,11 @@ def test_entries_are_sorted_and_carry_every_license_text(tmp_path, fake_site, fa
         "--- epsilon 5.0 ---",
         "--- gamma 3.0 ---",
     ]
-    assert "Texte ALPHA racine" in text
-    assert "Texte BETA" in text
-    assert "Avis BETA" in text
-    assert "[fichier : licenses/LICENSE.txt]" in text
-    assert "[fichier : licenses/sub/NOTICE]" in text
+    assert "ALPHA root text" in text
+    assert "BETA text" in text
+    assert "BETA notice" in text
+    assert "[file: licenses/LICENSE.txt]" in text
+    assert "[file: licenses/sub/NOTICE]" in text
 
 
 def test_sort_is_case_insensitive(tmp_path, fake_vendor):
@@ -123,23 +123,23 @@ def test_undeclared_distributions_use_metadata_then_classifiers_then_default(
 ):
     _, output = build(tmp_path, [fake_site], fake_vendor)
     text = output.read_text(encoding="utf-8")
-    assert "Licence declaree : MIT" in text
-    assert "Licence declaree : OSI Approved :: BSD License" in text
-    assert "Licence declaree : licence non déclarée" in text
+    assert "Declared license: MIT" in text
+    assert "Declared license: OSI Approved :: BSD License" in text
+    assert "Declared license: undeclared license" in text
 
 
 def test_summary_is_exact(tmp_path, fake_site, fake_vendor):
     _, output = build(tmp_path, [fake_site], fake_vendor)
     text = output.read_text(encoding="utf-8")
-    summary = text.split("\nRecapitulatif\n")[1]
+    summary = text.split("\nSummary\n")[1]
     lines = [line for line in summary.splitlines() if line.strip() and not line.startswith("=")]
     assert lines == [
-        "Distributions Python : 5",
-        "Sans fichier de licence : 3",
+        "Python distributions: 5",
+        "Without license file: 3",
         "  - delta 4.0 (OSI Approved :: BSD License)",
-        "  - epsilon 5.0 (licence non déclarée)",
+        "  - epsilon 5.0 (undeclared license)",
         "  - gamma 3.0 (MIT)",
-        "Fichiers de licence vendorises : 2",
+        "Vendored license files: 2",
     ]
 
 
@@ -147,10 +147,10 @@ def test_vendored_licenses_are_listed_with_relative_titles(tmp_path, fake_site, 
     _, output = build(tmp_path, [fake_site], fake_vendor)
     text = output.read_text(encoding="utf-8")
     assert "### decision/LICENSE-eikos" in text
-    assert "Licence MIT eikos" in text
+    assert "eikos MIT license" in text
     assert "### decision/d3/LICENSE-APACHE-2.0.txt" in text
-    assert "Apache texte" in text
-    assert "print('pas une licence')" not in text
+    assert "Apache text" in text
+    assert "print('not a license')" not in text
 
 
 def test_header_points_to_agpl_license(tmp_path, fake_site, fake_vendor):
@@ -161,11 +161,11 @@ def test_header_points_to_agpl_license(tmp_path, fake_site, fake_vendor):
 
 def test_python_license_is_included_when_given(tmp_path, fake_site, fake_vendor):
     python_license = tmp_path / "LICENSE.txt"
-    python_license.write_text("Texte de la licence Python PSF\n", encoding="utf-8")
+    python_license.write_text("Python PSF license text\n", encoding="utf-8")
     _, output = build(tmp_path, [fake_site], fake_vendor, python_license=python_license)
     text = output.read_text(encoding="utf-8")
     assert "\nPython\n" in text
-    assert "Texte de la licence Python PSF" in text
+    assert "Python PSF license text" in text
 
 
 def test_same_version_in_two_site_packages_is_listed_once(tmp_path, fake_vendor):
@@ -173,12 +173,12 @@ def test_same_version_in_two_site_packages_is_listed_once(tmp_path, fake_vendor)
     second = tmp_path / "second"
     first.mkdir()
     second.mkdir()
-    make_dist(first, "shared-1.0", meta("shared", "1.0"), {"LICENSE": "Premier\n"})
+    make_dist(first, "shared-1.0", meta("shared", "1.0"), {"LICENSE": "First\n"})
     make_dist(second, "shared-1.0", meta("shared", "1.0"), {"LICENSE": "Second\n"})
     _, output = build(tmp_path, [first, second], fake_vendor)
     text = output.read_text(encoding="utf-8")
     assert text.count("--- shared 1.0 ---") == 1
-    assert "Premier" in text
+    assert "First" in text
     assert "Second" not in text
 
 
@@ -187,13 +187,13 @@ def test_different_versions_in_two_site_packages_give_two_entries(tmp_path, fake
     second = tmp_path / "second"
     first.mkdir()
     second.mkdir()
-    make_dist(first, "shared-1.0", meta("shared", "1.0"), {"LICENSE": "Un\n"})
-    make_dist(second, "shared-2.0", meta("shared", "2.0"), {"LICENSE": "Deux\n"})
+    make_dist(first, "shared-1.0", meta("shared", "1.0"), {"LICENSE": "One\n"})
+    make_dist(second, "shared-2.0", meta("shared", "2.0"), {"LICENSE": "Two\n"})
     _, output = build(tmp_path, [first, second], fake_vendor)
     text = output.read_text(encoding="utf-8")
     assert "--- shared 1.0 ---" in text
     assert "--- shared 2.0 ---" in text
-    assert "Un" in text and "Deux" in text
+    assert "One" in text and "Two" in text
 
 
 def test_missing_directory_exits_2(tmp_path, fake_site, fake_vendor):

@@ -1,4 +1,4 @@
-"""Odyssai-one : le moteur single-node (code propre au produit)."""
+"""Odyssai-one: the single-node engine (product-specific code)."""
 
 from pathlib import Path
 

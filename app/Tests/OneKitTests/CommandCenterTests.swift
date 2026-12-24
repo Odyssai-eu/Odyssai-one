@@ -2,8 +2,8 @@ import Foundation
 import Testing
 import OneKit
 
-/// Faux serveur : un `python3` lancé par le test. Il tient un état modifiable par les commandes, garde la
-/// dernière requête POST (route et corps) et répond 409 à `unload`, lentement à `cancel`.
+/// Fake server: a `python3` launched by the test. It holds state mutable by the commands, keeps the
+/// last POST request (route and body) and replies 409 to `unload`, slowly to `cancel`.
 private final class CommandServer {
     static let script = #"""
     import http.server, json, sys, time, urllib.parse
@@ -47,7 +47,7 @@ private final class CommandServer {
                 time.sleep(0.5)
                 self.reply(200, {"status": "ok"})
             elif self.path == "/admin/unload":
-                self.reply(409, {"error": {"type": "busy", "message": "Un chargement est en cours."}})
+                self.reply(409, {"error": {"type": "busy", "message": "A load is in progress."}})
             elif self.path == "/admin/mode":
                 STATE["mode"] = LAST["body"]["mode"]
                 self.reply(200, {"mode": STATE["mode"]})
@@ -89,14 +89,14 @@ private final class CommandServer {
         return server
     }
 
-    /// Dernière requête POST reçue : route et corps JSON.
+    /// Last POST request received: route and JSON body.
     func last() async throws -> (path: String, body: [String: String]) {
         let data = try await EngineClient(baseURL: baseURL).get("/admin/last")
         let object = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
         return (object["path"] as? String ?? "", object["body"] as? [String: String] ?? [:])
     }
 
-    /// Envoie SIGTERM sans attendre : `waitUntilExit` bloquerait le thread principal (acteur MainActor des tests).
+    /// Sends SIGTERM without waiting: `waitUntilExit` would block the main thread (MainActor of the tests).
     func stop() {
         guard process.isRunning else {
             return
@@ -114,7 +114,7 @@ private enum CommandTestError: Error {
     case serverNotReady
 }
 
-/// Port libre, demandé à Python (bind sur le port 0), puis rendu.
+/// Free port, requested from Python (bind on port 0), then released.
 private func freePort() throws -> Int {
     let process = Process()
     process.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
@@ -125,7 +125,7 @@ private func freePort() throws -> Int {
     let output = Pipe()
     process.standardOutput = output
     try process.run()
-    // Pas de waitUntilExit : appelé depuis un test @MainActor, il bloquerait le thread principal.
+    // No waitUntilExit: called from a @MainActor test, it would block the main thread.
     let data = output.fileHandleForReading.readDataToEndOfFile()
     guard let port = Int(String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)) else {
         throw CommandTestError.noPort
@@ -134,7 +134,7 @@ private func freePort() throws -> Int {
 }
 
 @MainActor
-@Suite("CommandCenter contre un serveur local", .serialized)
+@Suite("CommandCenter against a local server", .serialized)
 struct CommandCenterTests {
     private func waitUntil(timeout: Duration = .seconds(5), _ condition: () -> Bool) async -> Bool {
         let deadline = ContinuousClock.now + timeout
@@ -147,7 +147,7 @@ struct CommandCenterTests {
         return true
     }
 
-    /// Tableau de bord non démarré : il ne se rafraîchit que par `refreshNow()`.
+    /// Dashboard not started: it only refreshes via `refreshNow()`.
     private func makeCenter(port: Int, errorDuration: TimeInterval = 5) -> (CommandCenter, DashboardModel) {
         let client = EngineClient(baseURL: URL(string: "http://127.0.0.1:\(port)")!, timeout: 2)
         let dashboard = DashboardModel(client: client, memory: { nil })
@@ -155,7 +155,7 @@ struct CommandCenterTests {
         return (center, dashboard)
     }
 
-    @Test("commande réussie : route POST, pas d'erreur, rafraîchissement immédiat")
+    @Test("successful command: POST route, no error, immediate refresh")
     func successSendsRouteAndRefreshes() async throws {
         let server = try await CommandServer.started(port: try freePort())
         defer { server.stop() }
@@ -171,7 +171,7 @@ struct CommandCenterTests {
         #expect(dashboard.dashboard.health == .suspended)
     }
 
-    @Test("409 avec corps d'erreur : lastError = message du serveur")
+    @Test("409 with error body: lastError = server message")
     func httpErrorShowsServerMessage() async throws {
         let server = try await CommandServer.started(port: try freePort())
         defer { server.stop() }
@@ -179,10 +179,10 @@ struct CommandCenterTests {
 
         await center.perform(.unload)
 
-        #expect(center.lastError == "Un chargement est en cours.")
+        #expect(center.lastError == "A load is in progress.")
     }
 
-    @Test("serveur absent : « Moteur injoignable »")
+    @Test("server absent: 'Engine unreachable'")
     func unreachableServer() async throws {
         let (center, _) = makeCenter(port: try freePort())
 
@@ -191,7 +191,7 @@ struct CommandCenterTests {
         #expect(center.lastError == "Moteur injoignable")
     }
 
-    @Test("l'erreur s'efface après errorDuration")
+    @Test("the error clears after errorDuration")
     func errorClearsAfterDuration() async throws {
         let server = try await CommandServer.started(port: try freePort())
         defer { server.stop() }
@@ -203,7 +203,7 @@ struct CommandCenterTests {
         #expect(await waitUntil { center.lastError == nil })
     }
 
-    @Test("setMode envoie {\"mode\":\"decision\"} sur /admin/mode")
+    @Test("setMode sends {\"mode\":\"decision\"} to /admin/mode")
     func setModeSendsBody() async throws {
         let server = try await CommandServer.started(port: try freePort())
         defer { server.stop() }
@@ -218,7 +218,7 @@ struct CommandCenterTests {
         #expect(center.modeInFlight == false)
     }
 
-    @Test("déchargement des embeddings : POST /admin/unload avec le genre, indicateur retombé")
+    @Test("unloading embeddings: POST /admin/unload with the kind, flag reset")
     func unloadEmbeddingsSendsKind() async throws {
         let server = try await CommandServer.started(port: try freePort())
         defer { server.stop() }
@@ -233,7 +233,7 @@ struct CommandCenterTests {
         #expect(center.isBusy == false)
     }
 
-    @Test("inFlight vaut la commande pendant l'appel lent")
+    @Test("inFlight holds the command during the slow call")
     func inFlightDuringSlowCall() async throws {
         let server = try await CommandServer.started(port: try freePort())
         defer { server.stop() }

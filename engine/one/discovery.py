@@ -1,8 +1,8 @@
-"""Decouverte Bonjour des autres Macs du reseau local, via l'outil systeme `dns-sd`.
+"""Bonjour discovery of the other Macs on the local network, via the system tool `dns-sd`.
 
-Aucune bibliotheque : `/usr/bin/dns-sd` en sous-processus. Les fonctions de lecture sont pures ; les classes
-`Advertiser` (annonce de ce Mac) et `Browser` (liste des pairs) gerent leurs processus et leurs threads.
-Le format lu est celui de `dns-sd` sur macOS ; les tests le rejouent via un faux `dns-sd`.
+No library: `/usr/bin/dns-sd` in a subprocess. The parsing functions are pure; the classes
+`Advertiser` (advertising this Mac) and `Browser` (list of peers) manage their processes and threads.
+The format read is the one of `dns-sd` on macOS; the tests replay it via a fake `dns-sd`.
 """
 
 from __future__ import annotations
@@ -18,18 +18,18 @@ DNS_SD = "/usr/bin/dns-sd"
 DOMAIN = "local"
 STOP_GRACE_S = 2
 
-# Ligne `Add`/`Rmv` de `dns-sd -B` : heure, action, drapeaux, interface, domaine, type, puis le nom d'instance
-# (tout ce qui suit la colonne du type, espaces et parentheses compris).
-# L'heure est cadree a droite : avant 10 h la ligne commence par un espace (` 0:29:42.406`).
+# `Add`/`Rmv` line of `dns-sd -B`: time, action, flags, interface, domain, type, then the instance name
+# (everything after the type column, spaces and parentheses included).
+# The time is right-aligned: before 10 o'clock the line starts with a space (` 0:29:42.406`).
 _BROWSE_RE = re.compile(r"^\s*\S+\s+(Add|Rmv)\s+\d+\s+(\d+)\s+\S+\s+\S+\s+(.*?)\s*$")
-# Ligne `can be reached at` de `dns-sd -L` : hote suivi du port, puis `(interface N)`.
+# `can be reached at` line of `dns-sd -L`: host followed by the port, then `(interface N)`.
 _REACH_RE = re.compile(r"can be reached at (\S+):(\d+) ")
-# Separateur TXT : un espace non precede d'une barre oblique inverse.
+# TXT separator: a space not preceded by a backslash.
 _TXT_SEP_RE = re.compile(r"(?<!\\) +")
 
 
 def parse_browse_line(line: str) -> tuple[str, str, str] | None:
-    """(`add`|`rmv`, interface, nom d'instance) pour une ligne `Add`/`Rmv` ; None pour toute autre ligne."""
+    """(`add`|`rmv`, interface, instance name) for an `Add`/`Rmv` line; None for any other line."""
     match = _BROWSE_RE.match(line.rstrip("\r\n"))
     if match is None:
         return None
@@ -48,7 +48,7 @@ def _parse_txt(line: str) -> dict[str, str]:
 
 
 def _reach_entry(line: str) -> dict | None:
-    """Entree `{host, port, txt}` (TXT encore vide) pour une ligne `can be reached at` ; None sinon."""
+    """Entry `{host, port, txt}` (TXT still empty) for a `can be reached at` line; None otherwise."""
     match = _REACH_RE.search(line)
     if match is None:
         return None
@@ -56,59 +56,59 @@ def _reach_entry(line: str) -> dict | None:
     return {"host": host.removesuffix("."), "port": port, "txt": {}}
 
 
-class _LecteurBlocs:
-    """Decoupe la sortie de `dns-sd -L` en blocs, ligne a ligne.
+class _BlockReader:
+    """Splits the output of `dns-sd -L` into blocks, line by line.
 
-    Un bloc = une ligne `can be reached at`, puis la ligne qui la complete : la ligne TXT (indentee d'un
-    espace), ou toute autre ligne, ce qui donne un TXT vide. Le bloc n'est rendu que quand cette ligne
-    arrive. Une ligne `can be reached at` suivie d'une autre `can be reached at` est un bloc a TXT vide,
-    et la seconde ligne ouvre le bloc suivant (elle n'est pas perdue).
+    A block = a `can be reached at` line, then the line that completes it: the TXT line (indented by one
+    space), or any other line, which gives an empty TXT. The block is only returned when that line
+    arrives. A `can be reached at` line followed by another `can be reached at` is a block with an empty TXT,
+    and the second line opens the next block (it is not lost).
     """
 
     def __init__(self) -> None:
-        self._attente: dict | None = None
+        self._wait_delay: dict | None = None
 
-    def en_attente(self) -> dict | None:
-        """Bloc dont la ligne qui le complete n'est pas encore lue, ou None."""
-        return self._attente
+    def pending_items(self) -> dict | None:
+        """Block whose completing line has not been read yet, or None."""
+        return self._wait_delay
 
-    def donner(self, line: str) -> dict | None:
-        """Passe une ligne ; rend le bloc qu'elle complete, ou None."""
+    def give(self, line: str) -> dict | None:
+        """Feeds a line; returns the block it completes, or None."""
         line = line.rstrip("\r\n")
-        rendu = None
-        if self._attente is not None:
-            rendu = self._attente
-            self._attente = None
+        rendered = None
+        if self._wait_delay is not None:
+            rendered = self._wait_delay
+            self._wait_delay = None
             if line.startswith(" "):
-                rendu["txt"] = _parse_txt(line)
-                return rendu
-            # Pas de ligne TXT : bloc complet, TXT vide. La ligne courante est traitee ci-dessous.
-        entree = _reach_entry(line)
-        if entree is not None:
-            self._attente = entree
-        return rendu
+                rendered["txt"] = _parse_txt(line)
+                return rendered
+            # No TXT line: complete block, empty TXT. The current line is processed below.
+        entry = _reach_entry(line)
+        if entry is not None:
+            self._wait_delay = entry
+        return rendered
 
 
 def parse_resolve_block(lines: list[str]) -> dict | None:
-    """Premiere resolution de la sortie de `dns-sd -L` : hote, port, TXT. None si aucune.
+    """First resolution of the output of `dns-sd -L`: host, port, TXT. None if none.
 
-    La ligne TXT est la ligne qui suit `can be reached at`, indentee d'un espace. Absente : TXT vide.
-    Une `can be reached at` en derniere ligne de la liste compte avec un TXT vide.
+    The TXT line is the line that follows `can be reached at`, indented by one space. Absent: empty TXT.
+    A `can be reached at` on the last line of the list counts with an empty TXT.
     """
-    lecteur = _LecteurBlocs()
+    reader = _BlockReader()
     for line in lines:
-        bloc = lecteur.donner(line)
-        if bloc is not None:
-            return bloc
-    return lecteur.en_attente()
+        block = reader.give(line)
+        if block is not None:
+            return block
+    return reader.pending_items()
 
 
 def ipv4_host(host: str) -> str:
-    """Adresse IPv4 du pair `host`, ou `host` tel quel s'il n'en a pas.
+    """IPv4 address of the peer `host`, or `host` as is if it has none.
 
-    Un nom Bonjour (`X.local`) porte une dizaine d'adresses IPv6 avant son IPv4, et le serveur n'ecoute
-    qu'en IPv4 : par le nom, chaque adresse IPv6 est refusee apres une seconde (8 s mesurees le 2026-11-30,
-    pour un sondage qui abandonne a 3 s). Tout appel vers un pair passe donc par cette adresse.
+    A Bonjour name (`X.local`) carries about ten IPv6 addresses before its IPv4, and the server only listens
+    on IPv4: via the name, each IPv6 address is refused after a second (8 s measured on 2026-11-30,
+    for a probe that gives up at 3 s). Every call to a peer therefore goes through this address.
     """
     try:
         found = socket.getaddrinfo(host, None, socket.AF_INET, socket.SOCK_STREAM)
@@ -118,19 +118,19 @@ def ipv4_host(host: str) -> str:
 
 
 def txt_args(txt: dict) -> list[str]:
-    """Arguments `k=v` pour la ligne de commande de `dns-sd -R`, cles triees. Valeur None : vide."""
+    """`k=v` arguments for the `dns-sd -R` command line, keys sorted. None value: empty."""
     return [f"{key}={'' if txt[key] is None else txt[key]}" for key in sorted(txt)]
 
 
 def cluster_tag(secret: str | None) -> str:
-    """Huit premiers caracteres hexadecimaux du SHA-256 du secret. Vide sans secret."""
+    """First eight hexadecimal characters of the SHA-256 of the secret. Empty without a secret."""
     if not secret:
         return ""
     return hashlib.sha256(secret.encode("utf-8")).hexdigest()[:8]
 
 
-def _fermer(tube) -> None:
-    """Ferme un tube de sous-processus. Sans effet s'il est absent, deja ferme ou casse."""
+def _close(tube) -> None:
+    """Closes a subprocess pipe. No effect if it is absent, already closed or broken."""
     if tube is None:
         return
     try:
@@ -140,7 +140,7 @@ def _fermer(tube) -> None:
 
 
 def _stop_process(proc: subprocess.Popen[str]) -> None:
-    """Termine un processus : `terminate`, deux secondes, puis `kill`. Toujours attendu (pas de zombie)."""
+    """Terminates a process: `terminate`, two seconds, then `kill`. Always waited for (no zombie)."""
     if proc.poll() is not None:
         return
     proc.terminate()
@@ -152,7 +152,8 @@ def _stop_process(proc: subprocess.Popen[str]) -> None:
 
 
 class Advertiser:
-    """Annonce ce Mac par `dns-sd -R`. Un processus par annonce ; l'arret le retire du reseau."""
+    """Advertises this Mac via `dns-sd -R`. One process per advertisement; stopping removes it from the
+    network."""
 
     def __init__(self, name: str, port: int, txt: dict, dns_sd: str = DNS_SD):
         self.name = name
@@ -173,7 +174,8 @@ class Advertiser:
         return [self.dns_sd, "-R", self.name, SERVICE, DOMAIN, str(self.port), *txt_args(self.txt)]
 
     def start(self) -> None:
-        """Lance l'annonce. Sans effet si elle tourne deja. `dns-sd` absent : `error`, rien leve."""
+        """Starts the advertisement. No effect if it is already running. `dns-sd` missing: `error`, nothing
+        raised."""
         with self._lock:
             self._running = True
             if self._proc is not None and self._proc.poll() is None:
@@ -181,7 +183,7 @@ class Advertiser:
             self._spawn()
 
     def _spawn(self) -> None:
-        """Lance le processus d'annonce. A appeler sous `_lock`."""
+        """Starts the advertisement process. To be called under `_lock`."""
         try:
             self._proc = subprocess.Popen(
                 self._command(),
@@ -191,10 +193,10 @@ class Advertiser:
             )
         except OSError as err:
             self._proc = None
-            self.error = f"dns-sd introuvable ou non lancable : {err}"
+            self.error = f"dns-sd not found or cannot be launched: {err}"
 
     def stop(self) -> None:
-        """Retire l'annonce : termine le processus. Sans effet si rien ne tourne."""
+        """Removes the advertisement: terminates the process. No effect if nothing is running."""
         with self._lock:
             self._running = False
             if self._proc is not None:
@@ -202,7 +204,7 @@ class Advertiser:
                 self._proc = None
 
     def update(self, txt: dict) -> None:
-        """Nouveau TXT. Si l'annonce tourne et que le TXT change, relance avec le nouveau TXT."""
+        """New TXT. If the advertisement is running and the TXT changes, restart with the new TXT."""
         with self._lock:
             new = dict(txt)
             if new == self.txt:
@@ -217,7 +219,7 @@ class Advertiser:
 
 
 class _Resolution:
-    """Une resolution en cours : son processus `dns-sd -L`, et le nom qu'elle resout."""
+    """A resolution in progress: its `dns-sd -L` process, and the name it resolves."""
 
     def __init__(self, name: str):
         self.name = name
@@ -226,11 +228,11 @@ class _Resolution:
 
 
 class Browser:
-    """Liste les pairs annonces. Un pair = un nom d'instance, present tant qu'une interface l'annonce.
+    """Lists advertised peers. A peer = an instance name, present as long as an interface advertises it.
 
-    La resolution d'un pair reste ouverte tant qu'il est annonce : chaque bloc `dns-sd -L` complet remplace
-    son entree (hote, port, TXT), si bien qu'un TXT change est relu. `resolve_timeout_s` est conserve pour
-    les appelants mais sans effet : rien ne coupe plus la resolution sur un delai.
+    A peer's resolution stays open as long as it is advertised: each complete `dns-sd -L` block replaces
+    its entry (host, port, TXT), so a changed TXT is re-read. `resolve_timeout_s` is kept for
+    callers but has no effect: nothing cuts the resolution on a timeout anymore.
     """
 
     def __init__(
@@ -253,7 +255,7 @@ class Browser:
         self._resolve_threads: list[threading.Thread] = []
 
     def start(self) -> None:
-        """Lance la recherche et son thread lecteur. `dns-sd` absent : `error`, `peers()` reste vide."""
+        """Starts the browse and its reader thread. `dns-sd` missing: `error`, `peers()` stays empty."""
         try:
             proc = subprocess.Popen(
                 [self.dns_sd, "-B", SERVICE, DOMAIN],
@@ -264,7 +266,7 @@ class Browser:
                 bufsize=1,
             )
         except OSError as err:
-            self.error = f"dns-sd introuvable ou non lancable : {err}"
+            self.error = f"dns-sd not found or cannot be launched: {err}"
             return
         with self._lock:
             self._proc = proc
@@ -272,7 +274,8 @@ class Browser:
         self._thread.start()
 
     def peers(self) -> list[dict]:
-        """Pairs resolus, tries par nom, sans `own_name`. Un pair vu mais non resolu n'apparait pas."""
+        """Resolved peers, sorted by name, without `own_name`. A peer seen but not resolved does not
+        appear."""
         with self._lock:
             return [dict(self._peers[name]) for name in sorted(self._peers) if name != self.own_name]
 
@@ -289,7 +292,7 @@ class Browser:
                 else:
                     self._remove(name)
         finally:
-            _fermer(proc.stdout)  # le lecteur possede son tube : il le ferme a l'EOF
+            _close(proc.stdout)  # the reader owns its pipe: it closes it at EOF
 
     def _add(self, name: str) -> None:
         with self._lock:
@@ -323,10 +326,10 @@ class Browser:
                     _stop_process(resolution.proc)
 
     def _resolve(self, resolution: _Resolution) -> None:
-        """Lance `dns-sd -L` pour un nom et lit ses blocs jusqu'a sa fin.
+        """Runs `dns-sd -L` for a name and reads its blocks until it ends.
 
-        Le processus vit tant que le pair est annonce : `_remove` ou `stop` le tuent, ce qui termine la
-        lecture. Ce thread possede son tube : il le ferme a la sortie.
+        The process lives as long as the peer is advertised: `_remove` or `stop` kill it, which ends the
+        read. This thread owns its pipe: it closes it on exit.
         """
         with self._lock:
             if self._stopped or resolution.cancelled:
@@ -342,33 +345,34 @@ class Browser:
                     bufsize=1,
                 )
             except OSError as err:
-                self.error = f"dns-sd introuvable ou non lancable : {err}"
+                self.error = f"dns-sd not found or cannot be launched: {err}"
                 self._resolutions.discard(resolution)
                 return
             resolution.proc = proc
         assert proc.stdout is not None
-        lecteur = _LecteurBlocs()
+        reader = _BlockReader()
         try:
             for line in proc.stdout:
-                bloc = lecteur.donner(line)
-                if bloc is not None:
-                    self._publier(resolution, bloc)
+                block = reader.give(line)
+                if block is not None:
+                    self._publish(resolution, block)
         finally:
-            _fermer(proc.stdout)  # le thread possede son tube : il le ferme a sa sortie
-            _stop_process(proc)  # sans effet si le processus est deja sorti ; evite le zombie
+            _close(proc.stdout)  # the thread owns its pipe: it closes it on exit
+            _stop_process(proc)  # no effect if the process has already exited; avoids the zombie
             with self._lock:
                 self._resolutions.discard(resolution)
 
-    def _publier(self, resolution: _Resolution, bloc: dict) -> None:
-        """Remplace l'entree du pair par ce bloc complet, sauf resolution annulee ou pair parti."""
+    def _publish(self, resolution: _Resolution, block: dict) -> None:
+        """Replaces the peer entry with this complete block, unless the resolution is cancelled or the peer
+        left."""
         with self._lock:
             if resolution.cancelled or self._stopped:
                 return
             if self._counts.get(resolution.name, 0) > 0:
-                self._peers[resolution.name] = {"name": resolution.name, **bloc}
+                self._peers[resolution.name] = {"name": resolution.name, **block}
 
     def stop(self) -> None:
-        """Arrete la recherche et toute resolution en cours. Aucun processus `dns-sd` ne survit."""
+        """Stops discovery and any resolution in progress. No `dns-sd` process survives."""
         with self._lock:
             self._stopped = True
             proc = self._proc

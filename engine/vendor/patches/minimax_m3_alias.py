@@ -1,4 +1,4 @@
-"""Register the vendored minimax_m3 text model (nuit du 2026-06-12) with mlx-lm.
+"""Register the vendored minimax_m3 text model (night of 2026-06-12) with mlx-lm.
 
 Seeds sys.modules["mlx_lm.models.minimax_m3"] with our vendored module so
 mlx_lm.utils._get_classes' importlib.import_module() resolves the model_type

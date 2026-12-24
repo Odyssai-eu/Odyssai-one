@@ -15,9 +15,9 @@ private func replica(
                   bytesDone: done, bytesTotal: total, error: error)
 }
 
-@Suite("Ligne de replica : mise en forme pure")
+@Suite("Replica row: pure formatting")
 struct ReplicaRowTests {
-    @Test("injoignable : « Injoignable », ton d'erreur, pas de barre")
+    @Test("unreachable: 'Unreachable', error tone, no bar")
     func unreachable() {
         let row = ReplicaRow(replica(status: "unreachable", phase: "ready", queue: 1, tps: 30))
         #expect(row.statusText == "Injoignable")
@@ -26,7 +26,7 @@ struct ReplicaRowTests {
         #expect(row.detailText == "")
     }
 
-    @Test("idle : en attente, ton idle")
+    @Test("idle: waiting, idle tone")
     func idle() {
         let row = ReplicaRow(replica(phase: "idle"))
         #expect(row.statusText == "En attente")
@@ -34,7 +34,7 @@ struct ReplicaRowTests {
         #expect(row.progress == nil)
     }
 
-    @Test("synchro à 50 % : pourcentage, barre à 0,5, détail en Go")
+    @Test("sync at 50%: percentage, bar at 0.5, detail in GB")
     func syncingHalf() {
         let row = ReplicaRow(replica(phase: "syncing", done: 1_200_000_000, total: 2_400_000_000))
         #expect(row.statusText == "Synchronisation 50 %")
@@ -43,7 +43,7 @@ struct ReplicaRowTests {
         #expect(row.detailText == "1,2 / 2,4 Go")
     }
 
-    @Test("synchro à 0 % et à 100 %")
+    @Test("sync at 0% and at 100%")
     func syncingBounds() {
         let start = ReplicaRow(replica(phase: "syncing", done: 0, total: 100))
         #expect(start.statusText == "Synchronisation 0 %")
@@ -53,7 +53,7 @@ struct ReplicaRowTests {
         #expect(end.progress == 1)
     }
 
-    @Test("synchro avec total nul : « Synchronisation… », pas de barre, pas de détail")
+    @Test("sync with zero total: 'Syncing…', no bar, no detail")
     func syncingZeroTotal() {
         let row = ReplicaRow(replica(phase: "syncing", done: 0, total: 0))
         #expect(row.statusText == "Synchronisation…")
@@ -62,14 +62,14 @@ struct ReplicaRowTests {
         #expect(row.detailText == "")
     }
 
-    @Test("synchro sans octets connus : « Synchronisation… »")
+    @Test("sync without known bytes: 'Syncing…'")
     func syncingUnknownTotal() {
         let row = ReplicaRow(replica(phase: "syncing"))
         #expect(row.statusText == "Synchronisation…")
         #expect(row.progress == nil)
     }
 
-    @Test("chargement : « Chargement… », ton progress, pas de barre")
+    @Test("loading: 'Loading…', progress tone, no bar")
     func loading() {
         let row = ReplicaRow(replica(phase: "loading"))
         #expect(row.statusText == "Chargement…")
@@ -77,7 +77,7 @@ struct ReplicaRowTests {
         #expect(row.progress == nil)
     }
 
-    @Test("prêt avec file et débit : détail « File 2 · 31,5 tok/s »")
+    @Test("ready with queue and throughput: detail 'Queue 2 · 31.5 tok/s'")
     func readyWithQueueAndSpeed() {
         let row = ReplicaRow(replica(phase: "ready", queue: 2, tps: 31.5))
         #expect(row.statusText == "Prêt")
@@ -86,19 +86,19 @@ struct ReplicaRowTests {
         #expect(row.detailText == "File 2 · 31,5 tok/s")
     }
 
-    @Test("prêt sans débit : « File 2 » seul")
+    @Test("ready without throughput: 'Queue 2' only")
     func readyWithoutSpeed() {
         let row = ReplicaRow(replica(phase: "ready", queue: 2))
         #expect(row.detailText == "File 2")
     }
 
-    @Test("prêt sans file : débit seul ; sans rien : détail vide")
+    @Test("ready without queue: throughput only; with nothing: empty detail")
     func readyPartial() {
         #expect(ReplicaRow(replica(phase: "ready", tps: 12)).detailText == "12,0 tok/s")
         #expect(ReplicaRow(replica(phase: "ready")).detailText == "")
     }
 
-    @Test("erreurs : chaque code est traduit")
+    @Test("errors: each code is translated")
     func errorTranslations() {
         let cases: [(String, String)] = [
             ("model_too_large", "Erreur : modèle trop gros pour ce Mac"),
@@ -115,26 +115,26 @@ struct ReplicaRowTests {
         }
     }
 
-    @Test("erreur au texte libre : passe telle quelle")
+    @Test("error with free text: passed through as is")
     func errorFreeText() {
-        let row = ReplicaRow(replica(phase: "error", error: "Disque plein sur le replica."))
-        #expect(row.statusText == "Erreur : Disque plein sur le replica.")
+        let row = ReplicaRow(replica(phase: "error", error: "Disk full on the replica."))
+        #expect(row.statusText == "Erreur : Disk full on the replica.")
     }
 
-    @Test("erreur sans texte : « Erreur » seul")
+    @Test("error without text: the error label alone")
     func errorWithoutText() {
         #expect(ReplicaRow(replica(phase: "error")).statusText == "Erreur")
         #expect(ReplicaRow(replica(phase: "error", error: "")).statusText == "Erreur")
     }
 
-    @Test("phase inconnue : « État inconnu », ton idle")
+    @Test("unknown phase: unknown-state label, idle tone")
     func unknownPhase() {
         let row = ReplicaRow(replica(phase: "rebooting"))
         #expect(row.statusText == "État inconnu")
         #expect(row.tone == .idle)
     }
 
-    @Test("identifiant et nom : le nom du replica")
+    @Test("identifier and name: the replica name")
     func identity() {
         let row = ReplicaRow(replica("mac-atelier", phase: "idle"))
         #expect(row.id == "mac-atelier")

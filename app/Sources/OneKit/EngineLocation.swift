@@ -1,17 +1,17 @@
 import Foundation
 
-/// Où se trouvent l'interpréteur Python et le dossier du moteur. Résolution pure : les accès disque
-/// passent par `fileExists`, injecté pour les tests.
+/// Where the Python interpreter and the engine folder are located. Pure resolution: disk access
+/// goes through `fileExists`, injected for tests.
 public struct EngineLocation: Sendable, Equatable {
-    /// Interpréteur qui lance `one.server`.
+    /// Interpreter that launches `one.server`.
     public var python: URL
-    /// Dossier qui contient `one/` et `vendor/` ; il devient `PYTHONPATH`.
+    /// Folder containing `one/` and `vendor/`; it becomes `PYTHONPATH`.
     public var engine: URL
-    /// Second interpréteur pour le mode decision, s'il existe.
+    /// Second interpreter for decision mode, if it exists.
     public var mlxvlmPython: URL?
 
     public enum Failure: Error, Equatable {
-        /// Nom de la variable manquante, ou chemin introuvable.
+        /// Name of the missing variable, or path not found.
         case missing(String)
     }
 
@@ -21,10 +21,10 @@ public struct EngineLocation: Sendable, Equatable {
         self.mlxvlmPython = mlxvlmPython
     }
 
-    /// Dans un bundle : Contents/Resources/python/bin/python3.12 et Contents/Resources/engine,
-    /// et Contents/Resources/python-mlxvlm/bin/python3.12 s'il existe.
-    /// Hors bundle : variables ODYSSAI_ONE_PYTHON et ODYSSAI_ONE_ENGINE (obligatoires),
-    /// ODYSSAI_ONE_PYTHON_MLXVLM (optionnelle).
+    /// In a bundle: Contents/Resources/python/bin/python3.12 and Contents/Resources/engine,
+    /// and Contents/Resources/python-mlxvlm/bin/python3.12 if it exists.
+    /// Outside a bundle: ODYSSAI_ONE_PYTHON and ODYSSAI_ONE_ENGINE variables (required),
+    /// ODYSSAI_ONE_PYTHON_MLXVLM (optional).
     public static func resolve(resourceURL: URL?, environment: [String: String],
                                fileExists: (String) -> Bool) -> Result<EngineLocation, Failure> {
         if let resourceURL {

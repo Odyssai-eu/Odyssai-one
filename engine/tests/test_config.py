@@ -34,7 +34,7 @@ def test_save_load_roundtrip(tmp_path):
     loaded = load(path)
     assert loaded == cfg
     assert isinstance(loaded.models_dir, Path)
-    # JSON indenté
+    # Indented JSON
     assert "\n" in path.read_text(encoding="utf-8")
     assert json.loads(path.read_text(encoding="utf-8"))["port"] == 9000
 
@@ -69,7 +69,7 @@ def test_autoload_is_on_by_default(tmp_path):
 def test_a_config_with_the_retired_catalog_url_still_loads(tmp_path):
     path = tmp_path / "config.json"
     path.write_text(
-        json.dumps({"mode": "replica", "catalog_url": "https://exemple.org/models.json", "port": 9001}),
+        json.dumps({"mode": "replica", "catalog_url": "https://example.org/models.json", "port": 9001}),
         encoding="utf-8",
     )
     cfg = load(path)

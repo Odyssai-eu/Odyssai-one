@@ -1,23 +1,23 @@
 #!/usr/bin/env python3
-"""Faux `decision_serve.py` : meme ligne de commande, comportement pilote par des fichiers du dossier modele.
+"""Fake `decision_serve.py`: same command line, behavior driven by files in the model folder.
 
---probe <dossier>                     : ecrit `<dossier>/probe.json` tel quel sur stdout, ou
-                                        {"ok": false, "error": "not a decision model"} s'il n'existe pas.
---model <dossier> --port N --host H --name A
-                                      : sert GET /health selon `<dossier>/mode.txt` (defaut `ok`) :
-    ok    : 503 loading pendant 0,2 s, puis 200 ;
-    slow  : 503 loading pour toujours ;
-    fail  : 503 avec "error": "load failed: boom" apres 0,1 s ;
-    die   : une ligne sur stderr, sortie avec le code 1 avant d'ecouter.
-  POST /v1/systemone et POST /v1/evaluate rendent {"echo": <corps recu>, "model": A}. Pilotes par le corps
-  JSON recu (champs lus avant l'echo, qui les contient aussi) :
-    "fail": <code>       : repond ce code HTTP avec {"error": "refused by fake"} ;
-    "slow": <secondes>   : attend avant de repondre ;
-    "raw": true          : repond le corps non JSON b"plain text", Content-Type text/plain ;
-    "echo_raw": true     : ajoute "echo_raw": <corps brut recu, en texte> a la reponse d'echo, pour
-                           prouver le relais octet pour octet. Absent sans ce drapeau : la reponse
-                           d'echo reste {"echo", "model"}.
-  SIGTERM : sortie propre.
+--probe <folder>                     : writes `<folder>/probe.json` verbatim to stdout, or
+                                        {"ok": false, "error": "not a decision model"} if it does not exist.
+--model <folder> --port N --host H --name A
+                                      : serves GET /health according to `<folder>/mode.txt` (default `ok`):
+    ok    : 503 loading for 0.2 s, then 200;
+    slow  : 503 loading forever;
+    fail  : 503 with "error": "load failed: boom" after 0.1 s;
+    die   : one line on stderr, exits with code 1 before listening.
+  POST /v1/systemone and POST /v1/evaluate return {"echo": <received body>, "model": A}. Driven by the
+  received JSON body (fields read before the echo, which also contains them):
+    "fail": <code>       : responds with that HTTP code and {"error": "refused by fake"};
+    "slow": <seconds>    : waits before responding;
+    "raw": true          : responds with the non-JSON body b"plain text", Content-Type text/plain;
+    "echo_raw": true     : adds "echo_raw": <raw received body, as text> to the echo response, to
+                           prove byte-for-byte relay. Absent without this flag: the echo
+                           response stays {"echo", "model"}.
+  SIGTERM: clean exit.
 """
 
 import json
@@ -42,7 +42,7 @@ def probe(folder: str) -> None:
 
 def make_handler(mode: str, name: str, started: float):
     class Handler(BaseHTTPRequestHandler):
-        def log_message(self, format, *args):  # noqa: A002 - signature de la classe de base
+        def log_message(self, format, *args):  # noqa: A002 - base class signature
             pass
 
         def _send(self, status: int, obj: dict) -> None:
@@ -99,7 +99,7 @@ def serve(folder: str, port: int, host: str, name: str) -> None:
     mode_file = Path(folder) / "mode.txt"
     mode = mode_file.read_text(encoding="utf-8").strip() if mode_file.exists() else "ok"
     if mode == "die":
-        print("faux decision_serve : erreur au demarrage", file=sys.stderr, flush=True)
+        print("fake decision_serve: startup error", file=sys.stderr, flush=True)
         sys.exit(1)
     started = time.monotonic()
     server = ThreadingHTTPServer((host, port), make_handler(mode, name, started))
@@ -123,7 +123,7 @@ def main(argv: list[str]) -> None:
         opts = dict(zip(argv[::2], argv[1::2], strict=False))
         serve(opts["--model"], int(opts["--port"]), opts["--host"], opts["--name"])
         return
-    print(f"usage invalide : {argv}", file=sys.stderr)
+    print(f"invalid usage: {argv}", file=sys.stderr)
     sys.exit(2)
 
 

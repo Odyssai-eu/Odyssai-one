@@ -1,8 +1,8 @@
-"""Flotte : le master pousse son modele charge vers ses replicas (synchronisation, puis chargement).
+"""Fleet: the master pushes its loaded model to its replicas (sync, then load).
 
-Unitaires sur `Fleet` avec un transport injecte (aucun reseau) et des delais minuscules. Bout en bout : deux
-vrais serveurs sur 127.0.0.1 (fixture `node` de conftest), faux runner. Attentes par boucles bornees ; chaque
-requete de test a un delai de 5 s. Aucun test ne contacte Internet.
+Unit tests on `Fleet` with an injected transport (no network) and tiny delays. End to end: two
+real servers on 127.0.0.1 (the `node` fixture from conftest), fake runner. Waits via bounded loops; each
+test request has a 5 s timeout. No test contacts the Internet.
 """
 
 import collections
@@ -55,20 +55,20 @@ def wait_until(predicate, what: str) -> None:
         if predicate():
             return
         time.sleep(0.01)
-    raise AssertionError(f"{what} non atteint en {LOOP_S} s")
+    raise AssertionError(f"{what} not reached in {LOOP_S} s")
 
 
 def fleet_threads() -> list[threading.Thread]:
     return [t for t in threading.enumerate() if t.name.startswith(FLEET_THREAD_PREFIX) and t.is_alive()]
 
 
-# --- transport scripte : replicas sans reseau -------------------------------------------------------
+# --- scripted transport: replicas without network ---------------------------------------------------
 
 Call = collections.namedtuple("Call", "name method path body model")
 
 
 def _take(seq: list):
-    """Consomme la premiere reponse de `seq` ; la derniere se repete. Une exception est levee."""
+    """Consumes the first response of `seq`; the last one repeats. An exception is raised."""
     item = seq.pop(0) if len(seq) > 1 else seq[0]
     if isinstance(item, BaseException):
         raise item
@@ -76,9 +76,9 @@ def _take(seq: list):
 
 
 class FakeNode:
-    """Un replica scripte. `sync[modele]` : reponses de GET /cluster/sync ; `runner` : reponses de GET
-    /cluster/state pendant le chargement (None : pret, sur le modele envoye). `registry_state` : ce que voit
-    le sondage du registre."""
+    """A scripted replica. `sync[model]`: responses of GET /cluster/sync; `runner`: responses of GET
+    /cluster/state during loading (None: ready, on the sent model). `registry_state`: what the
+    registry probe sees."""
 
     def __init__(self, name: str, ram: int, sync: dict | None):
         self.name = name
@@ -98,7 +98,7 @@ class FakeNode:
         self.delay = 0.0
         self.down = False
         self.current: str | None = None
-        # Mode lot du dernier `/cluster/load` recu, rendu dans l'etat comme un vrai replica.
+        # Batch mode of the last `/cluster/load` received, rendered in the state like a real replica.
         self.batch = False
 
     def next_sync(self) -> dict:
@@ -111,13 +111,13 @@ class FakeNode:
 
 
 class FakeNet:
-    """Transport `call(peer, method, path, body)` et sondage du registre, pour des replicas scriptes."""
+    """Transport `call(peer, method, path, body)` and registry probing, for scripted replicas."""
 
     def __init__(self):
         self.nodes: dict[str, FakeNode] = {}
         self.peers_list: list[dict] = []
         self.calls: list[Call] = []
-        self.spy: list[tuple] = []  # (nom, phase, octets) vus par le replica a chaque sondage de sync
+        self.spy: list[tuple] = []  # (name, phase, bytes) seen by the replica on each sync poll
         self.registry: Registry | None = None
         self._lock = threading.Lock()
 
@@ -165,7 +165,7 @@ class FakeNet:
             return 200, node.next_state()
         if method == "POST" and path == "/cluster/unload":
             return node.unload_post
-        raise AssertionError(f"route inattendue : {method} {path}")
+        raise AssertionError(f"unexpected route: {method} {path}")
 
 
 def steps_of(net: FakeNet, name: str) -> list[tuple[str, str]]:
@@ -217,7 +217,7 @@ def fleet_env():
         fleet.stop()
 
 
-# --- unitaires : sequence nominale et erreurs d'une sequence ---------------------------------------
+# --- unit tests: nominal sequence and sequence errors ----------------------------------------------
 
 
 def test_nominal_sequence_syncs_then_loads_then_is_ready(fleet_env):
@@ -225,7 +225,7 @@ def test_nominal_sequence_syncs_then_loads_then_is_ready(fleet_env):
     net.add("R1", sync={MODEL: [progress(40), progress(80), dict(DONE)]})
     registry.poll_once()
     fleet.propagate(MODEL, TOTAL)
-    wait_until(lambda: phase_of(registry, "R1") == "ready", "R1 pret")
+    wait_until(lambda: phase_of(registry, "R1") == "ready", "R1 ready")
 
     calls = [c for c in net.calls if c.name == "R1"]
     assert calls[0].method == "POST" and calls[0].path == "/cluster/sync"
@@ -246,7 +246,7 @@ def test_a_verifying_replica_is_in_phase_syncing(fleet_env):
     net.add("R1", sync={MODEL: [verifying, verifying, progress(40), dict(DONE)]})
     registry.poll_once()
     fleet.propagate(MODEL, TOTAL)
-    wait_until(lambda: phase_of(registry, "R1") == "ready", "R1 pret")
+    wait_until(lambda: phase_of(registry, "R1") == "ready", "R1 ready")
     assert error_of(registry, "R1") is None
     polls = [phase for name, phase, _ in net.spy if name == "R1"]
     assert len(polls) >= 3 and set(polls) == {"syncing"}
@@ -255,10 +255,10 @@ def test_a_verifying_replica_is_in_phase_syncing(fleet_env):
 
 def test_two_sync_failures_are_tolerated(fleet_env):
     net, registry, fleet = fleet_env()
-    net.add("R1", sync={MODEL: [OSError("coupé"), OSError("coupé"), dict(DONE)]})
+    net.add("R1", sync={MODEL: [OSError("cut"), OSError("cut"), dict(DONE)]})
     registry.poll_once()
     fleet.propagate(MODEL, TOTAL)
-    wait_until(lambda: phase_of(registry, "R1") == "ready", "R1 pret malgre deux coupures")
+    wait_until(lambda: phase_of(registry, "R1") == "ready", "R1 ready despite two cuts")
 
 
 def test_model_too_large_for_the_replica_sends_nothing(fleet_env):
@@ -266,18 +266,18 @@ def test_model_too_large_for_the_replica_sends_nothing(fleet_env):
     net.add("R1", ram=1000)
     registry.poll_once()
     fleet.propagate(MODEL, 10**6)
-    wait_until(lambda: phase_of(registry, "R1") == "error", "R1 en erreur")
+    wait_until(lambda: phase_of(registry, "R1") == "error", "R1 in error")
     assert error_of(registry, "R1") == "model_too_large"
     assert steps_of(net, "R1") == []
 
 
 def test_sync_error_on_the_replica_keeps_its_message(fleet_env):
     net, registry, fleet = fleet_env()
-    net.add("R1", sync={MODEL: [progress(10), failed("disque plein")]})
+    net.add("R1", sync={MODEL: [progress(10), failed("disk full")]})
     registry.poll_once()
     fleet.propagate(MODEL, TOTAL)
-    wait_until(lambda: phase_of(registry, "R1") == "error", "R1 en erreur")
-    assert error_of(registry, "R1") == "disque plein"
+    wait_until(lambda: phase_of(registry, "R1") == "error", "R1 in error")
+    assert error_of(registry, "R1") == "disk full"
     assert count(net, "R1", "POST", "/cluster/load") == 0
 
 
@@ -286,17 +286,17 @@ def test_three_failed_sync_polls_mean_unreachable(fleet_env):
     net.add("R1", sync={MODEL: [OSError("a"), OSError("b"), OSError("c")]})
     registry.poll_once()
     fleet.propagate(MODEL, TOTAL)
-    wait_until(lambda: phase_of(registry, "R1") == "error", "R1 en erreur")
+    wait_until(lambda: phase_of(registry, "R1") == "error", "R1 in error")
     assert error_of(registry, "R1") == "unreachable"
     assert count(net, "R1", "POST", "/cluster/load") == 0
 
 
 def test_refused_load_gives_its_error_type(fleet_env):
     net, registry, fleet = fleet_env()
-    net.add("R1").load_post = (422, {"error": {"type": "model_too_large", "message": "trop gros"}})
+    net.add("R1").load_post = (422, {"error": {"type": "model_too_large", "message": "too big"}})
     registry.poll_once()
     fleet.propagate(MODEL, TOTAL)
-    wait_until(lambda: phase_of(registry, "R1") == "error", "R1 en erreur")
+    wait_until(lambda: phase_of(registry, "R1") == "error", "R1 in error")
     assert error_of(registry, "R1") == "model_too_large"
 
 
@@ -309,7 +309,7 @@ def test_runner_error_after_load_keeps_the_runner_message(fleet_env):
     ]
     registry.poll_once()
     fleet.propagate(MODEL, TOTAL)
-    wait_until(lambda: phase_of(registry, "R1") == "error", "R1 en erreur")
+    wait_until(lambda: phase_of(registry, "R1") == "error", "R1 in error")
     assert error_of(registry, "R1") == "boum"
 
 
@@ -318,11 +318,11 @@ def test_load_that_never_finishes_times_out(fleet_env):
     net.add("R1").runner = [{"runner": "loading", "model": MODEL, "error": None}]
     registry.poll_once()
     fleet.propagate(MODEL, TOTAL)
-    wait_until(lambda: phase_of(registry, "R1") == "error", "R1 en erreur")
+    wait_until(lambda: phase_of(registry, "R1") == "error", "R1 in error")
     assert error_of(registry, "R1") == "load_timeout"
 
 
-# --- unitaires : parallelisme, annulation, arret ---------------------------------------------------
+# --- unit tests: parallelism, cancellation, shutdown -------------------------------------------------
 
 
 def test_two_replicas_in_parallel_one_failing_does_not_stop_the_other(fleet_env):
@@ -331,7 +331,7 @@ def test_two_replicas_in_parallel_one_failing_does_not_stop_the_other(fleet_env)
     net.add("B").sync_post = (502, {"error": {"type": "sync_failed", "message": "x"}})
     registry.poll_once()
     fleet.propagate(MODEL, TOTAL)
-    wait_until(lambda: phase_of(registry, "A") == "ready", "A pret")
+    wait_until(lambda: phase_of(registry, "A") == "ready", "A ready")
     assert phase_of(registry, "B") == "error"
     assert error_of(registry, "B") == "sync_failed"
 
@@ -343,9 +343,9 @@ def test_a_slow_replica_does_not_delay_the_other(fleet_env):
     registry.poll_once()
     started = time.monotonic()
     fleet.propagate(MODEL, TOTAL)
-    wait_until(lambda: phase_of(registry, "Rapide") == "ready", "Rapide pret")
+    wait_until(lambda: phase_of(registry, "Rapide") == "ready", "Rapide ready")
     elapsed = time.monotonic() - started
-    assert elapsed < 0.4, f"le replica rapide a attendu {elapsed:.2f} s"
+    assert elapsed < 0.4, f"the fast replica waited {elapsed:.2f} s"
     assert phase_of(registry, "Lent") != "ready"
 
 
@@ -359,15 +359,15 @@ def test_a_new_request_cancels_the_running_sequence(fleet_env):
             sum(1 for c in net.calls if c.model == OLD and c.path == "/cluster/sync" and c.method == "GET")
             >= 2
         ),
-        "ancienne sequence en cours",
+        "old sequence in progress",
     )
     fleet.propagate(NEW, TOTAL)
-    wait_until(lambda: phase_of(registry, "R1") == "ready", "nouvelle sequence prete")
+    wait_until(lambda: phase_of(registry, "R1") == "ready", "new sequence ready")
 
     old_index = [i for i, c in enumerate(net.calls) if c.model == OLD]
     new_index = [i for i, c in enumerate(net.calls) if c.model == NEW]
     assert old_index and new_index
-    # L'ancienne s'arrete avant que la nouvelle ne parle au replica : plus aucun appel pour elle apres.
+    # The old one stops before the new one talks to the replica: no more calls for it afterwards.
     assert max(old_index) < min(new_index)
     assert count(net, "R1", "POST", "/cluster/load") == 1
     assert [c.body for c in net.calls if c.path == "/cluster/load"] == [{"id": NEW, "batch": False}]
@@ -381,7 +381,7 @@ def test_unload_all_cancels_sequences_and_unloads_every_ok_replica(fleet_env):
     fleet.propagate(MODEL, TOTAL)
     wait_until(
         lambda: phase_of(registry, "A") == "ready" and phase_of(registry, "B") == "syncing",
-        "A pret et B en cours",
+        "A ready and B in progress",
     )
     fleet.unload_all()
     assert phase_of(registry, "A") == "idle" and phase_of(registry, "B") == "idle"
@@ -395,7 +395,7 @@ def test_a_replica_that_appears_while_a_model_is_wanted_gets_it(fleet_env):
     fleet.propagate(MODEL, TOTAL)
     net.add("R1")
     registry.poll_once()
-    wait_until(lambda: phase_of(registry, "R1") == "ready", "R1 pret apres son apparition")
+    wait_until(lambda: phase_of(registry, "R1") == "ready", "R1 ready after it appears")
 
 
 def test_the_batch_mode_of_the_master_is_sent_to_each_replica(fleet_env):
@@ -406,7 +406,7 @@ def test_the_batch_mode_of_the_master_is_sent_to_each_replica(fleet_env):
     fleet.propagate(MODEL, TOTAL, batch=True)
     wait_until(
         lambda: phase_of(registry, "R1") == "ready" and phase_of(registry, "R2") == "ready",
-        "R1 et R2 prets en lot",
+        "R1 and R2 ready in batch",
     )
     loads = [c for c in net.calls if c.path == "/cluster/load"]
     assert sorted(c.name for c in loads) == ["R1", "R2"]
@@ -419,7 +419,7 @@ def test_a_replica_that_appears_later_gets_the_batch_mode_wanted(fleet_env):
     fleet.propagate(MODEL, TOTAL, batch=True)
     net.add("R1")
     registry.poll_once()
-    wait_until(lambda: phase_of(registry, "R1") == "ready", "R1 pret apres son apparition")
+    wait_until(lambda: phase_of(registry, "R1") == "ready", "R1 ready after it appears")
     assert [c.body for c in net.calls if c.path == "/cluster/load"] == [{"id": MODEL, "batch": True}]
 
 
@@ -428,7 +428,7 @@ def test_an_error_replica_is_not_relaunched_but_a_reappearing_one_is(fleet_env):
     node = net.add("R1", sync={MODEL: [failed("disque plein")]})
     registry.poll_once()
     fleet.propagate(MODEL, TOTAL)
-    wait_until(lambda: phase_of(registry, "R1") == "error", "R1 en erreur")
+    wait_until(lambda: phase_of(registry, "R1") == "error", "R1 in error")
     for _ in range(3):
         registry.poll_once()
     assert count(net, "R1", "POST", "/cluster/sync") == 1
@@ -439,7 +439,7 @@ def test_an_error_replica_is_not_relaunched_but_a_reappearing_one_is(fleet_env):
     node.sync[MODEL] = [dict(DONE)]
     net.peers_list.append(net.peer("R1"))
     registry.poll_once()
-    wait_until(lambda: phase_of(registry, "R1") == "ready", "R1 pret apres sa reapparition")
+    wait_until(lambda: phase_of(registry, "R1") == "ready", "R1 ready after it reappears")
     assert count(net, "R1", "POST", "/cluster/sync") == 2
 
 
@@ -450,10 +450,10 @@ def test_an_unreachable_replica_is_relaunched_once_it_answers_again(fleet_env):
     registry.poll_once()
     node.down = True
     fleet.propagate(MODEL, TOTAL)
-    wait_until(lambda: phase_of(registry, "R1") == "error", "R1 en erreur")
+    wait_until(lambda: phase_of(registry, "R1") == "error", "R1 in error")
     assert error_of(registry, "R1") == "unreachable"
     node.down = False
-    # L'attente est armee au premier tour, pas ecoulee : rien ne repart.
+    # The wait is armed on the first round, not elapsed: nothing restarts.
     registry.poll_once()
     registry.poll_once()
     assert phase_of(registry, "R1") == "error"
@@ -461,26 +461,26 @@ def test_an_unreachable_replica_is_relaunched_once_it_answers_again(fleet_env):
     now[0] += RETRY_BASE_S
     registry.poll_once()
     registry.poll_once()
-    wait_until(lambda: phase_of(registry, "R1") == "ready", "R1 pret sans intervention")
+    wait_until(lambda: phase_of(registry, "R1") == "ready", "R1 ready without intervention")
     assert count(net, "R1", "POST", "/cluster/sync") == 2
 
 
 def test_a_busy_replica_is_relaunched_once_it_is_free(fleet_env):
-    # Un replica qui redemarre recharge seul son modele : il repond 409 `busy` au chargement du master.
+    # A replica that restarts reloads its model on its own: it answers 409 `busy` to the master's load.
     now = [100.0]
     net, registry, fleet = fleet_env(clock=lambda: now[0])
     node = net.add("R1")
-    node.load_post = (409, {"error": {"type": "busy", "message": "un chargement est deja en cours"}})
+    node.load_post = (409, {"error": {"type": "busy", "message": "a load is already in progress"}})
     registry.poll_once()
     fleet.propagate(MODEL, TOTAL)
-    wait_until(lambda: phase_of(registry, "R1") == "error", "R1 en erreur")
+    wait_until(lambda: phase_of(registry, "R1") == "error", "R1 in error")
     assert error_of(registry, "R1") == "busy"
     node.load_post = (202, {"status": "loading"})
-    registry.poll_once()  # arme l'attente
+    registry.poll_once()  # arms the wait
     now[0] += RETRY_BASE_S
-    registry.poll_once()  # attente ecoulee : retour a `idle`
-    registry.poll_once()  # `idle` : la sequence repart
-    wait_until(lambda: phase_of(registry, "R1") == "ready", "R1 pret sans intervention")
+    registry.poll_once()  # wait elapsed: back to `idle`
+    registry.poll_once()  # `idle`: the sequence restarts
+    wait_until(lambda: phase_of(registry, "R1") == "ready", "R1 ready without intervention")
     assert count(net, "R1", "POST", "/cluster/load") == 2
 
 
@@ -488,27 +488,27 @@ def test_the_wait_before_a_relaunch_doubles_after_each_failure_in_a_row(fleet_en
     now = [100.0]
     net, registry, fleet = fleet_env(clock=lambda: now[0])
     node = net.add("R1")
-    node.sync_post = (502, {"error": {"type": "sync_failed", "message": "master injoignable"}})
+    node.sync_post = (502, {"error": {"type": "sync_failed", "message": "master unreachable"}})
     registry.poll_once()
     fleet.propagate(MODEL, TOTAL)
-    wait_until(lambda: phase_of(registry, "R1") == "error", "R1 en erreur")
+    wait_until(lambda: phase_of(registry, "R1") == "error", "R1 in error")
     assert error_of(registry, "R1") == "sync_failed"
-    for attendu, attente in ((2, RETRY_BASE_S), (3, 2 * RETRY_BASE_S)):
-        registry.poll_once()  # arme l'attente
-        now[0] += attente - 0.1
+    for expected, wait_s in ((2, RETRY_BASE_S), (3, 2 * RETRY_BASE_S)):
+        registry.poll_once()  # arms the wait
+        now[0] += wait_s - 0.1
         registry.poll_once()
-        assert count(net, "R1", "POST", "/cluster/sync") == attendu - 1
+        assert count(net, "R1", "POST", "/cluster/sync") == expected - 1
         now[0] += 0.1
-        registry.poll_once()  # attente ecoulee : retour a `idle`
-        registry.poll_once()  # `idle` : la sequence repart
-        wait_until(lambda n=attendu: count(net, "R1", "POST", "/cluster/sync") == n, "relance")
-        wait_until(lambda: phase_of(registry, "R1") == "error", "R1 de nouveau en erreur")
+        registry.poll_once()  # wait elapsed: back to `idle`
+        registry.poll_once()  # `idle`: the sequence restarts
+        wait_until(lambda n=expected: count(net, "R1", "POST", "/cluster/sync") == n, "retry")
+        wait_until(lambda: phase_of(registry, "R1") == "error", "R1 in error again")
     node.sync_post = (202, {"state": "running"})
     registry.poll_once()
     now[0] += RETRY_MAX_S
     registry.poll_once()
     registry.poll_once()
-    wait_until(lambda: phase_of(registry, "R1") == "ready", "R1 pret")
+    wait_until(lambda: phase_of(registry, "R1") == "ready", "R1 ready")
 
 
 def test_a_ready_replica_that_loses_its_model_is_idle_then_resynced(fleet_env):
@@ -516,7 +516,7 @@ def test_a_ready_replica_that_loses_its_model_is_idle_then_resynced(fleet_env):
     node = net.add("R1")
     registry.poll_once()
     fleet.propagate(MODEL, TOTAL)
-    wait_until(lambda: phase_of(registry, "R1") == "ready", "R1 pret")
+    wait_until(lambda: phase_of(registry, "R1") == "ready", "R1 ready")
     node.registry_state = {**node.registry_state, "runner": "ready", "model": MODEL}
     registry.poll_once()
     assert phase_of(registry, "R1") == "ready"
@@ -527,18 +527,18 @@ def test_a_ready_replica_that_loses_its_model_is_idle_then_resynced(fleet_env):
     assert count(net, "R1", "POST", "/cluster/sync") == 1
 
     registry.poll_once()
-    wait_until(lambda: phase_of(registry, "R1") == "ready", "R1 resynchronise")
+    wait_until(lambda: phase_of(registry, "R1") == "ready", "R1 resynced")
     assert count(net, "R1", "POST", "/cluster/sync") == 2
 
 
 def test_a_poll_older_than_the_ready_phase_does_not_reload_the_replica(fleet_env):
-    """Un sondage parti avant le passage a `ready` montre encore `absent` : il ne doit rien relancer."""
+    """A poll started before the switch to `ready` still shows `absent`: it must not restart anything."""
     net, registry, fleet = fleet_env()
     net.add("R1")
-    registry.poll_once()  # etat sonde : runner absent
+    registry.poll_once()  # probed state: runner absent
     fleet.propagate(MODEL, TOTAL)
-    wait_until(lambda: phase_of(registry, "R1") == "ready", "R1 pret")
-    assert not registry.state_is_fresh("R1")  # l'etat connu date d'avant `ready`
+    wait_until(lambda: phase_of(registry, "R1") == "ready", "R1 ready")
+    assert not registry.state_is_fresh("R1")  # the known state dates from before `ready`
 
     fleet.reconcile()
     assert phase_of(registry, "R1") == "ready"
@@ -563,14 +563,14 @@ def test_stop_leaves_no_fleet_thread(fleet_env):
     registry.poll_once()
     fleet.propagate(MODEL, TOTAL)
     wait_until(
-        lambda: phase_of(registry, "R1") == "syncing" and phase_of(registry, "R2") == "syncing", "en cours"
+        lambda: phase_of(registry, "R1") == "syncing" and phase_of(registry, "R2") == "syncing", "in progress"
     )
     fleet.stop()
     assert fleet_threads() == []
     assert phase_of(registry, "R1") == "idle" and phase_of(registry, "R2") == "idle"
 
 
-# --- bout en bout : deux serveurs appaires ---------------------------------------------------------
+# --- end to end: two paired servers ----------------------------------------------------------------
 
 
 def send(req: urllib.request.Request) -> tuple[int, dict]:
@@ -621,7 +621,7 @@ def put_model(models_dir: Path, model_id: str, files: dict[str, bytes]) -> Path:
 
 
 def replica_view(master, mbase: str) -> dict | None:
-    """Le replica tel que le master le voit, apres un tour de sondage (le sondage de test est manuel)."""
+    """The replica as the master sees it, after one polling round (the test poll is manual)."""
     master.replicas.poll_once()
     replicas = get_json(mbase, "/admin/replicas")["replicas"]
     return replicas[0] if replicas else None
@@ -629,12 +629,12 @@ def replica_view(master, mbase: str) -> dict | None:
 
 @pytest.fixture
 def pair(node):
-    """Un master et un replica appaires ; le master ne voit que ce replica. Sondage de flotte rapide."""
+    """A master and a replica paired; the master only sees this replica. Fast fleet polling."""
     master, mbase = node("master", role="master", cluster_secret=SECRET, runner_factory=fake_runner_factory)
     replica, rbase = node(
         "replica", role="replica", cluster_secret=SECRET, runner_factory=fake_runner_factory
     )
-    # Le mode `replica` est celui ou la flotte est active (la decouverte, elle, ne tourne pas dans ces tests).
+    # The `replica` mode is the one where the fleet is active (discovery itself does not run in these tests).
     master.config.mode = "replica"
     replica.config.mode = "replica"
     master.fleet.sync_poll_s = 0.02
@@ -651,12 +651,12 @@ def pair(node):
 
 
 def bring_up(master, mbase: str, replica, rbase: str) -> None:
-    """Charge MODEL sur le master, et attend que le master et le replica soient prets."""
+    """Load MODEL on the master, and wait until the master and the replica are ready."""
     put_model(master.config.models_dir, MODEL, MODEL_FILES)
     status, body = post_json(mbase, "/admin/load", {"model": MODEL})
     assert status == 202, body
-    wait_until(lambda: get_json(mbase, "/admin/state")["runner"] == "ready", "master charge")
-    wait_until(lambda: (replica_view(master, mbase) or {}).get("phase") == "ready", "replica pret")
+    wait_until(lambda: get_json(mbase, "/admin/state")["runner"] == "ready", "master loaded")
+    wait_until(lambda: (replica_view(master, mbase) or {}).get("phase") == "ready", "replica ready")
 
 
 def test_load_on_the_master_reaches_the_replica(pair):
@@ -675,7 +675,7 @@ def test_unload_on_the_master_unloads_the_replica(pair):
     bring_up(master, mbase, replica, rbase)
     status, body = post_json(mbase, "/admin/unload", {})
     assert status == 200, body
-    wait_until(lambda: get_json(rbase, "/admin/state")["runner"] == "absent", "replica decharge")
+    wait_until(lambda: get_json(rbase, "/admin/state")["runner"] == "absent", "replica unloaded")
     wait_until(lambda: (replica_view(master, mbase) or {}).get("phase") == "idle", "replica idle")
 
 
@@ -685,10 +685,10 @@ def test_model_from_outside_models_dir_is_refused_by_the_replica(pair, tmp_path)
     master.replicas.poll_once()
     status, body = post_json(mbase, "/admin/load", {"model": str(outside)})
     assert status == 202, body
-    wait_until(lambda: get_json(mbase, "/admin/state")["runner"] == "ready", "master charge")
+    wait_until(lambda: get_json(mbase, "/admin/state")["runner"] == "ready", "master loaded")
     wait_until(
         lambda: (replica_view(master, mbase) or {}).get("error") == "model_not_shareable",
-        "replica refuse le modele",
+        "replica refuses the model",
     )
     assert (replica_view(master, mbase) or {}).get("phase") == "error"
     assert replica.puller.state()["id"] is None
@@ -701,7 +701,7 @@ def test_failed_master_load_sends_nothing_to_the_replica(pair):
     master.replicas.poll_once()
     status, body = post_json(mbase, "/admin/load", {"model": MODEL})
     assert status == 202, body
-    wait_until(lambda: get_json(mbase, "/admin/state")["error"] is not None, "chargement en echec")
+    wait_until(lambda: get_json(mbase, "/admin/state")["error"] is not None, "load failed")
     assert (replica_view(master, mbase) or {}).get("phase") == "idle"
     assert replica.puller.state()["id"] is None
     assert replica.downloads.list() == []
@@ -736,7 +736,8 @@ def test_a_replica_role_or_normal_mode_load_starts_no_fleet_thread(node, tmp_pat
 
 
 def test_role_does_not_change_while_a_model_is_loaded(node):
-    """Quitter le role master detache les replicas, et y revenir ne repousse rien : refuse modele charge."""
+    """Leaving the master role detaches replicas, and returning to it pushes nothing back: refuse while a
+    model is loaded."""
     for start, other in (("master", "replica"), ("replica", "master")):
         engine, base = node(
             f"n-{start}", role=start, cluster_secret=SECRET, runner_factory=fake_runner_factory
@@ -749,7 +750,7 @@ def test_role_does_not_change_while_a_model_is_loaded(node):
             status, body = post_json(base, "/admin/role", {"role": other})
             assert (status, body["error"]["type"]) == (409, "busy"), body
             assert engine.config.role == start
-            # Le meme role : accepte, sans effet.
+            # The same role: accepted, with no effect.
             assert post_json(base, "/admin/role", {"role": start})[0] == 200
             assert post_json(base, "/admin/unload", {})[0] == 200
             assert post_json(base, "/admin/role", {"role": other})[0] == 200
@@ -764,6 +765,6 @@ def test_shows_compares_the_batch_mode_too():
     state = {"runner": "ready", "model": "m", "batch": True}
     assert _shows(state, "m", True)
     assert not _shows(state, "m", False)
-    # Un replica d'une version sans `batch` dans son etat : il ne montre jamais le mode lot.
+    # A replica from a version without `batch` in its state: it never shows batch mode.
     assert not _shows({"runner": "ready", "model": "m"}, "m", True)
     assert _shows({"runner": "ready", "model": "m"}, "m", False)

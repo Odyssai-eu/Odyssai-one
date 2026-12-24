@@ -1,7 +1,7 @@
-"""Commandes d'administration HTTP : charger, decharger, annuler, arreter, journal, acces loopback.
+"""HTTP admin commands: load, unload, cancel, stop, log, loopback access.
 
-Vrai serveur et vrai Engine, sur le faux runner. Le mode du faux runner vient d'un fichier `mode.txt`
-pose dans le dossier du modele. Aucune attente a delai fixe : `wait_loaded` ou une boucle bornee.
+Real server and real Engine, on the fake runner. The fake runner's mode comes from a `mode.txt` file
+placed in the model folder. No fixed-delay waits: `wait_loaded` or a bounded loop.
 """
 
 import http.client
@@ -21,7 +21,7 @@ from one.supervisor import Runner
 
 FAKE = Path(__file__).resolve().parent / "fake_runner.py"
 TIMEOUT = 5
-MESSAGES = [{"role": "user", "content": "salut"}]
+MESSAGES = [{"role": "user", "content": "hello"}]
 
 
 def make_model(root: Path, name: str, mode: str = "gen") -> str:
@@ -37,7 +37,7 @@ def factory(path: str) -> Runner:
 
 
 def call(base: str, method: str, path: str, payload=None) -> tuple[int, str, str]:
-    """Requete HTTP reelle, corps lu en entier. Rend (statut, type, corps)."""
+    """Real HTTP request, body read in full. Returns (status, type, body)."""
     parts = urlsplit(base)
     conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=TIMEOUT)
     try:
@@ -69,19 +69,19 @@ def wait_until(predicate, what: str) -> None:
         if predicate():
             return
         time.sleep(0.01)
-    raise AssertionError(f"{what} non atteint en {TIMEOUT} s")
+    raise AssertionError(f"{what} not reached in {TIMEOUT} s")
 
 
 @pytest.fixture
 def admin(serve):
-    """Serveur sur un Engine qui charge les faux runners. Chaque runner est arrete a la fin du test."""
+    """Server on an Engine that loads the fake runners. Each runner is stopped at the end of the test."""
     engine = Engine(Config(), runner_factory=factory, load_timeout_s=TIMEOUT)
     base = serve(engine)
     yield base, engine
     engine.shutdown()
 
 
-# --- cycle de vie du modele -----------------------------------------------------------------
+# --- model lifecycle -----------------------------------------------------------------
 
 
 def test_load_complete_unload_cycle(admin, tmp_path):
@@ -135,7 +135,7 @@ def test_failed_load_sets_error_then_next_good_load_clears_it(admin, tmp_path):
 def test_load_and_unload_are_busy_while_loading(admin, tmp_path):
     base, engine = admin
     js(base, "POST", "/admin/load", {"model": make_model(tmp_path, "late", "lateready")})
-    wait_until(lambda: state(base)["runner"] == "loading", "chargement en cours")
+    wait_until(lambda: state(base)["runner"] == "loading", "load in progress")
 
     status, obj = js(base, "POST", "/admin/load", {"model": make_model(tmp_path, "m1")})
     assert (status, obj["error"]["type"]) == (409, "busy")
@@ -155,7 +155,7 @@ def test_bad_load_requests_are_400(admin, tmp_path):
     assert state(base)["runner"] == "absent"
 
 
-# --- arret et reprise du service -------------------------------------------------------------
+# --- stopping and resuming the service -------------------------------------------------------
 
 
 def test_stop_refuses_inference_then_start_restores_it(admin, tmp_path):
@@ -179,7 +179,7 @@ def test_stop_refuses_inference_then_start_restores_it(admin, tmp_path):
     assert complete(base)[0] == 200
 
 
-# --- annulation ------------------------------------------------------------------------------
+# --- cancellation ----------------------------------------------------------------------------
 
 
 def test_cancel_ends_a_streaming_request(admin, tmp_path):
@@ -196,7 +196,7 @@ def test_cancel_ends_a_streaming_request(admin, tmp_path):
 
     worker = threading.Thread(target=stream_request)
     worker.start()
-    wait_until(lambda: engine.runner.state == "busy", "requete active")
+    wait_until(lambda: engine.runner.state == "busy", "request active")
     assert js(base, "POST", "/admin/cancel") == (200, {"status": "ok"})
 
     worker.join(TIMEOUT * 2)
@@ -216,7 +216,7 @@ def test_cancel_with_nothing_active_is_ok(admin, tmp_path):
     assert js(base, "POST", "/admin/cancel") == (200, {"status": "ok"})
 
 
-# --- journal ---------------------------------------------------------------------------------
+# --- log -------------------------------------------------------------------------------------
 
 
 def test_activity_order_and_since(admin, tmp_path):
@@ -260,7 +260,7 @@ def test_activity_since_returns_later_events_in_order():
     assert log.since()[0]["detail"] == {}
 
 
-# --- acces loopback --------------------------------------------------------------------------
+# --- loopback access ------------------------------------------------------------------------
 
 
 def test_admin_is_refused_from_non_loopback(admin, monkeypatch):
@@ -278,13 +278,13 @@ def test_loopback_addresses(host):
     assert server._is_loopback(host)
 
 
-@pytest.mark.parametrize("host", ["192.168.1.10", "10.0.0.1", "::ffff:10.0.0.1", "pas-une-adresse"])
+@pytest.mark.parametrize("host", ["192.168.1.10", "10.0.0.1", "::ffff:10.0.0.1", "not-an-address"])
 def test_other_addresses_are_not_loopback(host):
     assert not server._is_loopback(host)
 
 
 def test_a_load_over_an_unkillable_runner_ends_in_error(admin, tmp_path):
-    """L'ancien runner survit a SIGKILL : le chargement s'arrete en erreur, il ne reste pas bloque."""
+    """The old runner survives SIGKILL: the load ends in error, it does not stay blocked."""
     from one.supervisor import RunnerError, unkillable_message
 
     base, engine = admin
@@ -297,9 +297,9 @@ def test_a_load_over_an_unkillable_runner_ends_in_error(admin, tmp_path):
 
     old.stop = stuck_stop
     assert js(base, "POST", "/admin/load", {"model": make_model(tmp_path, "m2")})[0] == 202
-    wait_until(lambda: not engine._loading, "fin du chargement")
+    wait_until(lambda: not engine._loading, "end of load")
     s = state(base)
     assert s["runner"] == "absent"
-    assert "redemarrer le Mac" in s["error"]
+    assert "restart the Mac" in s["error"]
     del old.stop
     old.stop()

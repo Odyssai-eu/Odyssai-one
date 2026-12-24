@@ -1,18 +1,18 @@
 import Foundation
 
-/// Statut du lancement au démarrage du Mac, tel que le système le rapporte.
+/// Launch at Mac startup status, as reported by the system.
 public enum LoginItemStatus: Sendable, Equatable {
     case enabled
     case disabled
-    /// Enregistré, mais à autoriser dans Réglages Système.
+    /// Registered, but needs approval in System Settings.
     case requiresApproval
-    /// Pas disponible : hors de l'app installée, ou app introuvable par le système.
+    /// Not available: outside the installed app, or app not found by the system.
     case unavailable
 }
 
-/// Erreur du réglage de lancement au démarrage.
+/// Error from the launch at startup setting.
 public enum LoginItemError: Error, LocalizedError, Sendable, Equatable {
-    /// Lancé hors bundle (`swift run`, binaire de build) : le système refuse l'enregistrement.
+    /// Launched outside the bundle (`swift run`, build binary): the system refuses registration.
     case outsideApp
 
     public var errorDescription: String? {
@@ -22,8 +22,8 @@ public enum LoginItemError: Error, LocalizedError, Sendable, Equatable {
     }
 }
 
-/// Lancement au démarrage du Mac. L'implémentation réelle enveloppe `SMAppService` et vit dans la cible
-/// `OdyssaiOne` ; `OneKit` n'en connaît que ce contrat.
+/// Launch at Mac startup. The real implementation wraps `SMAppService` and lives in the
+/// `OdyssaiOne` target; `OneKit` only knows this contract.
 public protocol LoginItem: Sendable {
     func status() -> LoginItemStatus
     func setEnabled(_ enabled: Bool) throws

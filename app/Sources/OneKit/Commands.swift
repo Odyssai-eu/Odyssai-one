@@ -1,13 +1,13 @@
 import Foundation
 
-/// Commandes que le menu peut envoyer au serveur.
+/// Commands that the menu can send to the server.
 public enum Command: String, Sendable, CaseIterable {
     case start, stop, cancel, unload
 }
 
-/// Règles pures : quelles commandes ont un sens dans un état donné. Aucun accès réseau.
+/// Pure rules: which commands make sense in a given state. No network access.
 public enum Commands {
-    /// Les commandes qui ont un sens dans cet état. `state == nil` (injoignable) -> aucune.
+    /// The commands that make sense in this state. `state == nil` (unreachable) -> none.
     public static func available(for state: ServerState?) -> Set<Command> {
         guard let state else {
             return []
@@ -22,14 +22,14 @@ public enum Commands {
         if state.runner == "busy" {
             result.insert(.cancel)
         }
-        // Un runner en erreur doit pouvoir être déchargé.
+        // A runner in error must be able to be unloaded.
         if ["ready", "busy", "error"].contains(state.runner) {
             result.insert(.unload)
         }
         return result
     }
 
-    /// Le mode ne change que si aucun modèle n'est chargé ni en cours de chargement.
+    /// The mode only changes if no model is loaded or loading.
     public static func canChangeMode(for state: ServerState?) -> Bool {
         guard let state else {
             return false
@@ -37,13 +37,13 @@ public enum Commands {
         return state.runner == "absent"
     }
 
-    /// Le rôle ne change que si aucun modèle de chat n'est chargé ni en cours de chargement : quitter le
-    /// rôle master détache les replicas, et y revenir ne leur repousse pas le modèle.
+    /// The role only changes if no chat model is loaded or loading: leaving the
+    /// master role detaches the replicas, and returning to it does not push the model back to them.
     public static func canChangeRole(for state: ServerState?) -> Bool {
         canChangeMode(for: state)
     }
 
-    /// Le lot continu ne change que sans modèle chargé ni en cours de chargement, comme côté serveur.
+    /// Continuous batching only changes with no model loaded or loading, as on the server side.
     public static func canChangeBatch(for state: ServerState?) -> Bool {
         canChangeMode(for: state)
     }
@@ -61,7 +61,7 @@ public enum Commands {
         }
     }
 
-    /// Nom SF Symbol de la commande.
+    /// SF Symbol name of the command.
     public static func symbol(for command: Command) -> String {
         switch command {
         case .start: "play.fill"

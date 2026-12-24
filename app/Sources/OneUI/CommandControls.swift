@@ -2,8 +2,8 @@ import AppKit
 import OneKit
 import SwiftUI
 
-/// Bouton en tuile dessinée par SwiftUI (icône + libellé), qui suit l'apparence claire ou sombre.
-/// Désactivé : estompé.
+/// Tile button drawn by SwiftUI (icon + label), which follows the light or dark appearance.
+/// Disabled: dimmed.
 struct BoxButtonStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
 
@@ -25,8 +25,8 @@ struct BoxButtonStyle: ButtonStyle {
     }
 }
 
-/// Rangée des quatre commandes : icône et libellé court. Chaque bouton n'est actif que si la commande
-/// a un sens dans l'état courant et qu'aucune commande n'est en cours.
+/// Row of the four commands: icon and short label. Each button is active only if the command
+/// makes sense in the current state and no command is in progress.
 struct CommandRow: View {
     let available: Set<Command>
     let busy: Bool
@@ -55,14 +55,14 @@ struct CommandRow: View {
     }
 }
 
-/// Sélecteur de mode, contrôle segmenté natif. Désactivé quand un modèle est chargé ou en chargement, ou pendant
-/// une commande ; le segment choisi est celui de l'état du serveur.
+/// Mode selector, native segmented control. Disabled when a model is loaded or loading, or during
+/// a command; the selected segment is the one from the server state.
 struct ModeSelector: View {
     let state: ServerState?
     let busy: Bool
     let onMode: (String) -> Void
 
-    /// Calculé à chaque rendu : les titres suivent la langue courante.
+    /// Computed on each render: the titles follow the current language.
     private static var modes: [(value: String, title: String)] {
         [
             ("normal", Copy.modeNormal),
@@ -93,7 +93,7 @@ struct ModeSelector: View {
     }
 }
 
-/// Bouton Quitter façon élément de menu : texte à gauche, raccourci ⌘Q en couleur secondaire à droite.
+/// Quit button styled like a menu item: text on the left, ⌘Q shortcut in secondary color on the right.
 struct QuitRow: View {
     let action: () -> Void
 
@@ -112,7 +112,7 @@ struct QuitRow: View {
     }
 }
 
-/// Bouton de copie : icône de copie, coche pendant 1,5 s. Copie `value` dans le presse-papiers ; désactivé si vide.
+/// Copy button: copy icon, checkmark for 1.5 s. Copies `value` to the clipboard; disabled if empty.
 struct CopyButton: View {
     let value: String
     let help: String
@@ -141,7 +141,7 @@ struct CopyButton: View {
     }
 }
 
-/// Endpoint, avec une icône de copie alignée sur sa ligne.
+/// Endpoint, with a copy icon aligned on its row.
 struct EndpointRow: View {
     let text: String
     let endpoint: String

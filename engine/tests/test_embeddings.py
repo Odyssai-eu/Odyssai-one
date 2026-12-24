@@ -1,7 +1,7 @@
-"""Modeles d'embeddings : reconnaissance, chargement a cote du chat, controle de taille, HTTP /v1/embeddings.
+"""Embedding models: recognition, loading alongside chat, size check, HTTP /v1/embeddings.
 
-Faux processus seulement : `fake_runner.py` en mode `gen` pour le chat, en mode `embed` pour les embeddings.
-Aucun modele n'est charge.
+Fake processes only: `fake_runner.py` in `gen` mode for chat, in `embed` mode for embeddings.
+No model is loaded.
 """
 
 import base64
@@ -37,7 +37,7 @@ def chat_model(folder: Path, weights: int = 100) -> Path:
 
 
 def embed_model(folder: Path, weights: int = 100, pooling: bool = True, modules: bool = True) -> Path:
-    """Modele d'embeddings factice : config, poids, `modules.json` et `1_Pooling/config.json` (optionnels)."""
+    """Fake embedding model: config, weights, `modules.json` and `1_Pooling/config.json` (optional)."""
     folder.mkdir(parents=True, exist_ok=True)
     (folder / "config.json").write_text(json.dumps({"model_type": "bert"}), encoding="utf-8")
     (folder / "x.safetensors").write_bytes(b"e" * weights)
@@ -66,7 +66,7 @@ def call(base: str, method: str, path: str, payload=None, headers=None) -> tuple
 
 @pytest.fixture
 def make(tmp_path):
-    """Fabrique d'Engine sur faux processus. `make(cfg=None, **options)` ; `make.root` = dossier modeles."""
+    """Engine factory on fake processes. `make(cfg=None, **options)`; `make.root` = models folder."""
     engines: list[Engine] = []
     folder = tmp_path / "node"
     root = folder / "models"
@@ -78,7 +78,7 @@ def make(tmp_path):
             "load_timeout_s": TIMEOUT,
             "ram_bytes": lambda: BIG_RAM,
             "decision_pythons": {"mlx": sys.executable, "mlxvlm": sys.executable},
-            "decision_probe": lambda path: {"ok": False, "error": "pas un modele de decision"},
+            "decision_probe": lambda path: {"ok": False, "error": "not a decision model"},
             "config_path": folder / "config.json",
         }
         settings.update(options)
@@ -112,7 +112,7 @@ def embed_loaded(make, cfg: dict | None = None, **options) -> Engine:
     return engine
 
 
-# (a) reconnaissance ---------------------------------------------------------------------------
+# (a) discovery ---------------------------------------------------------------------------------
 
 
 def test_is_embeddings_by_modules_json(tmp_path):
@@ -134,7 +134,7 @@ def test_folder_with_neither_marker_is_not_embeddings(tmp_path):
 def test_refusal_when_a_pooling_config_is_missing(tmp_path):
     message = models.embeddings_refusal(embed_model(tmp_path / "d", pooling=False))
     assert message is not None
-    assert "1_Pooling/config.json" in message and "manque" in message
+    assert "1_Pooling/config.json" in message and "missing" in message
 
 
 def test_no_refusal_when_complete(tmp_path):
@@ -143,7 +143,7 @@ def test_no_refusal_when_complete(tmp_path):
 
 def test_broken_modules_json_refuses_nothing(tmp_path):
     folder = embed_model(tmp_path / "f", pooling=False)
-    (folder / "modules.json").write_text("{pas du json", encoding="utf-8")
+    (folder / "modules.json").write_text("{not json", encoding="utf-8")
     assert models.is_embeddings(folder)
     assert models.embeddings_refusal(folder) is None
 
@@ -156,7 +156,7 @@ def test_scan_reports_the_kind(make, tmp_path):
     assert items["chat"]["kind"] is None
 
 
-# (b) chat et embeddings cote a cote -----------------------------------------------------------
+# (b) chat and embeddings side by side ---------------------------------------------------------
 
 
 def test_chat_and_embeddings_live_side_by_side(make):
@@ -226,13 +226,13 @@ def test_second_embeddings_model_replaces_the_first(make):
 
 def test_single_string_input_gives_the_openai_shape(make, serve):
     base = serve(embed_loaded(make))
-    status, obj = call(base, "POST", "/v1/embeddings", {"input": "bonjour le monde"})
+    status, obj = call(base, "POST", "/v1/embeddings", {"input": "hello world"})
     assert status == 200
     assert obj == {
         "object": "list",
-        "data": [{"object": "embedding", "index": 0, "embedding": [16.0, 0.0, 0.0, 1.0]}],
+        "data": [{"object": "embedding", "index": 0, "embedding": [11.0, 0.0, 0.0, 1.0]}],
         "model": "emb",
-        "usage": {"prompt_tokens": 3, "total_tokens": 3},
+        "usage": {"prompt_tokens": 2, "total_tokens": 2},
     }
 
 
@@ -245,7 +245,7 @@ def test_list_input_gives_one_vector_per_text(make, serve):
     assert obj["usage"] == {"prompt_tokens": 3, "total_tokens": 3}
 
 
-TEXT = "bonjour le monde"
+TEXT = "hello world"
 
 
 def unpack(encoded: str, size: int) -> list[float]:
@@ -258,7 +258,7 @@ def test_base64_single_string_is_float32_little_endian(make, serve):
     status, obj = call(base, "POST", "/v1/embeddings", {"input": TEXT, "encoding_format": "base64"})
     assert status == 200
     assert isinstance(obj["data"][0]["embedding"], str)
-    assert unpack(obj["data"][0]["embedding"], 4) == [16.0, 0.0, 0.0, 1.0]
+    assert unpack(obj["data"][0]["embedding"], 4) == [11.0, 0.0, 0.0, 1.0]
     assert obj["data"][0]["index"] == 0 and obj["data"][0]["object"] == "embedding"
     assert obj["model"] == plain["model"] and obj["usage"] == plain["usage"]
 
@@ -320,15 +320,15 @@ def test_api_key_applies_to_embeddings(make, serve):
     assert status == 200
 
 
-# (d) controle de taille, somme des deux ------------------------------------------------------
+# (d) size check, sum of both ----------------------------------------------------------------
 
 
-@pytest.mark.parametrize("ordre", ["chat-puis-emb", "emb-puis-chat"])
-def test_size_counts_both_models(make, ordre):
+@pytest.mark.parametrize("order", ["chat-puis-emb", "emb-puis-chat"])
+def test_size_counts_both_models(make, order):
     engine = make(ram_bytes=lambda: 10000)
     chat_model(make.root / "chat", weights=5000)
     embed_model(make.root / "emb", weights=5000)
-    if ordre == "chat-puis-emb":
+    if order == "chat-puis-emb":
         engine.load("chat")
         wait_chat(engine)
         with pytest.raises(TooLarge):
@@ -348,7 +348,7 @@ def test_size_counts_both_models(make, ordre):
         assert engine.runner.state == "ready"
 
 
-# (e) second Python absent ---------------------------------------------------------------------
+# (e) second Python missing -------------------------------------------------------------------
 
 
 def test_missing_mlxvlm_python_is_refused_422(make, serve):
@@ -361,7 +361,7 @@ def test_missing_mlxvlm_python_is_refused_422(make, serve):
     assert status == 422 and obj["error"]["type"] == "embeddings_backend_not_installed"
 
 
-# (f) 1_Pooling manquant -----------------------------------------------------------------------
+# (f) 1_Pooling missing -----------------------------------------------------------------------
 
 
 def test_incomplete_model_is_refused_422(make, serve):
@@ -372,7 +372,7 @@ def test_incomplete_model_is_refused_422(make, serve):
     assert "1_Pooling/config.json" in obj["error"]["message"]
 
 
-# (g) master en mode replica : rien n'est propage, /v1/embeddings reste local -------------------
+# (g) master in replica mode: nothing is propagated, /v1/embeddings stays local ----------------
 
 
 def test_master_never_propagates_embeddings(make, serve, monkeypatch):
@@ -388,7 +388,7 @@ def test_master_never_propagates_embeddings(make, serve, monkeypatch):
     assert status == 200 and obj["model"] == "emb"
 
 
-# (h) shutdown ----------------------------------------------------------------------------------
+# (h) shutdown ---------------------------------------------------------------------------------
 
 
 def test_shutdown_stops_both_processes(make):
@@ -427,7 +427,7 @@ def test_autoload_refusal_is_recorded_as_embeddings_error(make):
     assert embeddings["state"] == "error" and "1_Pooling/config.json" in embeddings["error"]
 
 
-# (j) /admin/unload avec un genre ---------------------------------------------------------------
+# (j) /admin/unload with a kind ----------------------------------------------------------------
 
 
 def test_admin_unload_by_kind(make, serve):
@@ -449,7 +449,7 @@ def test_admin_unload_by_kind(make, serve):
     assert call(base, "POST", "/admin/unload", {"kind": "chat"})[0] == 200
 
 
-# (k) requetes en cours de l'embedder dans l'etat -------------------------------------------------
+# (k) embedder requests in progress in the state -------------------------------------------------
 
 
 def test_state_counts_the_embeddings_requests_in_progress(make):

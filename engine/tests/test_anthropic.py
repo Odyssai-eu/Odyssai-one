@@ -1,7 +1,7 @@
-"""Messages Anthropic (`POST /v1/messages`) : conversion, reponse, flux, et contrat HTTP sur le faux runner.
+"""Anthropic Messages (`POST /v1/messages`): conversion, response, stream, HTTP contract on the fake runner.
 
-Fonctions pures d'abord (sans serveur), puis HTTP. Le corps Anthropic n'a pas de `session_id` : les consignes
-du faux runner sont donc injectees dans la commande `gen` par `Directed`, un enrobage du vrai Runner.
+Pure functions first (no server), then HTTP. The Anthropic body has no `session_id`: the fake runner's
+directives are therefore injected into the `gen` command by `Directed`, a wrapper around the real Runner.
 """
 
 import http.client
@@ -15,13 +15,13 @@ from one.app import Engine
 from one.config import Config
 
 MODEL_ID = "fake-model"
-THINK_MODEL = "qwen3-test"  # hors table : le modele ecrit lui-meme <think>
+THINK_MODEL = "qwen3-test"  # not in table: the model writes <think> itself
 TIMEOUT = 5
-MESSAGES = [{"role": "user", "content": "salut"}]
+MESSAGES = [{"role": "user", "content": "hello"}]
 
 
 class Directed:
-    """Runner reel dont chaque commande `gen` recoit `directives` (champs du faux runner) avant envoi."""
+    """Real runner where each `gen` command receives `directives` (fake runner fields) before sending."""
 
     def __init__(self, inner, **directives):
         self._inner = inner
@@ -39,7 +39,7 @@ def serve_with(serve, runner, model_id: str = MODEL_ID, **directives) -> str:
 
 
 def send(base: str, payload=None, raw: bytes | None = None) -> tuple[int, str, str]:
-    """POST /v1/messages en HTTP reel, corps lu jusqu'a la fermeture. Rend (statut, type, corps)."""
+    """POST /v1/messages over real HTTP, body read until close. Returns (status, type, body)."""
     data = raw if raw is not None else json.dumps(payload).encode("utf-8")
     parts = urlsplit(base)
     conn = http.client.HTTPConnection(parts.hostname, parts.port, timeout=TIMEOUT)
@@ -52,7 +52,7 @@ def send(base: str, payload=None, raw: bytes | None = None) -> tuple[int, str, s
 
 
 def sse_frames(raw: str) -> list[tuple[str, dict]]:
-    """Trames `event:` + `data:` decodees, dans l'ordre. Verifie que `data.type` egale le nom d'evenement."""
+    """Decoded `event:` + `data:` frames, in order. Checks that `data.type` equals the event name."""
     out = []
     for block in raw.split("\n\n"):
         if not block:
@@ -84,43 +84,43 @@ def done(**fields) -> dict:
     return {"event": "done", "id": "r", "finish_reason": "stop", **fields}
 
 
-CALL = {"id": "tu_1", "type": "function", "function": {"name": "meteo", "arguments": '{"ville": "Lyon"}'}}
+CALL = {"id": "tu_1", "type": "function", "function": {"name": "weather", "arguments": '{"city": "Lyon"}'}}
 
 
-# --- conversion de la requete (sans serveur) -------------------------------------------------
+# --- request conversion (no server) ---------------------------------------------------------
 
 
 def test_system_string_becomes_first_message():
-    out = anthropic.to_chat_body(body(system="Sois bref.", messages=MESSAGES))
-    assert out["messages"] == [{"role": "system", "content": "Sois bref."}, MESSAGES[0]]
+    out = anthropic.to_chat_body(body(system="Be brief.", messages=MESSAGES))
+    assert out["messages"] == [{"role": "system", "content": "Be brief."}, MESSAGES[0]]
 
 
 def test_system_blocks_are_joined():
-    system = [{"type": "text", "text": "Un."}, {"type": "text", "text": "Deux."}]
+    system = [{"type": "text", "text": "One."}, {"type": "text", "text": "Two."}]
     out = anthropic.to_chat_body(body(system=system))
-    assert out["messages"][0] == {"role": "system", "content": "Un.\n\nDeux."}
+    assert out["messages"][0] == {"role": "system", "content": "One.\n\nTwo."}
 
 
 def test_assistant_text_and_tool_use_become_tool_calls():
     content = [
-        {"type": "text", "text": "Je regarde."},
-        {"type": "tool_use", "id": "tu_1", "name": "meteo", "input": {"ville": "Lyon", "unite": "C"}},
+        {"type": "text", "text": "I'm looking."},
+        {"type": "tool_use", "id": "tu_1", "name": "weather", "input": {"city": "Lyon", "unit": "C"}},
     ]
     out = anthropic.to_chat_body(body(messages=[{"role": "assistant", "content": content}]))
     message = out["messages"][0]
-    assert message["content"] == "Je regarde."
+    assert message["content"] == "I'm looking."
     assert message["tool_calls"] == [
         {
             "id": "tu_1",
             "type": "function",
-            "function": {"name": "meteo", "arguments": json.dumps({"ville": "Lyon", "unite": "C"})},
+            "function": {"name": "weather", "arguments": json.dumps({"city": "Lyon", "unit": "C"})},
         }
     ]
-    assert json.loads(message["tool_calls"][0]["function"]["arguments"]) == {"ville": "Lyon", "unite": "C"}
+    assert json.loads(message["tool_calls"][0]["function"]["arguments"]) == {"city": "Lyon", "unit": "C"}
 
 
 def test_assistant_tool_use_only_has_null_content():
-    content = [{"type": "tool_use", "id": "tu_1", "name": "meteo", "input": {}}]
+    content = [{"type": "tool_use", "id": "tu_1", "name": "weather", "input": {}}]
     out = anthropic.to_chat_body(body(messages=[{"role": "assistant", "content": content}]))
     assert out["messages"][0]["content"] is None
     assert len(out["messages"][0]["tool_calls"]) == 1
@@ -128,43 +128,43 @@ def test_assistant_tool_use_only_has_null_content():
 
 def test_user_tool_results_come_first_in_block_order_then_text():
     content = [
-        {"type": "text", "text": "Merci"},
-        {"type": "tool_result", "tool_use_id": "tu_1", "content": "12 degres"},
+        {"type": "text", "text": "Thanks"},
+        {"type": "tool_result", "tool_use_id": "tu_1", "content": "12 degrees"},
         {
             "type": "tool_result",
             "tool_use_id": "tu_2",
-            "content": [{"type": "text", "text": "pluie"}, {"type": "text", "text": "faible"}],
+            "content": [{"type": "text", "text": "rain"}, {"type": "text", "text": "light"}],
         },
     ]
     out = anthropic.to_chat_body(body(messages=[{"role": "user", "content": content}]))
     assert out["messages"] == [
-        {"role": "tool", "tool_call_id": "tu_1", "content": "12 degres"},
-        {"role": "tool", "tool_call_id": "tu_2", "content": "pluie\n\nfaible"},
-        {"role": "user", "content": "Merci"},
+        {"role": "tool", "tool_call_id": "tu_1", "content": "12 degrees"},
+        {"role": "tool", "tool_call_id": "tu_2", "content": "rain\n\nlight"},
+        {"role": "user", "content": "Thanks"},
     ]
 
 
 def test_tools_and_every_tool_choice_form():
-    tools = [{"name": "meteo", "description": "Temps", "input_schema": {"type": "object"}}]
+    tools = [{"name": "weather", "description": "Weather", "input_schema": {"type": "object"}}]
     out = anthropic.to_chat_body(body(tools=tools, tool_choice={"type": "auto"}))
     assert out["tools"] == [
         {
             "type": "function",
-            "function": {"name": "meteo", "description": "Temps", "parameters": {"type": "object"}},
+            "function": {"name": "weather", "description": "Weather", "parameters": {"type": "object"}},
         }
     ]
     assert out["tool_choice"] == "auto"
     assert anthropic.to_chat_body(body(tool_choice={"type": "any"}))["tool_choice"] == "required"
     assert anthropic.to_chat_body(body(tool_choice={"type": "none"}))["tool_choice"] == "none"
-    forced = anthropic.to_chat_body(body(tool_choice={"type": "tool", "name": "meteo"}))
-    assert forced["tool_choice"] == {"type": "function", "function": {"name": "meteo"}}
+    forced = anthropic.to_chat_body(body(tool_choice={"type": "tool", "name": "weather"}))
+    assert forced["tool_choice"] == {"type": "function", "function": {"name": "weather"}}
 
 
 def test_stop_sequences_become_stop_and_metadata_is_not_session():
     out = anthropic.to_chat_body(
-        body(stop_sequences=["FIN"], metadata={"user_id": "u-1"}, temperature=0.3, top_p=0.9, stream=True)
+        body(stop_sequences=["END"], metadata={"user_id": "u-1"}, temperature=0.3, top_p=0.9, stream=True)
     )
-    assert out["stop"] == ["FIN"]
+    assert out["stop"] == ["END"]
     assert out["temperature"] == 0.3
     assert out["top_p"] == 0.9
     assert out["stream"] is True
@@ -182,10 +182,10 @@ def test_thinking_blocks_in_history_are_ignored():
     content = [
         {"type": "thinking", "thinking": "avant", "signature": "s"},
         {"type": "redacted_thinking", "data": "xyz"},
-        {"type": "text", "text": "reponse"},
+        {"type": "text", "text": "answer"},
     ]
     out = anthropic.to_chat_body(body(messages=[{"role": "assistant", "content": content}]))
-    assert out["messages"] == [{"role": "assistant", "content": "reponse"}]
+    assert out["messages"] == [{"role": "assistant", "content": "answer"}]
 
 
 @pytest.mark.parametrize(
@@ -196,23 +196,23 @@ def test_thinking_blocks_in_history_are_ignored():
         ({"system": 42}, "system"),
         ({"system": [{"type": "image"}]}, "system"),
         ({"messages": []}, "messages"),
-        ({"messages": "salut"}, "messages"),
+        ({"messages": "hello"}, "messages"),
         ({"messages": [{"role": "robot", "content": "x"}]}, "role"),
         ({"max_tokens": 0}, "max_tokens"),
         ({"max_tokens": "10"}, "max_tokens"),
-        ({"stop_sequences": "FIN"}, "stop_sequences"),
+        ({"stop_sequences": "END"}, "stop_sequences"),
     ],
     ids=[
         "image",
         "document",
-        "system-entier",
+        "system-entire",
         "system-bloc-image",
-        "messages-vide",
-        "messages-texte",
+        "messages-empty",
+        "messages-text",
         "role-inconnu",
         "max-tokens-zero",
-        "max-tokens-texte",
-        "stop-sequences-texte",
+        "max-tokens-text",
+        "stop-sequences-text",
     ],
 )
 def test_invalid_bodies_raise_bad_request(extra, match):
@@ -226,18 +226,18 @@ def test_missing_max_tokens_raises_bad_request():
         anthropic.to_chat_body(bad)
 
 
-# --- reponse hors streaming (sans serveur) ---------------------------------------------------
+# --- non-streaming response (without server) -------------------------------------------------
 
 
 def test_build_message_text_only():
-    events = [tok("bon"), tok("jour"), done(ntoks=2, prompt_tokens=7)]
+    events = [tok("hel"), tok("lo"), done(ntoks=2, prompt_tokens=7)]
     out = anthropic.build_message("msg_x", "fake-model", events, reasoning.Splitter("fake-model"))
     assert out == {
         "id": "msg_x",
         "type": "message",
         "role": "assistant",
         "model": "fake-model",
-        "content": [{"type": "text", "text": "bonjour"}],
+        "content": [{"type": "text", "text": "hello"}],
         "stop_reason": "end_turn",
         "stop_sequence": None,
         "usage": {"input_tokens": 7, "output_tokens": 2, "cache_read_input_tokens": 0},
@@ -256,12 +256,14 @@ def test_build_message_reasoning_then_text():
 def test_build_message_tool_call_input_is_object():
     events = [done(tool_calls=[CALL])]
     out = anthropic.build_message("msg_x", "m", events, reasoning.Splitter("m"))
-    assert out["content"] == [{"type": "tool_use", "id": "tu_1", "name": "meteo", "input": {"ville": "Lyon"}}]
+    assert out["content"] == [
+        {"type": "tool_use", "id": "tu_1", "name": "weather", "input": {"city": "Lyon"}}
+    ]
     assert out["stop_reason"] == "tool_use"
 
 
 def test_build_message_invalid_arguments_give_empty_input():
-    for arguments in ("{pas du json", "[1, 2]", ""):
+    for arguments in ("{not json", "[1, 2]", ""):
         call = {"id": "tu_1", "type": "function", "function": {"name": "f", "arguments": arguments}}
         out = anthropic.build_message("msg_x", "m", [done(tool_calls=[call])], reasoning.Splitter("m"))
         assert out["content"][0]["input"] == {}, arguments
@@ -279,7 +281,7 @@ def test_build_message_error_and_missing_terminal_raise():
         anthropic.build_message(
             "msg_x", "m", [{"event": "error", "id": "r", "error": "boom"}], reasoning.Splitter("m")
         )
-    with pytest.raises(RunnerFailure, match="pas rendu de fin"):
+    with pytest.raises(RunnerFailure, match="did not return an end"):
         anthropic.build_message("msg_x", "m", [tok("a")], reasoning.Splitter("m"))
 
 
@@ -298,7 +300,7 @@ def test_error_body_shape():
     assert len(anthropic.message_id()) == len("msg_") + 32
 
 
-# --- flux : ordre des evenements et indices (sans serveur) ------------------------------------
+# --- stream: event order and indices (without server) ------------------------------------------
 
 
 def stream_of(events, model="m", splitter_model=None):
@@ -311,7 +313,7 @@ def names(pairs) -> list[str]:
 
 
 def assert_one_block_at_a_time(pairs) -> None:
-    """Chaque content_block_start est suivi de son content_block_stop avant le suivant."""
+    """Each content_block_start is followed by its content_block_stop before the next one."""
     open_index = None
     for name, data in pairs:
         if name == "content_block_start":
@@ -326,7 +328,7 @@ def assert_one_block_at_a_time(pairs) -> None:
 
 
 def test_stream_text_only():
-    pairs = stream_of([tok("bon"), tok("jour"), done(ntoks=2)])
+    pairs = stream_of([tok("hel"), tok("lo"), done(ntoks=2)])
     assert names(pairs) == [
         "message_start",
         "content_block_start",
@@ -365,8 +367,8 @@ def test_stream_reasoning_then_text():
 
 
 def test_stream_text_then_two_tool_calls():
-    second = {"id": "tu_2", "type": "function", "function": {"name": "heure", "arguments": "{}"}}
-    pairs = stream_of([tok("je regarde"), done(tool_calls=[CALL, second])])
+    second = {"id": "tu_2", "type": "function", "function": {"name": "time", "arguments": "{}"}}
+    pairs = stream_of([tok("I'm checking"), done(tool_calls=[CALL, second])])
     assert names(pairs) == [
         "message_start",
         "content_block_start",
@@ -383,10 +385,10 @@ def test_stream_text_then_two_tool_calls():
     ]
     first_start = pairs[4][1]
     assert first_start["index"] == 1
-    assert first_start["content_block"] == {"type": "tool_use", "id": "tu_1", "name": "meteo", "input": {}}
+    assert first_start["content_block"] == {"type": "tool_use", "id": "tu_1", "name": "weather", "input": {}}
     assert pairs[5][1]["delta"] == {"type": "input_json_delta", "partial_json": CALL["function"]["arguments"]}
     assert pairs[7][1]["index"] == 2
-    assert pairs[7][1]["content_block"]["name"] == "heure"
+    assert pairs[7][1]["content_block"]["name"] == "time"
     assert pairs[10][1]["delta"]["stop_reason"] == "tool_use"
     assert_one_block_at_a_time(pairs)
 
@@ -406,7 +408,7 @@ def test_stream_tool_call_only():
 
 
 def test_stream_error_closes_open_block_and_stops():
-    pairs = stream_of([tok("bon"), {"event": "error", "id": "r", "error": "boom"}, tok("jamais")])
+    pairs = stream_of([tok("hello"), {"event": "error", "id": "r", "error": "boom"}, tok("never")])
     assert names(pairs) == [
         "message_start",
         "content_block_start",
@@ -421,14 +423,14 @@ def test_stream_error_closes_open_block_and_stops():
 def test_stream_without_terminal_is_error():
     pairs = stream_of([tok("a")])
     assert names(pairs)[-1] == "error"
-    assert pairs[-1][1]["error"]["message"] == "le runner n'a pas rendu de fin"
+    assert pairs[-1][1]["error"]["message"] == "the runner did not return an end"
 
 
-# --- HTTP : reponses hors streaming -----------------------------------------------------------
+# --- HTTP: non-streaming responses -------------------------------------------------------------
 
 
 def test_text_response_shape(serve, runner):
-    base = serve_with(serve, runner, token_texts=["bon", "jour"])
+    base = serve_with(serve, runner, token_texts=["hel", "lo"])
     status, ctype, raw = send(base, body())
     assert status == 200
     assert ctype.startswith("application/json")
@@ -437,34 +439,34 @@ def test_text_response_shape(serve, runner):
     assert payload["role"] == "assistant"
     assert payload["model"] == MODEL_ID
     assert payload["id"].startswith("msg_")
-    assert payload["content"] == [{"type": "text", "text": "bonjour"}]
+    assert payload["content"] == [{"type": "text", "text": "hello"}]
     assert payload["stop_reason"] == "end_turn"
     assert payload["usage"] == {"input_tokens": 7, "output_tokens": 2, "cache_read_input_tokens": 0}
 
 
 def test_conversion_reaches_runner(serve, runner):
     base = serve_with(serve, runner, echo_request=True)
-    tools = [{"name": "meteo", "description": "Temps", "input_schema": {"type": "object"}}]
+    tools = [{"name": "weather", "description": "Weather", "input_schema": {"type": "object"}}]
     messages = [
-        {"role": "user", "content": "Quel temps ?"},
+        {"role": "user", "content": "What's the weather?"},
         {
             "role": "assistant",
-            "content": [{"type": "tool_use", "id": "tu_1", "name": "meteo", "input": {"ville": "Lyon"}}],
+            "content": [{"type": "tool_use", "id": "tu_1", "name": "weather", "input": {"city": "Lyon"}}],
         },
         {
             "role": "user",
             "content": [
-                {"type": "tool_result", "tool_use_id": "tu_1", "content": "12 degres"},
-                {"type": "text", "text": "Merci"},
+                {"type": "tool_result", "tool_use_id": "tu_1", "content": "12 degrees"},
+                {"type": "text", "text": "Thanks"},
             ],
         },
     ]
-    status, _, _ = send(base, body(system="Sois bref.", tools=tools, messages=messages, max_tokens=50))
+    status, _, _ = send(base, body(system="Be brief.", tools=tools, messages=messages, max_tokens=50))
     assert status == 200
     echo = last_done(runner)["echo"]
     assert echo["messages"] == [
-        {"role": "system", "content": "Sois bref."},
-        {"role": "user", "content": "Quel temps ?"},
+        {"role": "system", "content": "Be brief."},
+        {"role": "user", "content": "What's the weather?"},
         {
             "role": "assistant",
             "content": None,
@@ -472,17 +474,17 @@ def test_conversion_reaches_runner(serve, runner):
                 {
                     "id": "tu_1",
                     "type": "function",
-                    "function": {"name": "meteo", "arguments": '{"ville": "Lyon"}'},
+                    "function": {"name": "weather", "arguments": '{"city": "Lyon"}'},
                 }
             ],
         },
-        {"role": "tool", "tool_call_id": "tu_1", "content": "12 degres"},
-        {"role": "user", "content": "Merci"},
+        {"role": "tool", "tool_call_id": "tu_1", "content": "12 degrees"},
+        {"role": "user", "content": "Thanks"},
     ]
     assert echo["tools"] == [
         {
             "type": "function",
-            "function": {"name": "meteo", "description": "Temps", "parameters": {"type": "object"}},
+            "function": {"name": "weather", "description": "Weather", "parameters": {"type": "object"}},
         }
     ]
     assert echo["max_tokens"] == 50
@@ -495,7 +497,7 @@ def test_tool_use_response(serve, runner):
     payload = json.loads(raw)
     assert payload["stop_reason"] == "tool_use"
     assert payload["content"] == [
-        {"type": "tool_use", "id": "tu_1", "name": "meteo", "input": {"ville": "Lyon"}}
+        {"type": "tool_use", "id": "tu_1", "name": "weather", "input": {"city": "Lyon"}}
     ]
 
 
@@ -525,11 +527,11 @@ def test_engine_refusal_is_400_invalid_request_error(serve, runner):
     }
 
 
-# --- HTTP : flux ------------------------------------------------------------------------------
+# --- HTTP: streaming --------------------------------------------------------------------------
 
 
 def test_stream_frames_in_order_without_done_marker(serve, runner):
-    base = serve_with(serve, runner, token_texts=["bon", "jour"])
+    base = serve_with(serve, runner, token_texts=["hel", "lo"])
     status, ctype, raw = send(base, body(stream=True))
     assert status == 200
     assert ctype.startswith("text/event-stream")
@@ -546,7 +548,7 @@ def test_stream_frames_in_order_without_done_marker(serve, runner):
     ]
     assert frames[0][1]["message"]["id"].startswith("msg_")
     assert frames[0][1]["message"]["model"] == MODEL_ID
-    assert frames[2][1]["delta"] == {"type": "text_delta", "text": "bon"}
+    assert frames[2][1]["delta"] == {"type": "text_delta", "text": "hel"}
     assert frames[5][1]["usage"] == {"input_tokens": 7, "output_tokens": 2, "cache_read_input_tokens": 0}
 
 
@@ -562,7 +564,7 @@ def test_stream_tool_use_frames(serve, runner):
         "message_delta",
         "message_stop",
     ]
-    assert frames[2][1]["delta"] == {"type": "input_json_delta", "partial_json": '{"ville": "Lyon"}'}
+    assert frames[2][1]["delta"] == {"type": "input_json_delta", "partial_json": '{"city": "Lyon"}'}
 
 
 def test_no_model_is_503_json_even_when_streaming(serve):
@@ -574,7 +576,7 @@ def test_no_model_is_503_json_even_when_streaming(serve):
         payload = json.loads(raw)
         assert payload["type"] == "error"
         assert payload["error"]["type"] == "overloaded_error"
-        assert "aucun modele" in payload["error"]["message"]
+        assert "no model" in payload["error"]["message"]
 
 
 def test_missing_max_tokens_is_400(base):
@@ -620,7 +622,7 @@ def test_whitespace_before_a_tool_call_is_not_a_text_block():
     assert response["choices"][0]["message"]["content"] is None
 
 
-# --- images : bloc `image` en source base64 ---------------------------------------------------------
+# --- images: `image` block with a base64 source ------------------------------------------------------
 
 
 def test_base64_image_block_becomes_a_data_uri_part_in_order_with_text():
@@ -629,7 +631,7 @@ def test_base64_image_block_becomes_a_data_uri_part_in_order_with_text():
             {
                 "role": "user",
                 "content": [
-                    {"type": "text", "text": "Que vois-tu ?"},
+                    {"type": "text", "text": "What do you see?"},
                     {
                         "type": "image",
                         "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"},
@@ -642,7 +644,7 @@ def test_base64_image_block_becomes_a_data_uri_part_in_order_with_text():
     assert message == {
         "role": "user",
         "content": [
-            {"type": "text", "text": "Que vois-tu ?"},
+            {"type": "text", "text": "What do you see?"},
             {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}},
         ],
     }
@@ -661,7 +663,7 @@ def test_url_image_source_is_refused_with_an_anthropic_400_message():
             {
                 "role": "user",
                 "content": [
-                    {"type": "image", "source": {"type": "url", "url": "https://exemple.test/a.png"}}
+                    {"type": "image", "source": {"type": "url", "url": "https://example.test/a.png"}}
                 ],
             }
         ]
@@ -686,7 +688,7 @@ def test_image_in_an_assistant_message_is_refused():
 
 
 def test_stream_progress_becomes_ping_and_build_message_ignores_it():
-    """Appel d'outil retenu par le runner : un `ping` par intervalle, hors de tout bloc."""
+    """Tool call held by the runner: one `ping` per interval, outside any block."""
     held = {"event": "progress", "id": "r", "phase": "decode", "ntoks": 1}
     events = [held, held, done(tool_calls=[CALL], ntoks=5)]
     times = [0, 1, 2, 2, 9]
@@ -700,18 +702,19 @@ def test_stream_progress_becomes_ping_and_build_message_ignores_it():
 
 
 def test_stream_tool_call_piece_by_piece():
-    """Un appel diffuse par le runner ouvre son bloc au premier delta et n'est pas renvoye a la fin."""
+    """A tool call streamed by the runner opens its block on the first delta and is not sent again at the
+    end."""
     opening = {
         "index": 0,
         "id": "call_1",
         "type": "function",
-        "function": {"name": "meteo", "arguments": '{"v'},
+        "function": {"name": "weather", "arguments": '{"c'},
     }
-    rest = {"index": 0, "function": {"arguments": 'ille": "Lyon"}'}}
+    rest = {"index": 0, "function": {"arguments": 'ity": "Lyon"}'}}
     whole = {
         "id": "call_1",
         "type": "function",
-        "function": {"name": "meteo", "arguments": '{"ville": "Lyon"}'},
+        "function": {"name": "weather", "arguments": '{"city": "Lyon"}'},
     }
     events = [
         tok("ok"),
@@ -723,9 +726,9 @@ def test_stream_tool_call_piece_by_piece():
     assert_one_block_at_a_time(pairs)
     starts = [data["content_block"] for name, data in pairs if name == "content_block_start"]
     assert [block["type"] for block in starts] == ["text", "tool_use"]
-    assert starts[1] == {"type": "tool_use", "id": "call_1", "name": "meteo", "input": {}}
+    assert starts[1] == {"type": "tool_use", "id": "call_1", "name": "weather", "input": {}}
     partial = [d["delta"]["partial_json"] for n, d in pairs if n == "content_block_delta" and d["index"] == 1]
-    assert "".join(partial) == '{"ville": "Lyon"}'
+    assert "".join(partial) == '{"city": "Lyon"}'
     assert names(pairs)[-2:] == ["message_delta", "message_stop"]
     message = anthropic.build_message("msg_x", "m", events, reasoning.Splitter("m"))
     assert [block["type"] for block in message["content"]] == ["text", "tool_use"]

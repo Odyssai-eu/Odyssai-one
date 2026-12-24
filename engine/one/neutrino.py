@@ -1,10 +1,11 @@
-"""Detection du moteur externe Neutrino-2 (lanceur `fermion`, paquet fermion-research) et de son brouillon.
+"""Detection of the external Neutrino-2 engine (launcher `fermion`, package fermion-research) and its draft.
 
-Bibliotheque standard seule. Aucune requete reseau : tout se resout localement sur le disque.
+Standard library only. No network requests: everything is resolved locally on disk.
 
-Un dossier Neutrino-2 porte `config.json` (`"model_type": "neutrino2"`) et les poids `neutrino-2-mac.weights`
-(pas de .safetensors). Son brouillon, optionnel, est dans `drafter/` : `neutrino-2-draft-mac-v4.weights`
-(prefere) ou `neutrino-2-draft-mac.weights`. Sans brouillon, le pont lance `fermion` avec `--no-spec`.
+A Neutrino-2 folder holds `config.json` (`"model_type": "neutrino2"`) and the weights `neutrino-2-mac.weights`
+(no .safetensors). Its optional draft is in `drafter/`: `neutrino-2-draft-mac-v4.weights`
+(preferred) or `neutrino-2-draft-mac.weights`. Without a draft, the bridge launches `fermion` with
+`--no-spec`.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from pathlib import Path
 from one import config as one_config
 from one.launcher import find_executable
 
-# Chemin explicite vers le lanceur `fermion`, ou `off`/`0`/`false` pour desactiver Neutrino-2.
+# Explicit path to the `fermion` launcher, or `off`/`0`/`false` to disable Neutrino-2.
 FERMION_ENV = "ODYSSAI_ONE_FERMION"
 DEFAULT_LAUNCHER_PATHS = (
     Path.home() / ".local" / "bin" / "fermion",
@@ -27,21 +28,23 @@ DEFAULT_LAUNCHER_PATHS = (
 )
 INSTALL_HINT = "uv tool install fermion-research"
 MODEL_TYPE = "neutrino2"
+# Fermion Community License 1.1, section 6: shown word for word to the users of the model.
+ATTRIBUTION = "Powered by Neutrino, Fermion Research"
 WEIGHTS = "neutrino-2-mac.weights"
 DRAFTER_DIR = "drafter"
-# Brouillons, du plus recent au plus ancien.
+# Drafts, from newest to oldest.
 DRAFTS = ("neutrino-2-draft-mac-v4.weights", "neutrino-2-draft-mac.weights")
-# Un seul `gen` a la fois sur un Mac.
+# Only one `gen` at a time on a Mac.
 NEUTRINO_SLOTS = 1
 
 
 class EngineMissing(ValueError):
-    """Modele Neutrino-2 sans le lanceur `fermion` sur ce Mac. Le message est pour le client."""
+    """Neutrino-2 model without the `fermion` launcher on this Mac. The message is for the client."""
 
 
 @dataclass(frozen=True)
 class NeutrinoTarget:
-    """Resolution pour charger un modele via fermion : lanceur, poids, et brouillon (None sans lui)."""
+    """Resolution for loading a model via fermion: launcher, weights, and draft (None without one)."""
 
     launcher: Path
     weights: Path
@@ -53,7 +56,7 @@ class NeutrinoTarget:
 
 
 def is_neutrino(path: Path | str) -> bool:
-    """Vrai si `path` est un dossier Neutrino-2 : `config.json` Neutrino-2 et fichier de poids present."""
+    """True if `path` is a Neutrino-2 folder: Neutrino-2 `config.json` and weights file present."""
     folder = Path(path)
     try:
         data = json.loads((folder / "config.json").read_text(encoding="utf-8"))
@@ -63,12 +66,12 @@ def is_neutrino(path: Path | str) -> bool:
 
 
 def find_launcher(env: Mapping[str, str] | None = None) -> Path | None:
-    """Chemin executable du lanceur `fermion`, ou None s'il est absent ou desactive."""
+    """Executable path of the `fermion` launcher, or None if it is missing or disabled."""
     return find_executable("fermion", FERMION_ENV, DEFAULT_LAUNCHER_PATHS, env)
 
 
 def find_draft(model_dir: Path | str) -> Path | None:
-    """Fichier du brouillon de `model_dir` (le plus recent d'abord), ou None : fermion tourne alors sans."""
+    """Draft file of `model_dir` (newest first), or None: fermion then runs without one."""
     drafter = Path(model_dir) / DRAFTER_DIR
     for name in DRAFTS:
         candidate = drafter / name
@@ -82,9 +85,9 @@ def resolve_target(
     launcher: Path | None = None,
     env: Mapping[str, str] | None = None,
 ) -> NeutrinoTarget | None:
-    """Rend un `NeutrinoTarget` si `model_dir` est un Neutrino-2, None si ce n'en est pas un.
+    """Return a `NeutrinoTarget` if `model_dir` is a Neutrino-2, None if it is not.
 
-    Leve EngineMissing si c'en est un mais que le lanceur `fermion` manque.
+    Raises EngineMissing if it is one but the `fermion` launcher is missing.
     """
     folder = Path(model_dir)
     if not is_neutrino(folder):
@@ -92,14 +95,14 @@ def resolve_target(
     exe = launcher if launcher is not None else find_launcher(env)
     if exe is None:
         raise EngineMissing(
-            "ce modèle est un Neutrino-2 : il exige le moteur fermion, introuvable sur ce Mac "
-            f"(installer avec `{INSTALL_HINT}`)"
+            "this model is a Neutrino-2: it requires the fermion engine, not found on this Mac "
+            f"(install with `{INSTALL_HINT}`)"
         )
     return NeutrinoTarget(launcher=exe, weights=folder / WEIGHTS, draft=find_draft(folder))
 
 
 def default_home(env: Mapping[str, str] | None = None) -> Path:
-    """Dossier d'etat de fermion, sous le dossier de l'application."""
+    """State folder for fermion, under the application folder."""
     environ = os.environ if env is None else env
     override = environ.get("ODYSSAI_ONE_HOME")
     base = Path(override).expanduser() if override else one_config.default_home()

@@ -6,20 +6,20 @@ import OneKit
 struct LegalTests {
     private let resources = URL(fileURLWithPath: "/Applications/Odyssai-one.app/Contents/Resources")
 
-    @Test("fichier de licences présent : son URL")
+    @Test("licenses file present: its URL")
     func licensesPresent() {
         let expected = resources.appendingPathComponent("THIRD-PARTY-LICENSES.txt")
         let url = Legal.licensesURL(resourceURL: resources, fileExists: { $0 == expected.path })
         #expect(url == expected)
     }
 
-    @Test("fichier de licences absent : nil")
+    @Test("licenses file absent: nil")
     func licensesAbsent() {
         let url = Legal.licensesURL(resourceURL: resources, fileExists: { _ in false })
         #expect(url == nil)
     }
 
-    @Test("resourceURL nil : nil, sans interroger le disque")
+    @Test("resourceURL nil: nil, without querying the disk")
     func nilResourceURL() {
         var asked = false
         let url = Legal.licensesURL(resourceURL: nil, fileExists: { _ in
@@ -30,7 +30,7 @@ struct LegalTests {
         #expect(asked == false)
     }
 
-    @Test("le dépôt source pointe sur Odyssai-one")
+    @Test("the source repository points to Odyssai-one")
     func sourceURL() {
         #expect(Legal.sourceURL.absoluteString == "https://github.com/Odyssai-eu/Odyssai-one")
     }

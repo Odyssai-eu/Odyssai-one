@@ -1,6 +1,6 @@
-"""Chat completions non streame : contrat HTTP sur un vrai Runner (faux runner, mode gen).
+"""Non-streaming chat completions: HTTP contract on a real Runner (fake runner, gen mode).
 
-Fixtures `runner`, `serve`, `base` : dans conftest.py.
+Fixtures `runner`, `serve`, `base`: in conftest.py.
 """
 
 import json
@@ -22,16 +22,16 @@ from one.config import Config
 
 MODEL_ID = "fake-model"
 TIMEOUT = 5
-MESSAGES = [{"role": "user", "content": "salut"}]
+MESSAGES = [{"role": "user", "content": "hello"}]
 
 
 def directive(**fields) -> str:
-    """session_id porteur de consignes pour le faux runner (voir sa docstring)."""
+    """session_id carrying directives for the fake runner (see its docstring)."""
     return "test:" + json.dumps(fields)
 
 
 def post(base: str, payload=None, raw: bytes | None = None):
-    """POST /v1/chat/completions en HTTP reel. Rend (statut, corps JSON)."""
+    """POST /v1/chat/completions over real HTTP. Returns (status, JSON body)."""
     data = raw if raw is not None else json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(
         base + "/v1/chat/completions",
@@ -48,7 +48,7 @@ def post(base: str, payload=None, raw: bytes | None = None):
 
 
 def last_done(runner) -> dict:
-    """Dernier evenement `done` recu du runner : son champ `echo` montre ce qui a ete transmis."""
+    """Last `done` event received from the runner: its `echo` field shows what was sent."""
     return next(e for e in reversed(runner.events) if e.get("event") == "done")
 
 
@@ -56,7 +56,7 @@ def body(**extra) -> dict:
     return {"model": "nom-quelconque", "messages": MESSAGES, **extra}
 
 
-# --- HTTP : reponses ---------------------------------------------------------------------
+# --- HTTP: responses ---------------------------------------------------------------------
 
 
 def test_text_response_shape(base):
@@ -82,7 +82,7 @@ def test_usage_counts(base):
 
 
 def test_tool_call_response(base):
-    calls = [{"id": "call_1", "type": "function", "function": {"name": "meteo", "arguments": "{}"}}]
+    calls = [{"id": "call_1", "type": "function", "function": {"name": "weather", "arguments": "{}"}}]
     status, payload = post(base, body(session_id=directive(n_tokens=0, echo_tool_calls=calls)))
     assert status == 200
     choice = payload["choices"][0]
@@ -128,11 +128,11 @@ def test_engine_refusal_in_a_stream_keeps_its_type_and_code():
     }
 
 
-# --- HTTP : transmission au runner (lue dans l'echo du done) -----------------------------
+# --- HTTP: forwarding to the runner (read in the done echo) -----------------------------
 
 
 def test_accepted_fields_reach_runner(base, runner):
-    tools = [{"type": "function", "function": {"name": "meteo"}}]
+    tools = [{"type": "function", "function": {"name": "weather"}}]
     sid = directive(echo_request=True)
     status, _ = post(
         base,
@@ -143,7 +143,7 @@ def test_accepted_fields_reach_runner(base, runner):
             top_p=0.8,
             top_k=64,
             min_p=0.05,
-            stop=["FIN"],
+            stop=["END"],
             session_id=sid,
             max_completion_tokens=9,
         ),
@@ -156,7 +156,7 @@ def test_accepted_fields_reach_runner(base, runner):
     assert echo["top_p"] == 0.8
     assert echo["top_k"] == 64
     assert echo["min_p"] == 0.05
-    assert echo["stop"] == ["FIN"]
+    assert echo["stop"] == ["END"]
     assert echo["session_id"] == sid
     assert echo["messages"] == MESSAGES
     assert echo["max_tokens"] == 9
@@ -173,7 +173,7 @@ def test_unknown_keys_and_model_do_not_reach_runner(base, runner):
     assert payload["model"] == MODEL_ID
 
 
-# --- HTTP : erreurs --------------------------------------------------------------------
+# --- HTTP: errors --------------------------------------------------------------------
 
 
 def test_no_runner_is_503(serve):
@@ -188,9 +188,9 @@ def test_no_runner_is_503(serve):
     [
         {"model": "x"},
         {"model": "x", "messages": []},
-        {"model": "x", "messages": "salut"},
+        {"model": "x", "messages": "hello"},
     ],
-    ids=["sans-messages", "messages-vide", "messages-pas-liste"],
+    ids=["without-messages", "messages-empty", "messages-not-list"],
 )
 def test_invalid_body_is_400(base, payload):
     status, result = post(base, payload)
@@ -204,7 +204,7 @@ def test_empty_body_is_400(base):
     assert result["error"]["type"] == "invalid_request_error"
 
 
-# --- Fonctions pures, sans serveur -------------------------------------------------------
+# --- Pure functions, no server ------------------------------------------------------------
 
 
 def test_build_request_id_and_messages():
@@ -233,7 +233,7 @@ def test_build_request_max_tokens_precedence():
 @pytest.mark.parametrize(
     "bad",
     [{}, {"messages": "x"}, {"messages": []}],
-    ids=["vide", "pas-liste", "liste-vide"],
+    ids=["empty", "not-list", "empty-list"],
 )
 def test_build_request_rejects_bad_body(bad):
     with pytest.raises(BadRequest):
@@ -255,7 +255,7 @@ def test_build_response_keeps_content_and_tool_calls_together():
 
 def test_build_response_without_terminal_raises():
     events = [{"event": "token", "id": "r", "text": "a"}]
-    with pytest.raises(RunnerFailure, match="pas rendu de fin"):
+    with pytest.raises(RunnerFailure, match="did not return an end"):
         build_response("chatcmpl-r", "m", iter(events), 1)
 
 
@@ -280,23 +280,23 @@ def test_build_response_default_usage_and_finish_reason():
     assert out["object"] == "chat.completion"
 
 
-# --- Reflexion : reasoning_content, HTTP sur le faux runner ------------------------------------
+# --- Reasoning: reasoning_content, HTTP against the fake runner ------------------------------
 
-THINK_MODEL = "qwen3-test"  # hors table : le modele ecrit lui-meme <think>
+THINK_MODEL = "qwen3-test"  # not in table: the model writes <think> itself
 
 
 @pytest.fixture
 def think_base(runner, serve):
-    """Serveur dont le modele est `qwen3-test` : les balises <think> sont separees."""
+    """Server whose model is `qwen3-test`: <think> tags are separated."""
     return serve(Engine(Config(), runner=runner, model_id=THINK_MODEL))
 
 
 def test_reasoning_is_separated_from_content(think_base):
-    texts = ["<think>", "rai", "sonnement</think>", "391"]
+    texts = ["<think>", "reaso", "ning</think>", "391"]
     status, payload = post(think_base, body(session_id=directive(token_texts=texts)))
     assert status == 200
     message = payload["choices"][0]["message"]
-    assert message == {"role": "assistant", "content": "391", "reasoning_content": "raisonnement"}
+    assert message == {"role": "assistant", "content": "391", "reasoning_content": "reasoning"}
 
 
 def test_reasoning_key_absent_when_there_is_none(think_base):
@@ -307,13 +307,13 @@ def test_reasoning_key_absent_when_there_is_none(think_base):
 
 
 def test_tool_call_with_only_reasoning_has_null_content(think_base):
-    calls = [{"id": "call_1", "type": "function", "function": {"name": "meteo", "arguments": "{}"}}]
-    sid = directive(token_texts=["<think>il faut la meteo</think>"], echo_tool_calls=calls)
+    calls = [{"id": "call_1", "type": "function", "function": {"name": "weather", "arguments": "{}"}}]
+    sid = directive(token_texts=["<think>need the weather</think>"], echo_tool_calls=calls)
     status, payload = post(think_base, body(session_id=sid))
     assert status == 200
     choice = payload["choices"][0]
     assert choice["message"]["content"] is None
-    assert choice["message"]["reasoning_content"] == "il faut la meteo"
+    assert choice["message"]["reasoning_content"] == "need the weather"
     assert choice["message"]["tool_calls"] == calls
     assert choice["finish_reason"] == "tool_calls"
 
@@ -353,8 +353,8 @@ def test_reasoning_effort_is_translated_for_the_model(serve, runner):
 
 @pytest.mark.parametrize(
     "extra",
-    [{"enable_thinking": "oui"}, {"thinking": 1}, {"reasoning_effort": 3}],
-    ids=["enable-thinking-texte", "thinking-entier", "effort-entier"],
+    [{"enable_thinking": "yes"}, {"thinking": 1}, {"reasoning_effort": 3}],
+    ids=["enable-thinking-text", "thinking-integer", "effort-integer"],
 )
 def test_wrong_type_thinking_fields_are_400(think_base, extra):
     status, payload = post(think_base, body(**extra))
@@ -364,14 +364,14 @@ def test_wrong_type_thinking_fields_are_400(think_base, extra):
 
 def test_build_response_separates_reasoning_with_splitter():
     events = [
-        {"event": "token", "id": "r", "text": "<think>rai"},
-        {"event": "token", "id": "r", "text": "sonnement</think>"},
-        {"event": "token", "id": "r", "text": "réponse"},
+        {"event": "token", "id": "r", "text": "<think>reaso"},
+        {"event": "token", "id": "r", "text": "ning</think>"},
+        {"event": "token", "id": "r", "text": "answer"},
         {"event": "done", "id": "r", "finish_reason": "stop", "ntoks": 3},
     ]
     out = build_response("chatcmpl-r", "m", events, 1, reasoning.Splitter(THINK_MODEL))
     message = out["choices"][0]["message"]
-    assert message == {"role": "assistant", "content": "réponse", "reasoning_content": "raisonnement"}
+    assert message == {"role": "assistant", "content": "answer", "reasoning_content": "reasoning"}
 
 
 def test_build_runner_request_mapping_and_alias():
@@ -385,7 +385,7 @@ def test_build_runner_request_mapping_and_alias():
     assert thinking_params(body()) == (None, None)
 
 
-# --- Alias de la reflexion et de l'effort : repli quand le champ canonique est absent ----------------
+# --- Reasoning and effort aliases: fallback when the canonical field is absent ----------------------
 
 
 @pytest.mark.parametrize(
@@ -439,19 +439,19 @@ def test_empty_canonical_effort_falls_back_to_alias(think_base, runner):
 @pytest.mark.parametrize(
     "extra",
     [{"reasoning": {"effort": 3}}, {"chat_template_kwargs": {"reasoning_effort": ["low"]}}],
-    ids=["reasoning-effort-entier", "ctk-reasoning-effort-liste"],
+    ids=["reasoning-effort-integer", "ctk-reasoning-effort-list"],
 )
 def test_wrong_type_effort_alias_is_400_like_canonical(think_base, extra):
     status, payload = post(think_base, body(**extra))
     assert status == 400
     assert payload["error"]["type"] == "invalid_request_error"
-    assert payload["error"]["message"] == "reasoning_effort : une chaine attendue"
+    assert payload["error"]["message"] == "reasoning_effort: a string is expected"
 
 
 def test_thinking_alias_with_wrong_type_is_ignored():
-    # Un alias mal type ne remplace pas le reglage par defaut : il n'est pas lu (comme OdyssAI-X).
+    # A wrongly typed alias does not replace the default setting: it is not read (like OdyssAI-X).
     assert (
-        build_runner_request(body(chat_template_kwargs={"enable_thinking": "oui"})).get("enable_thinking")
+        build_runner_request(body(chat_template_kwargs={"enable_thinking": "yes"})).get("enable_thinking")
         is None
     )
 
@@ -465,18 +465,18 @@ def test_thinking_params_see_the_alias_effort_and_thinking():
     )
 
 
-# --- images : modele vision et URI data: -----------------------------------------------------------
+# --- images: vision model and data: URI -------------------------------------------------------------
 
 IMAGE = "data:image/png;base64,iVBORw0KGgo="
 
 
 def image_messages(url: str = IMAGE) -> list:
-    content = [{"type": "text", "text": "Quelle couleur ?"}, {"type": "image_url", "image_url": {"url": url}}]
+    content = [{"type": "text", "text": "What color?"}, {"type": "image_url", "image_url": {"url": url}}]
     return [{"role": "user", "content": content}]
 
 
 def vision_base(runner, serve, vision: bool) -> str:
-    """Serveur sur le faux runner, avec ou sans modele vision (drapeau pose sur l'Engine)."""
+    """Server on the fake runner, with or without a vision model (flag set on the Engine)."""
     engine = Engine(Config(), runner=runner, model_id=MODEL_ID)
     engine.vision = vision
     return serve(engine)
@@ -487,7 +487,7 @@ def test_image_uris_reads_user_parts_in_order_and_leaves_messages_alone():
         {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,A"}}]},
         {"role": "assistant", "content": [{"type": "image_url", "image_url": "http://ignore.test/z.png"}]},
         {"role": "user", "content": [{"type": "input_image", "image_url": "data:image/jpeg;base64,B"}]},
-        {"role": "user", "content": "texte seul"},
+        {"role": "user", "content": "text only"},
     ]
     before = json.loads(json.dumps(messages))
     assert chat.image_uris(messages) == ["data:image/png;base64,A", "data:image/jpeg;base64,B"]
@@ -497,7 +497,7 @@ def test_image_uris_reads_user_parts_in_order_and_leaves_messages_alone():
 @pytest.mark.parametrize(
     "part",
     [
-        {"type": "image_url", "image_url": {"url": "https://exemple.test/a.png"}},
+        {"type": "image_url", "image_url": {"url": "https://example.test/a.png"}},
         {"type": "image_url", "image_url": "file:///tmp/a.png"},
         {"type": "image_url", "image_url": {}},
     ],
@@ -512,14 +512,14 @@ def test_image_on_text_only_model_is_400_and_nothing_reaches_the_runner(runner, 
     status, payload = post(base, body(messages=image_messages(), session_id=directive(n_tokens=1)))
     assert status == 400
     assert payload["error"]["type"] == "invalid_request_error"
-    assert payload["error"]["message"] == "ce modèle ne lit pas les images"
+    assert payload["error"]["message"] == "this model does not read images"
     assert not any(e.get("event") == "done" for e in runner.events)
 
 
 def test_http_image_url_is_400_even_on_a_vision_model(runner, serve):
     base = vision_base(runner, serve, True)
     status, payload = post(
-        base, body(messages=image_messages("http://exemple.test/a.png"), session_id=directive(n_tokens=1))
+        base, body(messages=image_messages("http://example.test/a.png"), session_id=directive(n_tokens=1))
     )
     assert status == 400
     assert "data:" in payload["error"]["message"]

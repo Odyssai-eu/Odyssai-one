@@ -1,8 +1,8 @@
-"""Telechargements : fichiers d'un modele dans models_dir, reprise, empreintes, disque, annulation, routes.
+"""Downloads: a model's files in models_dir, resume, fingerprints, disk, cancellation, routes.
 
-Un serveur HTTP de test sur 127.0.0.1 sert les fichiers (en memoire) ; le test regle ses reponses : reprise
-ou non, coupure apres N octets, lenteur, 404, compteur de requetes. Aucun test ne contacte Internet.
-Attentes par `wait` ou boucle bornee, jamais par un delai fixe. Timeout de 5 s sur chaque requete HTTP.
+A test HTTP server on 127.0.0.1 serves the files (in memory); the test sets its responses: resume
+or not, cut after N bytes, slowness, 404, request counter. No test contacts the Internet.
+Expectations via `wait` or a bounded loop, never via a fixed delay. 5 s timeout on each HTTP request.
 """
 
 import collections
@@ -28,25 +28,25 @@ TIMEOUT = 5
 GIB = 1024**3
 RAM = 16 * GIB
 CHUNK = 64 * 1024
-BIG = bytes(range(256)) * 400  # 102 400 octets
+BIG = bytes(range(256)) * 400  # 102 400 bytes
 SMALL = b'{"model_type": "qwen3"}'
-NESTED = b"vocabulaire " * 1000
-SAFE = b"poids" * 200  # model.safetensors : sans lui, le dossier n'est pas un modele local
-HUGE = bytes(range(256)) * 4096  # 1 Mio : assez long pour annuler en cours de route
+NESTED = b"vocabulary " * 1000
+SAFE = b"poids" * 200  # model.safetensors: without it, the folder is not a local model
+HUGE = bytes(range(256)) * 4096  # 1 MiB: long enough to cancel mid-way
 
 
-# --- serveur de test -------------------------------------------------------------------------
+# --- test server -------------------------------------------------------------------------
 
 
 class FileServer:
-    """Sert `files` (chemin -> octets). Le test regle les reponses avant chaque requete."""
+    """Serves `files` (path -> bytes). The test sets the responses before each request."""
 
     def __init__(self) -> None:
         self.files: dict[str, bytes] = {}
-        self.honor_range = True  # False : le serveur ignore `Range` et repond 200
-        self.delay_s = 0.0  # pause entre deux blocs envoyes (pour l'annulation)
+        self.honor_range = True  # False: the server ignores `Range` and responds 200
+        self.delay_s = 0.0  # pause between two sent blocks (for cancellation)
         self.block = 4096
-        self.cuts: dict[str, int] = {}  # chemin -> nombre d'octets envoyes avant coupure (une fois)
+        self.cuts: dict[str, int] = {}  # path -> number of bytes sent before cut (once)
         self.hits: collections.Counter = collections.Counter()
         self.ranges: list[tuple[str, str | None]] = []
         self._lock = threading.Lock()
@@ -122,9 +122,9 @@ def srv():
 
 
 def make_entry(base: str, model_id: str, files: dict[str, bytes], corrupt: set[str] = frozenset()) -> dict:
-    """Entree de modele de source `url`. Les tailles et empreintes viennent des octets servis.
+    """Model entry for source `url`. Sizes and fingerprints come from the served bytes.
 
-    `corrupt` : chemins dont l'empreinte annoncee est fausse (le contenu servi reste le bon).
+    `corrupt`: paths whose announced fingerprint is wrong (the served content is still correct).
     """
     entries = []
     for path, data in files.items():
@@ -150,7 +150,7 @@ def sha256_file_bytes(data: bytes) -> str:
 
 
 def wait_state(downloads: Downloads, model_id: str, wanted: str, timeout: float = TIMEOUT) -> dict:
-    """Attend (borne) que l'etat de `model_id` soit `wanted`. Rend l'etat."""
+    """Wait (bounded) until the state of `model_id` is `wanted`. Returns the state."""
     deadline = time.monotonic() + timeout
     while True:
         state = next(s for s in downloads.list() if s["id"] == model_id)
@@ -166,7 +166,7 @@ def downloads_dir(tmp_path) -> Path:
 
 @pytest.fixture
 def make_downloads(downloads_dir):
-    """Fabrique de `Downloads` ; tous sont arretes proprement a la fin du test."""
+    """Factory for `Downloads`; all are shut down cleanly at the end of the test."""
     made = []
 
     def build(**kwargs) -> Downloads:
@@ -186,19 +186,19 @@ def make_downloads(downloads_dir):
 
 
 def test_file_url_for_a_url_source_joins_base_and_path():
-    entry = {"source": {"type": "url", "base_url": "https://exemple.org/m/"}}
-    assert file_url(entry, "config.json") == "https://exemple.org/m/config.json"
+    entry = {"source": {"type": "url", "base_url": "https://example.org/m/"}}
+    assert file_url(entry, "config.json") == "https://example.org/m/config.json"
 
 
-@pytest.mark.parametrize("source", [{"type": "hf", "repo": "acme/modele", "revision": "main"}, {}])
+@pytest.mark.parametrize("source", [{"type": "hf", "repo": "acme/model", "revision": "main"}, {}])
 def test_file_url_refuses_any_source_but_url(source):
-    with pytest.raises(ValueError, match="source non prise en charge"):
+    with pytest.raises(ValueError, match="unsupported source"):
         file_url({"source": source}, "config.json")
 
 
 def test_file_url_encodes_each_segment_of_the_path():
-    entry = {"source": {"type": "url", "base_url": "https://exemple.org/m"}}
-    assert file_url(entry, "sous dossier/a b.json") == "https://exemple.org/m/sous%20dossier/a%20b.json"
+    entry = {"source": {"type": "url", "base_url": "https://example.org/m"}}
+    assert file_url(entry, "sub folder/a b.json") == "https://example.org/m/sub%20folder/a%20b.json"
     assert quote("a b") == "a%20b"
 
 
@@ -208,7 +208,7 @@ def test_sha256_file_reads_blocks(tmp_path):
     assert sha256_file(target) == sha256_file_bytes(BIG)
 
 
-# --- telechargement complet ------------------------------------------------------------------
+# --- full download ---------------------------------------------------------------------------
 
 
 def test_full_download_of_three_files_including_a_subfolder(srv, make_downloads, downloads_dir):
@@ -241,15 +241,15 @@ def test_full_download_of_three_files_including_a_subfolder(srv, make_downloads,
 
 def test_two_segment_id_creates_the_editor_folder(srv, make_downloads, downloads_dir):
     srv.files["config.json"] = SMALL
-    entry = make_entry(srv.base, "editeur/modele", {"config.json": SMALL})
+    entry = make_entry(srv.base, "publisher/model", {"config.json": SMALL})
     downloads = make_downloads()
     downloads.start(entry)
     assert downloads.wait(TIMEOUT)
-    assert wait_state(downloads, "editeur/modele", "done")["state"] == "done"
-    assert (downloads_dir / "editeur" / "modele" / "config.json").read_bytes() == SMALL
+    assert wait_state(downloads, "publisher/model", "done")["state"] == "done"
+    assert (downloads_dir / "publisher" / "model" / "config.json").read_bytes() == SMALL
 
 
-# --- reprise -------------------------------------------------------------------------------
+# --- resume ---------------------------------------------------------------------------------
 
 
 def test_resume_after_a_cut_asks_for_the_missing_bytes_only(srv, make_downloads, downloads_dir):
@@ -273,7 +273,7 @@ def test_resume_after_a_cut_asks_for_the_missing_bytes_only(srv, make_downloads,
     assert wait_state(downloads, "acme/Coupe", "done")["state"] == "done"
     assert (downloads_dir / "acme" / "Coupe" / "model.safetensors").read_bytes() == BIG
     assert ("model.safetensors", "bytes=40960-") in srv.ranges
-    assert srv.hits["config.json"] == 1, "un fichier complet ne doit pas etre redemande"
+    assert srv.hits["config.json"] == 1, "a complete file must not be requested again"
 
 
 def test_server_ignoring_range_gives_the_exact_file_without_doubling(srv, make_downloads, downloads_dir):
@@ -344,7 +344,7 @@ def test_file_larger_than_declared_in_partial_restarts_from_zero(srv, make_downl
     entry = make_entry(srv.base, "acme/Trop", {"config.json": SMALL})
     partial = downloads_dir / "acme" / "Trop.partial"
     partial.mkdir(parents=True)
-    (partial / "config.json").write_bytes(SMALL + b"en trop")
+    (partial / "config.json").write_bytes(SMALL + b"extra")
     downloads = make_downloads()
 
     downloads.start(entry)
@@ -388,15 +388,14 @@ def test_bytes_already_downloaded_are_not_counted_again(srv, make_downloads, dow
     partial = downloads_dir / "acme" / "Deja.partial"
     partial.mkdir(parents=True)
     (partial / "config.json").write_bytes(SMALL)
-    # Il reste BIG octets a telecharger : la marge seule doit suffire quand le reste est compte.
+    # BIG bytes remain to download: the margin alone must suffice when the rest is counted.
     free = len(BIG) + 2 * GIB
     downloads = make_downloads(free_bytes=lambda path: free)
     downloads.start(entry)
     assert downloads.wait(TIMEOUT)
     assert wait_state(downloads, "acme/Deja", "done")["state"] == "done"
 
-
-# --- annulation, concurrence -----------------------------------------------------------------
+    # --- cancellation, concurrency -----------------------------------------------------------
 
 
 def test_cancel_during_a_slow_download_keeps_the_partial_then_resumes(srv, make_downloads, downloads_dir):
@@ -432,7 +431,7 @@ def test_second_start_while_running_is_busy_and_a_new_start_works_after(srv, mak
     files = {"model.safetensors": HUGE}
     srv.files.update(files)
     srv.delay_s, srv.block = 0.02, 16384
-    entry = make_entry(srv.base, "acme/Occupe", files)
+    entry = make_entry(srv.base, "acme/Busy", files)
     other = make_entry(srv.base, "acme/Autre", {"config.json": SMALL})
     srv.files["config.json"] = SMALL
     downloads = make_downloads()
@@ -440,7 +439,7 @@ def test_second_start_while_running_is_busy_and_a_new_start_works_after(srv, mak
     downloads.start(entry)
     with pytest.raises(DownloadBusy):
         downloads.start(other)
-    downloads.cancel("acme/Occupe")
+    downloads.cancel("acme/Busy")
     assert downloads.wait(TIMEOUT)
 
     srv.delay_s, srv.block = 0, 4096
@@ -451,8 +450,8 @@ def test_second_start_while_running_is_busy_and_a_new_start_works_after(srv, mak
 
 def test_list_keeps_one_state_per_id_most_recent_last(srv, make_downloads):
     srv.files["config.json"] = SMALL
-    first = make_entry(srv.base, "acme/Un", {"config.json": SMALL})
-    second = make_entry(srv.base, "acme/Deux", {"config.json": SMALL})
+    first = make_entry(srv.base, "acme/One", {"config.json": SMALL})
+    second = make_entry(srv.base, "acme/Two", {"config.json": SMALL})
     downloads = make_downloads()
     downloads.start(first)
     assert downloads.wait(TIMEOUT)
@@ -460,10 +459,10 @@ def test_list_keeps_one_state_per_id_most_recent_last(srv, make_downloads):
     assert downloads.wait(TIMEOUT)
     downloads.start(first)
     assert downloads.wait(TIMEOUT)
-    assert [state["id"] for state in downloads.list()] == ["acme/Deux", "acme/Un"]
+    assert [state["id"] for state in downloads.list()] == ["acme/Two", "acme/One"]
 
 
-# --- erreurs ---------------------------------------------------------------------------------
+# --- errors -----------------------------------------------------------------------------------
 
 
 def test_missing_file_on_the_server_is_an_error_naming_the_file(srv, make_downloads, downloads_dir):
@@ -481,11 +480,11 @@ def test_missing_file_on_the_server_is_an_error_naming_the_file(srv, make_downlo
 def test_non_https_non_local_url_is_an_error_without_any_request(make_downloads, monkeypatch, tmp_path):
     calls: list = []
     monkeypatch.setattr(download_mod.urllib.request, "urlopen", lambda *a, **k: calls.append(a))
-    entry = make_entry("http://exemple.invalid/m", "acme/Nu", {"config.json": SMALL})
+    entry = make_entry("http://example.invalid/m", "acme/Naked", {"config.json": SMALL})
     downloads = make_downloads()
     downloads.start(entry)
     assert downloads.wait(TIMEOUT)
-    state = wait_state(downloads, "acme/Nu", "error")
+    state = wait_state(downloads, "acme/Naked", "error")
     assert "config.json" in state["error"]
     assert calls == []
 
@@ -508,7 +507,7 @@ def call(base: str, method: str, path: str, payload=None) -> tuple[int, dict]:
 
 @pytest.fixture
 def api(serve, tmp_path):
-    """Serveur de l'app. Son dossier de modeles est `tmp_path/models`. Rend (base, models_dir, engine)."""
+    """App server. Its models folder is `tmp_path/models`. Returns (base, models_dir, engine)."""
     models_dir = tmp_path / "models"
     engine = Engine(Config(models_dir=models_dir), ram_bytes=lambda: RAM)
     base = serve(engine)
@@ -544,11 +543,11 @@ def test_set_models_dir_refuses_while_busy_then_the_next_download_goes_to_the_ne
     downloads = make_downloads()
     downloads.start(make_entry(f"{srv.base}/acme/Gros", "acme/Gros", {"model.safetensors": HUGE}))
     with pytest.raises(DownloadBusy):
-        downloads.set_models_dir(tmp_path / "autre")
-    assert downloads.models_dir != tmp_path / "autre"
+        downloads.set_models_dir(tmp_path / "other")
+    assert downloads.models_dir != tmp_path / "other"
     assert downloads.cancel("acme/Gros")
     assert downloads.wait(TIMEOUT)
-    new = tmp_path / "autre"
+    new = tmp_path / "other"
     downloads.set_models_dir(new)
     assert downloads.models_dir == new
     downloads.start(make_entry(f"{srv.base}/acme/Petit", "acme/Petit", {"config.json": SMALL}))
@@ -556,11 +555,11 @@ def test_set_models_dir_refuses_while_busy_then_the_next_download_goes_to_the_ne
     assert (new / "acme" / "Petit" / "config.json").read_bytes() == SMALL
 
 
-# --- verification dans le thread : `start` rend la main, etat `verifying` --------------------------
+# --- verification in the thread: `start` returns immediately, state `verifying` --------------------
 
 
 def recording(calls: list[str], gate: threading.Event | None = None):
-    """Hacheur injecte : note chaque appel dans `calls`. Avec `gate`, attend qu'elle soit posee (bornee)."""
+    """Injected hasher: records each call in `calls`. With `gate`, waits until it is set (bounded)."""
 
     def hash_file(path: Path) -> str:
         calls.append(path.name)
@@ -589,10 +588,10 @@ def test_resume_hashing_runs_in_the_thread_start_returns_at_once(srv, make_downl
     initial = downloads.start(entry)
     assert time.monotonic() - began < 0.5
     assert initial["state"] == "verifying"
-    assert state_of(downloads, "acme/Lent2") == "verifying"  # le hachage reste bloque
+    assert state_of(downloads, "acme/Lent2") == "verifying"  # hashing stays blocked
     assert srv.hits["model.safetensors"] == 0
 
-    srv.delay_s, srv.block = 0.02, 16384  # assez lent pour observer `running`
+    srv.delay_s, srv.block = 0.02, 16384  # slow enough to observe `running`
     gate.set()
     assert wait_state(downloads, "acme/Lent2", "running")["state"] == "running"
     assert downloads.wait(TIMEOUT)
@@ -640,7 +639,7 @@ def test_corrupt_complete_file_is_found_by_the_thread_and_downloaded_again(
     assert downloads.wait(TIMEOUT)
     assert wait_state(downloads, "acme/Corrompu2", "done")["state"] == "done"
     assert srv.hits["config.json"] == 1
-    assert calls == ["config.json", "config.json"]  # verification (fausse), puis apres telechargement
+    assert calls == ["config.json", "config.json"]  # verification (false), then after download
     assert (downloads_dir / "acme" / "Corrompu2" / "config.json").read_bytes() == SMALL
 
 
@@ -652,7 +651,7 @@ def test_not_enough_disk_is_raised_by_start_without_hashing(srv, make_downloads,
     partial.mkdir(parents=True)
     (partial / "config.json").write_bytes(SMALL)
     calls: list[str] = []
-    # Ce qui est deja present (config.json) n'est pas recompte : seul le reste compte, plus la marge.
+    # What is already present (config.json) is not counted again: only the rest counts, plus the margin.
     needed = len(BIG) + 2 * GIB
     downloads = make_downloads(free_bytes=lambda path: needed - 1, hasher=recording(calls))
 
@@ -683,7 +682,7 @@ def test_file_larger_than_declared_counts_for_zero_in_the_disk_check(srv, make_d
     entry = make_entry(srv.base, "acme/Trop2", {"config.json": SMALL})
     partial = downloads_dir / "acme" / "Trop2.partial"
     partial.mkdir(parents=True)
-    (partial / "config.json").write_bytes(SMALL + b"en trop")
+    (partial / "config.json").write_bytes(SMALL + b"extra")
     needed = len(SMALL) + 2 * GIB
     downloads = make_downloads(free_bytes=lambda path: needed - 1)
 
@@ -706,7 +705,7 @@ def test_cancel_during_verifying_keeps_the_partial_then_resume_is_done(srv, make
     downloads.start(entry)
     assert state_of(downloads, "acme/Annule") == "verifying"
     assert downloads.cancel("acme/Annule") is True
-    gate.set()  # le hachage en cours finit ; la boucle lit l'annulation avant le fichier suivant
+    gate.set()  # the in-progress hashing finishes; the loop reads the cancellation before the next file
     assert downloads.wait(TIMEOUT)
     assert wait_state(downloads, "acme/Annule", "cancelled")["state"] == "cancelled"
     assert (partial / "config.json").read_bytes() == SMALL

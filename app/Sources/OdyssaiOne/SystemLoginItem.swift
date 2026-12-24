@@ -1,8 +1,8 @@
 import OneKit
 import ServiceManagement
 
-/// Lancement au démarrage du Mac, via `SMAppService.mainApp`. Hors bundle (binaire de build), le système ne
-/// peut rien enregistrer : le statut est `unavailable` et l'enregistrement lève `LoginItemError.outsideApp`.
+/// Launch at Mac startup, via `SMAppService.mainApp`. Outside a bundle (build binary), the system cannot
+/// register anything: the status is `unavailable` and registration throws `LoginItemError.outsideApp`.
 struct SystemLoginItem: LoginItem {
     func status() -> LoginItemStatus {
         guard Bundle.main.bundleIdentifier != nil else {

@@ -1,11 +1,11 @@
 import OneKit
 import SwiftUI
 
-/// Valeurs de l'onglet Modèles : liste, recherche, dossier et invite en cours. Aucun objet observable.
+/// Values for the Models tab: list, search, folder and current prompt. No observable object.
 public struct ModelsPanel: Equatable {
     public var rows: [ModelRow]
     public var search: String
-    /// Dossier des modèles ; nil tant que le moteur ne l'a pas rendu.
+    /// Models folder; nil until the engine has returned it.
     public var modelsDir: String?
     public var isUnreachable: Bool
     public var prompt: Prompt?
@@ -25,43 +25,43 @@ public struct ModelsPanel: Equatable {
     }
 }
 
-/// Fenêtre « Odyssai-one » : tableau de bord complet, barre laterale et quatre onglets.
-/// Vue pure : elle reçoit des valeurs et des fermetures, comme `MenuView`, et ne lit aucun objet observable.
+/// "Odyssai-one" window: full dashboard, sidebar and four tabs.
+/// Pure view: it receives values and closures, like `MenuView`, and reads no observable object.
 public struct DashboardWindowView: View {
-    /// Couleur d'accent de la fenêtre : le bleu de l'icône.
+    /// Window accent color: the blue of the icon.
     static let accent = Color(red: 89 / 255, green: 196 / 255, blue: 230 / 255)
 
     public var engine: EngineState
     public var dashboard: Dashboard?
     public var events: [ActivityEvent]
     public var version: String
-    /// Icône de l'app, en tête de la barre laterale.
+    /// App icon, at the top of the sidebar.
     public var appIcon: Image?
-    /// Dernière commande échouée, ou échec du passage en replica.
+    /// Last failed command, or failure to switch to replica.
     public var commandError: String?
-    /// Une commande ou un changement de mode est en cours.
+    /// A command or mode change is in progress.
     public var busy: Bool
     public var models: ModelsPanel
-    /// Bloc « Grappe » ; présent seulement quand le serveur est en mode replica.
+    /// "Cluster" block; present only when the server is in replica mode.
     public var replica: ReplicaPanel?
-    /// Valeurs des réglages ; nil tant que le store n'existe pas.
+    /// Settings values; nil until the store exists.
     public var settings: SettingsPanel?
-    /// Clé d'API affichée en clair à l'ouverture (captures).
+    /// API key shown in clear on open (screenshots).
     public var settingsRevealed: Bool
-    /// Champ « Coller… » ouvert à l'ouverture (captures).
+    /// "Paste…" field opened on open (screenshots).
     public var settingsPasteOpened: Bool
-    /// Le fichier THIRD-PARTY-LICENSES.txt existe dans l'app installée.
+    /// The THIRD-PARTY-LICENSES.txt file exists in the installed app.
     public var licensesAvailable: Bool
-    /// Choix de langue (« Système », « Français », « English ») affiché dans les réglages.
+    /// Language choice ("System", "Français", "English") shown in settings.
     public var language: Language
     public var onLanguage: (Language) -> Void
 
     public var onCommand: (Command) -> Void
-    /// Décharge le modèle d'embeddings (carte « Embeddings » de la vue d'ensemble).
+    /// Unloads the embeddings model ("Embeddings" card of the overview).
     public var onUnloadEmbeddings: () -> Void
     public var onMode: (String) -> Void
     public var onRestart: () -> Void
-    /// Confirmée dans l'alerte de passage en mode replica : appelle la séquence de bascule.
+    /// Confirmed in the alert for switching to replica mode: calls the switch sequence.
     public var onEnterReplica: () -> Void
     public var onRole: (String) -> Void
     public var onNewPairingCode: () -> Void
@@ -69,9 +69,9 @@ public struct DashboardWindowView: View {
     public var onLeave: () -> Void
     public var onLaunchAtLogin: (Bool) -> Void
     public var onAutoload: (Bool) -> Void
-    /// Lot continu (« Lot continu » dans les réglages).
+    /// Continuous batching ("Continuous batching" in settings).
     public var onBatch: (Bool) -> Void
-    /// « Choisir… » à côté du dossier des modèles.
+    /// "Choose…" next to the models folder.
     public var onChooseModelsDir: () -> Void
     public var onPublish: (Bool) -> Void
     public var onRenewKey: () -> Void
@@ -86,7 +86,7 @@ public struct DashboardWindowView: View {
     public var onConfirmPrompt: () -> Void
     public var onDismissPrompt: () -> Void
 
-    /// Onglet affiché ; choisi dans la barre laterale.
+    /// Displayed tab; chosen in the sidebar.
     @State private var section: DashboardSection
     @State private var confirmReplica = false
 
@@ -185,7 +185,7 @@ public struct DashboardWindowView: View {
         }
         .tint(Self.accent)
         .frame(minWidth: 820, minHeight: 560)
-        // Les textes sont lus à la construction : un changement de langue recrée la vue, sans perdre l'onglet.
+        // Texts are read at construction: a language change recreates the view without losing the tab.
         .id(language)
         .alert(Copy.replicaModeTitle, isPresented: $confirmReplica) {
             Button(Copy.cancel, role: .cancel) {}
@@ -195,14 +195,14 @@ public struct DashboardWindowView: View {
         }
     }
 
-    // MARK: - Valeurs dérivées
+    // MARK: - Derived values
 
-    /// Valeurs affichées ; sans tableau de bord (processus arrêté), tout vaut « — ».
+    /// Displayed values; without a dashboard (process stopped), everything is "—".
     private var metrics: Dashboard {
         dashboard ?? Dashboard(state: nil, memory: nil)
     }
 
-    /// Pastille et libellé : ceux du tableau de bord quand il est présent, sinon ceux du processus.
+    /// Dot and label: those of the dashboard when present, otherwise those of the process.
     private var status: (text: String, tint: Color) {
         if let dashboard {
             return (dashboard.statusText, dashboard.health.tint)
@@ -210,7 +210,7 @@ public struct DashboardWindowView: View {
         return (engine.label, engine.tint)
     }
 
-    /// Le passage en replica ouvre d'abord la confirmation ; les autres modes changent tout de suite.
+    /// Switching to replica first opens the confirmation; the other modes change immediately.
     private func requestMode(_ mode: String) {
         if mode == "replica" {
             confirmReplica = true
@@ -219,7 +219,7 @@ public struct DashboardWindowView: View {
         }
     }
 
-    // MARK: - Barre laterale
+    // MARK: - Sidebar
 
     private var sidebar: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -281,7 +281,7 @@ public struct DashboardWindowView: View {
         )
     }
 
-    // MARK: - Détail
+    // MARK: - Detail
 
     @ViewBuilder
     private var detail: some View {
@@ -303,7 +303,7 @@ public struct DashboardWindowView: View {
         }
     }
 
-    /// Page défilante : titre de l'onglet, contenu aligné en haut à gauche, largeur plafonnée à 760 points.
+    /// Scrolling page: tab title, content aligned top-left, width capped at 760 points.
     private func page<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 16) {
@@ -317,7 +317,7 @@ public struct DashboardWindowView: View {
         }
     }
 
-    /// Onglet Modèles : pas de défilement externe, la liste remplit la zone.
+    /// Models tab: no outer scrolling, the list fills the area.
     private var modelsPage: some View {
         VStack(alignment: .leading, spacing: 16) {
             Text(DashboardSection.models.title)
@@ -340,7 +340,7 @@ public struct DashboardWindowView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    // MARK: - Vue d'ensemble
+    // MARK: - Overview
 
     private var overview: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -375,7 +375,7 @@ public struct DashboardWindowView: View {
         }
     }
 
-    /// Carte d'état : pastille et libellé, modèle, erreur ; le sélecteur de mode à droite.
+    /// State card: dot and label, model, error; the mode selector on the right.
     private var stateCard: some View {
         Card {
             HStack(alignment: .center, spacing: 16) {
@@ -398,6 +398,9 @@ public struct DashboardWindowView: View {
                             Text(draft)
                                 .font(.caption.bold())
                                 .foregroundStyle(.green)
+                        }
+                        if let attribution = metrics.attributionText {
+                            AttributionText(attribution)
                         }
                         if let errorText = metrics.errorText {
                             errorLine(errorText)
@@ -433,7 +436,7 @@ public struct DashboardWindowView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    // MARK: - Grappe
+    // MARK: - Cluster
 
     @ViewBuilder
     private var cluster: some View {
@@ -467,7 +470,7 @@ public struct DashboardWindowView: View {
         }
     }
 
-    // MARK: - Réglages
+    // MARK: - Settings
 
     @ViewBuilder
     private var settingsContent: some View {
@@ -475,7 +478,7 @@ public struct DashboardWindowView: View {
             Card {
                 SettingsSection(
                     panel: settings,
-                    // Le bandeau de la grappe vit sur un autre onglet : celui-ci s'affiche toujours.
+                    // The cluster banner lives on another tab: this one is always shown.
                     showRestart: settings.needsRestart,
                     revealed: settingsRevealed,
                     pasteOpened: settingsPasteOpened,

@@ -1,27 +1,27 @@
 import Foundation
 import Observation
 
-/// État de la grappe, tenu par l'app : rôle, appairage, replicas (master), masters découverts (replica
-/// non appairé), synchronisation en cours (replica appairé). Le sondage ne tourne qu'en mode replica :
-/// dès qu'une lecture montre un autre mode, la boucle s'arrête d'elle-même.
+/// Cluster state, held by the app: role, pairing, replicas (master), discovered masters (unpaired
+/// replica), sync in progress (paired replica). Polling only runs in replica mode:
+/// as soon as a read shows another mode, the loop stops by itself.
 @MainActor
 @Observable
 public final class ReplicaStore {
-    /// `master` ou `replica`, tel que le serveur le rapporte.
+    /// `master` or `replica`, as reported by the server.
     public private(set) var role = ""
-    /// Étiquette de la grappe ; chaîne vide si non appairé.
+    /// Cluster label; empty string if not paired.
     public private(set) var cluster = ""
-    /// Replicas vus par le master.
+    /// Replicas seen by the master.
     public private(set) var rows: [ReplicaRow] = []
-    /// Masters découverts par un replica non appairé.
+    /// Masters discovered by an unpaired replica.
     public private(set) var masters: [Peer] = []
-    /// Dernier code d'appairage émis par le master.
+    /// Last pairing code issued by the master.
     public private(set) var pairing: PairingCode?
-    /// Résumé du transfert en cours d'un replica appairé, sinon nil.
+    /// Summary of the transfer in progress for a paired replica, otherwise nil.
     public private(set) var syncText: String?
-    /// Message de la dernière action échouée ; effacé après `errorDuration`.
+    /// Message of the last failed action; cleared after `errorDuration`.
     public private(set) var lastError: String?
-    /// Le serveur a un changement de configuration en attente d'un redémarrage.
+    /// The server has a configuration change pending a restart.
     public private(set) var needsRestart = false
 
     @ObservationIgnored private let client: EngineClient
@@ -37,9 +37,9 @@ public final class ReplicaStore {
         self.errorDuration = errorDuration
     }
 
-    // MARK: - Sondage
+    // MARK: - Polling
 
-    /// Lance le sondage. Sans effet si déjà lancé.
+    /// Starts polling. No effect if already started.
     public func start() {
         guard loopID == nil else {
             return
@@ -67,7 +67,7 @@ public final class ReplicaStore {
         loopID = nil
     }
 
-    /// Relit l'état de la grappe tout de suite (après une action).
+    /// Re-reads the cluster state right away (after an action).
     public func refresh() async {
         _ = await poll()
     }
@@ -79,8 +79,8 @@ public final class ReplicaStore {
         }
     }
 
-    /// Une lecture complète. Rend `false` quand le serveur n'est pas en mode replica (la boucle s'arrête).
-    /// Un serveur injoignable ne fait qu'ignorer ce tour : la boucle réessaie.
+    /// A full read. Returns `false` when the server is not in replica mode (the loop stops).
+    /// An unreachable server just skips this round: the loop retries.
     private func poll() async -> Bool {
         let state: ServerState
         do {
@@ -120,7 +120,7 @@ public final class ReplicaStore {
         return true
     }
 
-    /// Transfert actif d'après `/admin/downloads` : « Synchronisation 42 % », « Vérification… », ou nil.
+    /// Active transfer from `/admin/downloads`: "Syncing 42%", "Verifying…", or nil.
     private func syncSummary() async -> String? {
         guard let page = try? await get(DownloadsPage.self, "/admin/downloads"),
               let active = page.downloads.first(where: { $0.state == "running" || $0.state == "verifying" }) else {
@@ -138,7 +138,7 @@ public final class ReplicaStore {
 
     // MARK: - Actions
 
-    /// Passe en master ou en replica.
+    /// Switches to master or replica.
     public func setRole(_ role: String) async {
         do {
             let result = try await decodePost(RoleResult.self, "/admin/role", body: ["role": role])
@@ -149,7 +149,7 @@ public final class ReplicaStore {
         await refresh()
     }
 
-    /// Demande un code d'appairage au master.
+    /// Requests a pairing code from the master.
     public func newPairingCode() async {
         do {
             pairing = try await decodePost(PairingCode.self, "/admin/cluster/pairing-code", body: [:])
@@ -158,7 +158,7 @@ public final class ReplicaStore {
         }
     }
 
-    /// Rejoint la grappe du master avec le code. Un code qui n'a pas huit chiffres est refusé sans requête.
+    /// Joins the master's cluster with the code. A code that is not eight digits is rejected without a request.
     public func join(master: Peer, code: String) async {
         guard let normalized = PairingFormat.normalize(code) else {
             showMessage(Copy.codeDigits)
@@ -175,7 +175,7 @@ public final class ReplicaStore {
         await refresh()
     }
 
-    /// Quitte la grappe.
+    /// Leaves the cluster.
     public func leave() async {
         do {
             _ = try await client.post("/admin/cluster/leave", body: [:])
@@ -195,7 +195,7 @@ public final class ReplicaStore {
         try JSONDecoder().decode(T.self, from: try await client.post(path, body: body))
     }
 
-    // MARK: - Erreurs
+    // MARK: - Errors
 
     private func show(_ error: Error) {
         showMessage(CommandCenter.message(for: error))

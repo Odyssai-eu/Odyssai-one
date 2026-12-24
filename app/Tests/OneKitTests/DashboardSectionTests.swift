@@ -1,14 +1,14 @@
 import Testing
 import OneKit
 
-@Suite("DashboardSection : onglets du tableau de bord")
+@Suite("DashboardSection: dashboard tabs")
 struct DashboardSectionTests {
-    @Test("ordre des onglets dans la barre laterale")
+    @Test("order of tabs in the sidebar")
     func order() {
         #expect(DashboardSection.allCases == [.overview, .models, .cluster, .settings])
     }
 
-    @Test("titres et symboles de chaque onglet", arguments: [
+    @Test("titles and symbols of each tab", arguments: [
         (DashboardSection.overview, "Vue d'ensemble", "gauge.with.dots.needle.67percent"),
         (DashboardSection.models, "Modèles", "square.stack.3d.up"),
         (DashboardSection.cluster, "Grappe", "point.3.connected.trianglepath.dotted"),
@@ -19,7 +19,7 @@ struct DashboardSectionTests {
         #expect(section.symbol == symbol)
     }
 
-    @Test("identifiant stable : la valeur brute")
+    @Test("stable identifier: the raw value")
     func identifier() {
         #expect(DashboardSection.cluster.id == "cluster")
     }

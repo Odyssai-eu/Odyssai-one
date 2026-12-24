@@ -1,7 +1,7 @@
-"""Separation de la reflexion (`reasoning_content`) et de la reponse (`content`) dans le flux du runner.
+"""Separation of reasoning (`reasoning_content`) and answer (`content`) in the runner stream.
 
-Seul module de `engine/one/` qui importe `vendor.think`. Aucune table de balises ni nom de modele ici :
-tout vient de `vendor.think`, en reproduisant exactement la construction d'etat d'OdyssAI-X.
+The only module in `engine/one/` that imports `vendor.think`. No tag table or model name here:
+everything comes from `vendor.think`, reproducing exactly OdyssAI-X's state construction.
 """
 
 from __future__ import annotations
@@ -10,10 +10,10 @@ from vendor import think
 
 
 class Splitter:
-    """Etat d'une generation : `feed` rend (reasoning, content) pour chaque texte, `flush` le reliquat.
+    """State of a generation: `feed` returns (reasoning, content) for each text, `flush` the remainder.
 
-    Le decoupage tourne toujours, meme quand le filtre n'est pas actif : un modele qui ecrit lui-meme
-    `<think>` est separe aussi.
+    Splitting always runs, even when the filter is not active: a model that writes
+    `<think>` itself is separated too.
     """
 
     def __init__(
@@ -41,32 +41,32 @@ class Splitter:
 
 
 def resolve_thinking(model: str | None, enable_thinking: bool | None) -> bool | None:
-    """`enable_thinking` effectif pour ce modele : la valeur demandee, sinon le defaut que le gabarit du
-    modele applique reellement quand rien n'est demande (None : le gabarit decide)."""
+    """Effective `enable_thinking` for this model: the requested value, otherwise the default that the
+    model template actually applies when nothing is requested (None: the template decides)."""
     return think._resolve_enable_thinking(model, enable_thinking)
 
 
 def map_effort(model: str | None, effort: str | None, enable_thinking: bool | None = None):
-    """Traduit l'effort demande dans le vocabulaire du modele. Valeur vide : None.
+    """Translates the requested effort into the model's vocabulary. Empty value: None.
 
-    `enable_thinking` : la reflexion effective ; un effort qui la contredit n'est pas envoye aux modeles
-    dont le gabarit refuse la contradiction."""
+    `enable_thinking`: the effective reasoning; an effort that contradicts it is not sent to models
+    whose template refuses the contradiction."""
     if effort is None or effort == "":
         return None
     return think._effort_for_thinking(model, enable_thinking, think._map_reasoning_effort(model, effort))
 
 
 def thinking_from_aliases(body: dict) -> bool | None:
-    """Reflexion demandee sous une autre forme (`chat_template_kwargs`, `thinking` booleen ou objet).
+    """Reasoning requested in another form (`chat_template_kwargs`, `thinking` boolean or object).
 
-    None : absent.
+    None: absent.
     """
     return think._thinking_from_aliases(body)
 
 
 def effort_from_aliases(body: dict):
-    """Effort demande sous une autre forme (`reasoning.effort`, `chat_template_kwargs.reasoning_effort`).
+    """Effort requested in another form (`reasoning.effort`, `chat_template_kwargs.reasoning_effort`).
 
-    None : absent.
+    None: absent.
     """
     return think._effort_from_aliases(body)

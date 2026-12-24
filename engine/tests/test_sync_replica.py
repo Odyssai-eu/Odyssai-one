@@ -1,10 +1,10 @@
-"""Synchronisation cote replica : manifeste, reception, reprise, empreintes, disque, confiance, routes.
+"""Replica-side sync: manifest, reception, resume, fingerprints, disk, trust, routes.
 
-Un vrai master (fixture `node`) sert le modele ; le replica le recoit. Un relais HTTP de test (127.0.0.1)
-se place entre les deux : il relaie les requetes telles quelles (en-tetes de signature compris), et le test
-peut couper une reponse apres N octets, corrompre un octet, retarder, ou reecrire le manifeste. Le master
-n'est jamais modifie. Attentes bornees (`downloads.wait`), jamais de delai fixe comme synchronisation.
-Aucun test ne contacte Internet.
+A real master (fixture `node`) serves the model; the replica receives it. A test HTTP relay (127.0.0.1)
+sits between the two: it forwards requests as-is (signature headers included), and the test
+can cut a response after N bytes, corrupt a byte, delay, or rewrite the manifest. The master
+is never modified. Bounded waits (`downloads.wait`), never a fixed delay as synchronization.
+No test contacts the Internet.
 """
 
 import collections
@@ -32,27 +32,27 @@ OTHER = "c3" * 32
 TIMEOUT = 5
 MODEL = "acme/Demo"
 CONFIG = b'{"model_type": "demo"}'
-WEIGHTS = bytes(range(256)) * 4  # 1024 octets
-SUB = b"sous-dossier : vocabulaire"
+WEIGHTS = bytes(range(256)) * 4  # 1024 bytes
+SUB = b"sub-folder: vocabulary"
 FILES = {"config.json": CONFIG, "model.safetensors": WEIGHTS, "tokenizer/vocab.json": SUB}
 HOP_BY_HOP = {"host", "connection", "accept-encoding", "content-length"}
 _OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 
-# --- relais de test ---------------------------------------------------------------------------------
+# --- test relay -------------------------------------------------------------------------------------
 
 
 class Relay:
-    """Relais HTTP vers `target`. Regles par chemin de fichier (`path` de la requete), reglees par le test."""
+    """HTTP relay to `target`. Rules per file path (`path` of the request), set by the test."""
 
     def __init__(self, target: str):
         self.target = target
-        self.hits: collections.Counter = collections.Counter()  # "manifest" ou chemin de fichier
+        self.hits: collections.Counter = collections.Counter()  # "manifest" or file path
         self.ranges: list[tuple[str, str | None]] = []
-        self.cuts: dict[str, list[int]] = {}  # chemin -> octets du corps a relayer, par reponse
-        self.corrupt: collections.Counter = collections.Counter()  # chemin -> reponses a alterer
-        self.delay_s = 0.0  # pause avant chaque reponse de fichier
-        self.manifest_fn = None  # reecrit le corps du manifeste
+        self.cuts: dict[str, list[int]] = {}  # path -> body bytes to forward, per response
+        self.corrupt: collections.Counter = collections.Counter()  # path -> responses to alter
+        self.delay_s = 0.0  # pause before each file response
+        self.manifest_fn = None  # rewrites the manifest body
         self._lock = threading.Lock()
         relay = self
 
@@ -114,11 +114,11 @@ class Relay:
         except OSError:
             return
         if limit is not None:
-            # Coupure : la reponse annonce le corps entier, mais la connexion tombe apres `limit` octets.
+            # Cut: the response announces the whole body, but the connection drops after `limit` bytes.
             handler.close_connection = True
 
 
-# --- scene : master, replica, relais ----------------------------------------------------------------
+# --- scene: master, replica, relay ----------------------------------------------------------------
 
 
 def write_model(folder: Path, files: dict[str, bytes]) -> None:
@@ -133,7 +133,7 @@ def sha(data: bytes) -> str:
 
 
 class Scene:
-    """Un master qui sert `files` sous `MODEL`, un replica vide (meme secret), un relais entre les deux."""
+    """A master serving `files` under `MODEL`, an empty replica (same secret), a relay between the two."""
 
     def __init__(self, node, files: dict[str, bytes] = FILES, runner_factory=None):
         self.files = files
@@ -179,7 +179,7 @@ def scene(node):
 
 
 def call(base: str, method: str, path: str, payload=None, secret: str | None = SECRET) -> tuple[int, dict]:
-    """Requete HTTP vers `base`. Signee avec `secret` (None : sans signature)."""
+    """HTTP request to `base`. Signed with `secret` (None: unsigned)."""
     body = None if payload is None else json.dumps(payload).encode("utf-8")
     url = base + path
     if secret is None:
@@ -196,11 +196,11 @@ def call(base: str, method: str, path: str, payload=None, secret: str | None = S
 
 
 def rewrite(change):
-    """Transforme le manifeste servi : `change(dict) -> dict`."""
+    """Transforms the served manifest: `change(dict) -> dict`."""
     return lambda body: json.dumps(change(json.loads(body.decode("utf-8")))).encode("utf-8")
 
 
-# --- synchro complete --------------------------------------------------------------------------------
+# --- full sync ---------------------------------------------------------------------------------------
 
 
 def test_full_sync_installs_the_model_byte_for_byte(scene):
@@ -219,7 +219,7 @@ def test_full_sync_installs_the_model_byte_for_byte(scene):
     assert MODEL in [item["id"] for item in body["models"]]
 
 
-# --- reprise, coupures, empreintes -------------------------------------------------------------------
+# --- resume, cuts, fingerprints ---------------------------------------------------------------------
 
 
 def test_cut_twice_mid_file_resumes_from_the_right_offsets(scene):
@@ -245,7 +245,7 @@ def test_five_cuts_in_a_row_still_finish(scene):
 
 def test_a_cut_on_every_attempt_is_an_error_and_keeps_the_partial(scene):
     s = scene()
-    s.relay.cuts["model.safetensors"] = [10] * 6  # tentative initiale + 5 reprises
+    s.relay.cuts["model.safetensors"] = [10] * 6  # initial attempt + 5 retries
     s.pull()
     state = s.settle()
     assert state["state"] == "error"
@@ -276,7 +276,7 @@ def test_wrong_hash_twice_is_an_error_naming_the_file(scene):
     assert not s.final.exists()
 
 
-# --- modele deja present -----------------------------------------------------------------------------
+# --- model already present --------------------------------------------------------------------------
 
 
 def test_up_to_date_model_is_done_without_any_file_request(scene):
@@ -311,7 +311,7 @@ def test_not_enough_disk_is_an_error_and_creates_nothing(scene):
     assert s.file_hits() == {}
 
 
-# --- manifeste invalide, secret, master -------------------------------------------------------------
+# --- invalid manifest, secret, master -------------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -319,14 +319,14 @@ def test_not_enough_disk_is_an_error_and_creates_nothing(scene):
     [
         lambda m: {**m, "files": [{**m["files"][0], "path": "../x"}, *m["files"][1:]]},
         lambda m: {**m, "files": [{**m["files"][0], "sha256": "abc"}, *m["files"][1:]]},
-        lambda m: {**m, "id": "autre/Modele"},
+        lambda m: {**m, "id": "other/Model"},
     ],
-    ids=["chemin ../x", "sha256 trop court", "id different"],
+    ids=["path ../x", "sha256 too short", "different id"],
 )
 def test_invalid_manifest_raises_and_writes_nothing(scene, tmp_path, change):
     s = scene()
     s.relay.manifest_fn = rewrite(change)
-    # Le cache d'empreintes du master (son propre dossier) n'est pas en cause : on regarde le replica.
+    # The master's fingerprint cache (its own folder) is not at issue: we look at the replica.
     replica_root = s.models.parent
     before = set(replica_root.rglob("*"))
     with pytest.raises(SyncError):
@@ -366,7 +366,7 @@ def test_master_triggers_sync_over_signed_http_then_state_is_done(scene):
 
 def test_sync_post_answers_202_while_hashing_and_up_to_date_model_makes_no_file_request(scene):
     s = scene()
-    write_model(s.models / MODEL, FILES)  # deja installe, identique au master
+    write_model(s.models / MODEL, FILES)  # already installed, identical to the master
     gate = threading.Event()
 
     def hash_file(path: Path) -> str:
@@ -398,7 +398,7 @@ def test_unsigned_sync_is_401(scene):
 
 
 def test_master_role_refuses_sync_with_not_replica(node):
-    engine, base = node("pas-replica", role="master", cluster_secret=SECRET)
+    engine, base = node("not-replica", role="master", cluster_secret=SECRET)
     status, body = call(base, "POST", "/cluster/sync", {"id": MODEL, "port": 9})
     assert status == 409
     assert body["error"]["type"] == "not_replica"
@@ -433,7 +433,7 @@ def test_second_sync_while_one_runs_is_409_busy(scene):
     s.replica.downloads.wait(TIMEOUT)
 
 
-# --- confiance -------------------------------------------------------------------------------------
+# --- trust -----------------------------------------------------------------------------------------
 
 
 def test_received_model_with_code_loads_without_allow_code(scene, tmp_path):
@@ -447,7 +447,7 @@ def test_received_model_with_code_loads_without_allow_code(scene, tmp_path):
     assert s.settle()["state"] == "done"
     engine: Engine = s.replica
     try:
-        engine.load(MODEL)  # sans allow_code : le registre de confiance a ete alimente a l'installation
+        engine.load(MODEL)  # without allow_code: the trust registry was populated at install time
         assert engine.wait_loaded(TIMEOUT)
         assert engine.error is None
         assert engine.loaded()

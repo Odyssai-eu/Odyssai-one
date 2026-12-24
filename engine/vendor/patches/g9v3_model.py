@@ -1,22 +1,22 @@
 # Vendored MLX model for `g9v3` (ai9stars/G9v3-39A5B).
 #
-# Référence (vérité) : le SOURCE `modeling_g9v3.py` du checkpoint, lui-même
-# généré depuis `transformers/models/deepseek_v3/modular_deepseek_v3.py`.
-# G9v3 = DeepSeek-V3 MoE (router sigmoid + group routing + e_score_correction_bias
-# + shared experts) avec DEUX écarts vs deepseek_v3 :
-#   1. attention GQA plate (q/k/v/o, num_key_value_heads=2) — PAS de MLA
-#      (aucun kv_lora/q_lora dans le config).
-#   2. gated attention : si use_gated_attention, q_proj sort en dimension
-#      DOUBLÉE, on split (query | gate) par tête, et en sortie
-#      `attn_output *= sigmoid(gate)` avant o_proj.
+# Reference (ground truth): the checkpoint's SOURCE `modeling_g9v3.py`, itself
+# generated from `transformers/models/deepseek_v3/modular_deepseek_v3.py`.
+# G9v3 = DeepSeek-V3 MoE (sigmoid router + group routing + e_score_correction_bias
+# + shared experts) with TWO differences vs deepseek_v3:
+#   1. plain GQA attention (q/k/v/o, num_key_value_heads=2) — NO MLA
+#      (no kv_lora/q_lora in the config).
+#   2. gated attention: if use_gated_attention, q_proj outputs a DOUBLED
+#      dimension, we split (query | gate) per head, and at the output
+#      `attn_output *= sigmoid(gate)` before o_proj.
 #
-# Le router + MoE + sanitize + shard + pipeline sont IDENTIQUES à mlx_lm.glm4_moe
-# (même naming de poids : mlp.gate.weight, mlp.gate.e_score_correction_bias,
+# The router + MoE + sanitize + shard + pipeline are IDENTICAL to mlx_lm.glm4_moe
+# (same weight naming: mlp.gate.weight, mlp.gate.e_score_correction_bias,
 # mlp.experts.{e}.{gate,up,down}_proj, mlp.shared_experts.*, self_attn.{q,k,v,o}_proj).
-# Seule l'Attention diverge. Checkpoint : bf16, rope_scaling=None, 38 couches
-# (0-37, pas de couche MTP), n_group/topk_group absents du config → défauts 1.
+# Only Attention diverges. Checkpoint: bf16, rope_scaling=None, 38 layers
+# (0-37, no MTP layer), n_group/topk_group absent from config → defaults 1.
 #
-# Drop ce patch si upstream mlx-lm ajoute g9v3.
+# Drop this patch if upstream mlx-lm adds g9v3.
 
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
@@ -50,7 +50,7 @@ class ModelArgs(BaseModelArgs):
     num_key_value_heads: int
     rms_norm_eps: float
     rope_theta: float
-    # Champs absents du config.json de G9v3 → défauts (cf configuration_g9v3.py).
+    # Fields absent from G9v3's config.json → defaults (cf configuration_g9v3.py).
     norm_topk_prob: bool = True
     n_group: int = 1
     topk_group: int = 1
@@ -75,7 +75,7 @@ class Attention(nn.Module):
         self.scale = head_dim**-0.5
         self.use_gated_attention = args.use_gated_attention
 
-        # Gated attention : q_proj sort 2x (query | gate) par tête.
+        # Gated attention: q_proj outputs 2x (query | gate) per head.
         q_out = n_heads * head_dim * (2 if self.use_gated_attention else 1)
         self.q_proj = nn.Linear(dim, q_out, bias=args.attention_bias)
         self.k_proj = nn.Linear(dim, n_kv_heads * head_dim, bias=args.attention_bias)
@@ -103,10 +103,10 @@ class Attention(nn.Module):
 
         gate = None
         if self.use_gated_attention:
-            # q_proj -> (B, L, n_heads, 2*head_dim), split par tête en (query | gate).
+            # q_proj -> (B, L, n_heads, 2*head_dim), split per head into (query | gate).
             q = self.q_proj(x).reshape(B, L, self.n_heads, 2 * self.head_dim)
             queries, gate = mx.split(q, 2, axis=-1)  # chacun (B, L, n_heads, head_dim)
-            gate = gate.reshape(B, L, -1)            # head-major, aligné sur l'attn output
+            gate = gate.reshape(B, L, -1)            # head-major, aligned with the attn output
         else:
             queries = self.q_proj(x).reshape(B, L, self.n_heads, -1)
 
@@ -134,7 +134,7 @@ class Attention(nn.Module):
         )
         output = output.transpose(0, 2, 1, 3).reshape(B, L, -1)
 
-        # Gated attention : module la sortie par sigmoid(gate) avant o_proj.
+        # Gated attention: modulate the output by sigmoid(gate) before o_proj.
         if gate is not None:
             output = output * mx.sigmoid(gate)
 
@@ -361,8 +361,8 @@ class Model(nn.Module):
                         ]
                         weights[f"{prefix}.mlp.switch_mlp.{m}.{k}"] = mx.stack(to_join)
 
-        # Retire une éventuelle couche MTP (index == num_hidden_layers). Aucun
-        # effet sur G9v3-39A5B (couches 0..37, pas de MTP) — no-op défensif.
+        # Remove any MTP layer (index == num_hidden_layers). No
+        # effect on G9v3-39A5B (layers 0..37, no MTP) — defensive no-op.
         return {
             k: v
             for k, v in weights.items()
