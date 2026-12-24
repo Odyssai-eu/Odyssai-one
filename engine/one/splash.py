@@ -17,13 +17,13 @@ from __future__ import annotations
 import json
 import os
 import re
-import shutil
 import subprocess
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 from one import config as one_config
+from one.launcher import find_executable
 
 # Chemin explicite vers le lanceur `splash`, ou `off`/`0`/`false` pour desactiver Splash.
 SPLASH_ENV = "ODYSSAI_ONE_SPLASH"
@@ -43,7 +43,6 @@ BRIDGE_OPTIONS = frozenset({"--model", "--model-dir", "--draft-model", "--host",
 CACHE_OPTIONS = frozenset({"--max-cache-disk", "--persistent-cache", "--cache-dir"})
 CONCURRENCY_OPTION = "--max-concurrent-requests"
 
-DISABLED_VALUES = frozenset({"0", "off", "false", "no", "none"})
 DEFAULT_LAUNCHER_PATHS = (
     Path.home() / ".local" / "bin" / "splash",
     Path("/opt/homebrew/bin/splash"),
@@ -149,22 +148,7 @@ def _env_map(env: Mapping[str, str] | None) -> Mapping[str, str]:
 
 def find_launcher(env: Mapping[str, str] | None = None) -> Path | None:
     """Chemin executable du lanceur `splash`, ou None s'il est absent ou desactive."""
-    environ = _env_map(env)
-    raw = environ.get(SPLASH_ENV)
-    if raw is not None:
-        cleaned = raw.strip()
-        if not cleaned or cleaned.lower() in DISABLED_VALUES:
-            return None
-        candidate = Path(cleaned).expanduser()
-        return candidate if candidate.is_file() and os.access(candidate, os.X_OK) else None
-
-    found = shutil.which("splash", path=environ.get("PATH"))
-    if found:
-        return Path(found)
-    for candidate in DEFAULT_LAUNCHER_PATHS:
-        if candidate.is_file() and os.access(candidate, os.X_OK):
-            return candidate
-    return None
+    return find_executable("splash", SPLASH_ENV, DEFAULT_LAUNCHER_PATHS, env)
 
 
 def find_engine_binary(launcher: Path) -> Path | None:

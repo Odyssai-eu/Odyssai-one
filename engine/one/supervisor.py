@@ -13,6 +13,8 @@ import uuid
 from collections.abc import Callable, Iterator
 from pathlib import Path
 
+from one.neutrino import NEUTRINO_SLOTS
+
 DEFAULT_RUNNER = Path(__file__).resolve().parents[1] / "vendor" / "runner.py"
 # Runner mlx-vlm : lance par l'interpreteur qui porte mlx-vlm, pour un modele qui a un drafter.
 VLM_RUNNER = Path(__file__).resolve().parents[1] / "vlm" / "runner_vlm.py"
@@ -20,6 +22,8 @@ VLM_RUNNER = Path(__file__).resolve().parents[1] / "vlm" / "runner_vlm.py"
 EMBED_RUNNER = Path(__file__).resolve().parents[1] / "vlm" / "runner_embed.py"
 # Runner Splash : meme Python que le serveur (bibliotheque standard seule), pilote `splash serve`.
 SPLASH_RUNNER = Path(__file__).resolve().parent / "runner_splash.py"
+# Runner Neutrino-2 : meme Python que le serveur, pilote `fermion serve neutrino-2` (une requete a la fois).
+NEUTRINO_RUNNER = Path(__file__).resolve().parent / "runner_neutrino.py"
 STDERR_TAIL = 20
 # Delai court accorde aux fils lecteurs pour finir (EOF) avant de fermer les tubes restants.
 STOP_GRACE_S = 2
@@ -91,6 +95,13 @@ def embed_runner_command(python: str, model_path: str | Path) -> tuple[list[str]
     return [str(python), str(EMBED_RUNNER)], env
 
 
+def _runner_pythonpath() -> str:
+    """PYTHONPATH d'un runner qui importe le paquet `one` (dossier `engine/` en tete)."""
+    engine_root = str(Path(__file__).resolve().parents[1])
+    existing_pp = os.environ.get("PYTHONPATH", "")
+    return f"{engine_root}{os.pathsep}{existing_pp}" if existing_pp else engine_root
+
+
 def splash_runner_command(
     python: str,
     model_path: str | Path,
@@ -106,9 +117,6 @@ def splash_runner_command(
     `draft_path` est None pour un modele du Hub (recette `splash.json`) : Splash prend le brouillon de sa
     famille.
     """
-    engine_root = str(Path(__file__).resolve().parents[1])
-    existing_pp = os.environ.get("PYTHONPATH", "")
-    pythonpath = f"{engine_root}{os.pathsep}{existing_pp}" if existing_pp else engine_root
     env = {
         "RUNNER_MODEL": str(Path(model_path).expanduser().resolve()),
         "RUNNER_MODEL_ID": model_id,
@@ -116,13 +124,41 @@ def splash_runner_command(
         "RUNNER_SPLASH_DISK": cache_size,
         "RUNNER_SLOTS": str(max(1, slots)),
         "HF_HUB_OFFLINE": "1",
-        "PYTHONPATH": pythonpath,
+        "PYTHONPATH": _runner_pythonpath(),
     }
     if draft_path is not None:
         env["RUNNER_DRAFT_MODEL"] = str(Path(draft_path).expanduser().resolve())
     if cache_dir is not None:
         env["RUNNER_SPLASH_CACHE"] = str(Path(cache_dir).expanduser().resolve())
     return [str(python), str(SPLASH_RUNNER)], env
+
+
+def neutrino_runner_command(
+    python: str,
+    model_path: str | Path,
+    model_id: str,
+    target_launcher: str | Path,
+    weights: str | Path,
+    draft: str | Path | None,
+    home: str | Path,
+) -> tuple[list[str], dict[str, str]]:
+    """Commande et environnement du runner Neutrino-2 (`NEUTRINO_RUNNER`), avec le lanceur `fermion`.
+
+    `draft` est None pour un modele sans brouillon : fermion tourne alors avec `--no-spec`.
+    """
+    env = {
+        "RUNNER_MODEL": str(Path(model_path).expanduser().resolve()),
+        "RUNNER_MODEL_ID": model_id,
+        "RUNNER_FERMION_BIN": str(Path(target_launcher).expanduser().resolve()),
+        "RUNNER_WEIGHTS": str(Path(weights).expanduser().resolve()),
+        "RUNNER_FERMION_HOME": str(Path(home).expanduser().resolve()),
+        "RUNNER_SLOTS": str(NEUTRINO_SLOTS),
+        "HF_HUB_OFFLINE": "1",
+        "PYTHONPATH": _runner_pythonpath(),
+    }
+    if draft is not None:
+        env["RUNNER_DRAFT_MODEL"] = str(Path(draft).expanduser().resolve())
+    return [str(python), str(NEUTRINO_RUNNER)], env
 
 
 def _fermer(tube) -> None:

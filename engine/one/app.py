@@ -21,7 +21,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from one import VERSION, decision, discovery, models, splash, sync_master, sysinfo
+from one import VERSION, decision, discovery, models, neutrino, splash, sync_master, sysinfo
 from one.activity import Activity
 from one.cluster_auth import (
     JoinFailed,
@@ -46,6 +46,7 @@ from one.supervisor import (
     RunnerError,
     drafter_runner_command,
     embed_runner_command,
+    neutrino_runner_command,
     runner_command,
     splash_runner_command,
 )
@@ -194,6 +195,12 @@ class SplashRecipeRefused(LoadRefused):
     type = "splash_recipe_refused"
 
 
+class NeutrinoEngineMissing(LoadRefused):
+    """Modele Neutrino-2 sans le moteur fermion sur ce Mac : refuse."""
+
+    type = "neutrino_engine_missing"
+
+
 class DecisionModelLoaded(Exception):
     """Inference de generation demandee en mode decision (modele charge ou non). Renvoyee en 400."""
 
@@ -307,6 +314,20 @@ def _default_splash_runner_factory(path: str, model_id: str, target: splash.Spla
     )
 
 
+def _default_neutrino_runner_factory(path: str, model_id: str, target: neutrino.NeutrinoTarget) -> Runner:
+    return Runner(
+        *neutrino_runner_command(
+            sys.executable,
+            path,
+            model_id,
+            target.launcher,
+            target.weights,
+            target.draft,
+            neutrino.default_home(),
+        )
+    )
+
+
 def _models_dir_path(raw: Any) -> Path:
     """Chemin demande pour le dossier des modeles : une chaine, absolue apres `~`, pas un fichier.
 
@@ -357,6 +378,8 @@ class Engine:
         batch_runner_factory: Callable[[str], Runner] | None = None,
         splash_runner_factory: Callable[[str, str, splash.SplashTarget], Runner] | None = None,
         splash_resolver: Callable[[Path, Path], splash.SplashTarget | None] | None = None,
+        neutrino_runner_factory: Callable[[str, str, neutrino.NeutrinoTarget], Runner] | None = None,
+        neutrino_resolver: Callable[[Path], neutrino.NeutrinoTarget | None] | None = None,
     ):
         self.config = config
         # Fichier ou la configuration est ecrite. None : rien n'est ecrit sur disque.
@@ -395,6 +418,18 @@ class Engine:
             self._splash_resolver = lambda _path, _models_dir: None
         else:
             self._splash_resolver = lambda path, models_dir: splash.resolve_target(path, models_dir)
+        # Moteur externe Neutrino-2 (fermion) : meme regle que Splash, resolu avant lui.
+        self._neutrino_runner_factory = neutrino_runner_factory or _default_neutrino_runner_factory
+        if neutrino_resolver is not None:
+            self._neutrino_resolver = neutrino_resolver
+        elif neutrino_runner_factory is None and (
+            runner_factory is not None
+            or drafter_runner_factory is not None
+            or batch_runner_factory is not None
+        ):
+            self._neutrino_resolver = lambda _path: None
+        else:
+            self._neutrino_resolver = lambda path: neutrino.resolve_target(path)
         self.load_timeout_s = load_timeout_s
         self._ram_bytes = ram_bytes or models.ram_bytes
         self.activity = Activity()
@@ -1146,6 +1181,22 @@ class Engine:
             self.config.embeddings_model = None
             self._save_config()
 
+    def _external_target(self, path: Path) -> neutrino.NeutrinoTarget | splash.SplashTarget | None:
+        """Moteur externe qui sert `path` : Neutrino-2 d'abord, puis Splash. None : runner Odyssai-one.
+
+        Leve `NeutrinoEngineMissing` ou `SplashRecipeRefused` (refus du chargement).
+        """
+        try:
+            target = self._neutrino_resolver(path)
+        except neutrino.EngineMissing as err:
+            raise NeutrinoEngineMissing(str(err)) from None
+        if target is not None:
+            return target
+        try:
+            return self._splash_resolver(path, self.config.models_dir)
+        except splash.RecipeError as err:
+            raise SplashRecipeRefused(str(err)) from None
+
     def load(self, ref: str, force: bool = False, allow_code: bool = False, batch: bool | None = None) -> str:
         """Lance le chargement en arriere-plan et rend tout de suite l'id du modele.
 
@@ -1166,27 +1217,20 @@ class Engine:
             if self._loading:
                 raise Busy("un chargement est deja en cours")
         decision_target = self._decision_target(path)
-        try:
-            splash_target = (
-                self._splash_resolver(path, self.config.models_dir) if decision_target is None else None
-            )
-        except splash.RecipeError as err:
-            raise SplashRecipeRefused(str(err)) from None
+        external = self._external_target(path) if decision_target is None else None
+        # Generation par un runner Odyssai-one (ni decision, ni moteur externe).
+        internal = decision_target is None and external is None
         splash_only = (path / splash.RECIPE_FILE).is_file() and not (path / "config.json").is_file()
-        if decision_target is None and splash_target is None and splash_only:
+        if internal and splash_only:
             raise SplashRecipeRefused(
                 f"ce modèle n'a pas de poids locaux ({splash.RECIPE_FILE}) : "
                 "il exige Splash, introuvable sur ce Mac"
             )
-        if splash_target is None:
+        if external is None:
             refusal = models.compressed_tensors_refusal(path)
             if refusal is not None:
                 raise CompressedTensorsRefused(refusal)
-        batch_mode = (
-            (self.config.batch if batch is None else batch)
-            and decision_target is None
-            and splash_target is None
-        )
+        batch_mode = (self.config.batch if batch is None else batch) and internal
         # Le lot passe par le runner mlx-lm. Un modele que mlx-lm ne sait pas construire (Qwen4, ...) charge
         # sans lot, sur son runner habituel, au lieu de faire mourir le runner au demarrage.
         batch_ignored = batch_mode and not models.mlx_lm_knows(path)
@@ -1196,14 +1240,8 @@ class Engine:
         # resolu une fois ici. Un modele vision tourne sur mlx-vlm meme sans drafter. En lot, le modele passe
         # par le runner mlx-lm : drafter et vision sont ignores. Avec Splash, Splash porte vision et DFlash2.
         drafter: tuple[str, str | None] | None = None
-        draft_dir = (
-            models.drafter_dir(path)
-            if decision_target is None and splash_target is None and not batch_mode
-            else None
-        )
-        vision = (
-            decision_target is None and splash_target is None and not batch_mode and models.is_vision(path)
-        )
+        draft_dir = models.drafter_dir(path) if internal and not batch_mode else None
+        vision = internal and not batch_mode and models.is_vision(path)
         if draft_dir is not None or vision:
             python_mlxvlm = self.decision_pythons.get("mlxvlm")
             if python_mlxvlm is None:
@@ -1239,8 +1277,10 @@ class Engine:
             detail = {"model": model_id}
             if batch_ignored:
                 detail["batch"] = "ignoré : mlx-lm ne connaît pas ce type de modèle"
-            if splash_target is not None:
-                detail["backend"] = f"splash ({splash_target.family or splash_target.recipe.hub_model})"
+            if isinstance(external, neutrino.NeutrinoTarget):
+                detail["backend"] = "neutrino"
+            elif isinstance(external, splash.SplashTarget):
+                detail["backend"] = f"splash ({external.family or external.recipe.hub_model})"
             self.activity.add("load", detail)
             self._thread = threading.Thread(
                 target=self._load_worker,
@@ -1252,7 +1292,7 @@ class Engine:
                     decision_target,
                     drafter,
                     batch_mode,
-                    splash_target,
+                    external,
                 ),
                 daemon=True,
             )
@@ -1268,7 +1308,7 @@ class Engine:
         decision_target: tuple[str, int] | None,
         drafter: tuple[str, str | None] | None = None,
         batch: bool = False,
-        splash_target: splash.SplashTarget | None = None,
+        external: splash.SplashTarget | neutrino.NeutrinoTarget | None = None,
     ) -> None:
         loaded = False
         try:
@@ -1297,8 +1337,10 @@ class Engine:
                     return
                 self.activity.add("unload", {"model": old_id})
             if decision_target is None:
-                if splash_target is not None:
-                    runner = self._splash_runner_factory(path, model_id, splash_target)
+                if isinstance(external, neutrino.NeutrinoTarget):
+                    runner = self._neutrino_runner_factory(path, model_id, external)
+                elif isinstance(external, splash.SplashTarget):
+                    runner = self._splash_runner_factory(path, model_id, external)
                 elif batch:
                     runner = self._batch_runner_factory(path)
                 elif drafter is None:
@@ -1316,7 +1358,7 @@ class Engine:
                 decision_target is None
                 and models.is_vision(path)
                 and (
-                    (splash_target is not None and splash_target.family != "Flint")
+                    (isinstance(external, splash.SplashTarget) and external.family != "Flint")
                     or (not batch and drafter is not None)
                 )
             )

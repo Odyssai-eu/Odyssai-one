@@ -71,8 +71,8 @@ def _emit(stdout, lock: threading.Lock, event: dict) -> None:
         stdout.flush()
 
 
-def _note(stderr, message: str) -> None:
-    stderr.write(f"runner_splash: {message}\n")
+def _note(stderr, message: str, runner: str = "runner_splash") -> None:
+    stderr.write(f"{runner}: {message}\n")
     stderr.flush()
 
 
@@ -129,14 +129,14 @@ def _merge_tool_delta(accum: dict[int, dict], delta: dict) -> dict:
     return out
 
 
-def http_error_event(rid: str, status: int, body: str) -> dict:
-    """Evenement `error` d'une reponse non 200 de Splash.
+def http_error_event(rid: str, status: int, body: str, engine: str = "splash") -> dict:
+    """Evenement `error` d'une reponse non 200 du moteur externe `engine`.
 
     Un 400 est un refus de la requete du client (prompt plus long que le contexte...) : l'evenement garde
     le statut, le message, le type et le code de Splash, que le serveur rend tels quels. Autre statut :
     erreur du runner (500).
     """
-    event: dict = {"event": "error", "id": rid, "error": f"splash HTTP {status}: {body[:400]}"}
+    event: dict = {"event": "error", "id": rid, "error": f"{engine} HTTP {status}: {body[:400]}"}
     if status != 400:
         return event
     event["status"] = 400
@@ -153,7 +153,15 @@ def http_error_event(rid: str, status: int, body: str) -> dict:
 
 
 class SplashBackend:
-    """Cycle de vie du sous-processus `splash serve` et appels HTTP sur loopback."""
+    """Cycle de vie du sous-processus `splash serve` et appels HTTP sur loopback.
+
+    Sous-classable pour un autre moteur OpenAI-compatible (voir `runner_neutrino`) : `ENGINE` nomme le
+    moteur dans les messages et le journal, `RUNNER` le runner dans les notes ; `_build_command`,
+    `_process_env` et `ready_event` se redefinissent.
+    """
+
+    ENGINE = "splash"
+    RUNNER = "runner_splash"
 
     def __init__(
         self,
@@ -182,7 +190,7 @@ class SplashBackend:
         self._tail: list[str] = []
         self._tail_lock = threading.Lock()
         self._active_lock = threading.Lock()
-        self._connections: dict[str, http.client.HTTPConnection] = {}
+        self._sockets: dict[str, socket.socket] = {}
         self._cancelled: set[str] = set()
 
     def _build_command(self, port: int) -> list[str]:
@@ -229,8 +237,25 @@ class SplashBackend:
             with self._tail_lock:
                 self._tail.append(line)
                 del self._tail[:-STDERR_TAIL]
-            stderr.write(f"[splash] {line}")
+            stderr.write(f"[{self.ENGINE}] {line}")
             stderr.flush()
+
+    def _process_env(self) -> dict[str, str] | None:
+        """Environnement de `splash serve` : None pour hériter de celui du runner."""
+        return None
+
+    def ready_event(self, load_s: float) -> dict:
+        """Evenement `ready` publie quand le moteur repond sur `/v1/models`."""
+        return {
+            "event": "ready",
+            "rank": 0,
+            "size": 1,
+            "load_s": load_s,
+            "speculative": True,
+            "mtp": False,
+            "drafter": {"kind": "dflash2"},
+            "backend": "splash",
+        }
 
     def start(self, stderr, timeout_s: float = STARTUP_WAIT_S) -> float:
         """Demarre `splash serve` et attend `/v1/models`. Rend la duree de chargement."""
@@ -245,6 +270,7 @@ class SplashBackend:
             text=True,
             bufsize=1,
             start_new_session=True,
+            env=self._process_env(),
         )
         self._proc = proc
         self._drain = threading.Thread(target=self._drain_logs, args=(proc, stderr), daemon=True)
@@ -257,7 +283,7 @@ class SplashBackend:
             if proc.poll() is not None:
                 with self._tail_lock:
                     detail = "".join(self._tail).strip()
-                raise RuntimeError(f"splash s'est arrete (code {proc.returncode}) : {detail}")
+                raise RuntimeError(f"{self.ENGINE} s'est arrete (code {proc.returncode}) : {detail}")
             try:
                 req = urllib.request.Request(url, headers=headers)
                 with urllib.request.urlopen(req, timeout=2) as resp:
@@ -267,7 +293,7 @@ class SplashBackend:
                 pass
             time.sleep(POLL_INTERVAL_S)
         self.stop()
-        raise RuntimeError(f"delai depasse ({timeout_s}s) en attendant splash")
+        raise RuntimeError(f"delai depasse ({timeout_s}s) en attendant {self.ENGINE}")
 
     def wait_death(self) -> int | None:
         """Attend la fin de Splash. Rend son code s'il est mort de lui-meme, None si `stop` l'a arrete.
@@ -308,15 +334,19 @@ class SplashBackend:
             proc.wait(timeout=5)
 
     def cancel(self, rid: str) -> None:
-        """Interrompt la requete HTTP active `rid` : ferme le socket pour annuler cote Splash."""
+        """Interrompt la requete HTTP active `rid` : coupe la socket pour annuler cote moteur.
+
+        `shutdown` et non `conn.close` : si le moteur repond `Connection: close`, http.client a deja lache la
+        connexion et la reponse garde la socket ouverte.
+        """
         with self._active_lock:
             self._cancelled.add(rid)
-            conn = self._connections.get(rid)
-        if conn is not None:
-            try:
-                conn.close()
-            except OSError:
-                pass
+            sock = self._sockets.get(rid)
+            if sock is not None:
+                try:
+                    sock.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
 
     def stream_chat(self, req: dict, emit) -> None:
         """Execute une requete `gen` sur Splash et emet les evenements JSONL jusqu'au terminal."""
@@ -328,7 +358,6 @@ class SplashBackend:
                 self._cancelled.discard(rid)
                 emit({"event": "done", "id": rid, "finish_reason": "cancelled", "ntoks": 0})
                 return
-            self._connections[rid] = conn
 
         t0 = time.perf_counter()
         t_first: float | None = None
@@ -339,6 +368,11 @@ class SplashBackend:
         finish_reason = "stop"
         tool_accum: dict[int, dict] = {}
         try:
+            conn.connect()
+            with self._active_lock:
+                if rid in self._cancelled:
+                    raise ConnectionAbortedError("requete annulee")
+                self._sockets[rid] = conn.sock
             conn.request(
                 "POST",
                 "/v1/chat/completions",
@@ -351,7 +385,7 @@ class SplashBackend:
             resp = conn.getresponse()
             if resp.status != 200:
                 err_body = resp.read().decode("utf-8", errors="replace").strip()
-                emit(http_error_event(rid, resp.status, err_body))
+                emit(http_error_event(rid, resp.status, err_body, self.ENGINE))
                 return
 
             while True:
@@ -408,6 +442,9 @@ class SplashBackend:
                     ntoks += 1
                     merged = _merge_tool_delta(tool_accum, tc)
                     emit({"event": "tool_delta", "id": rid, "ntoks": ntoks, "call": merged})
+            with self._active_lock:
+                if rid in self._cancelled:  # la socket coupee se lit comme une fin de flux
+                    raise ConnectionAbortedError("requete annulee")
         except Exception as err:
             with self._active_lock:
                 cancelled = rid in self._cancelled
@@ -427,7 +464,7 @@ class SplashBackend:
             return
         finally:
             with self._active_lock:
-                self._connections.pop(rid, None)
+                self._sockets.pop(rid, None)
                 self._cancelled.discard(rid)
             try:
                 conn.close()
@@ -479,29 +516,21 @@ def serve(backend: SplashBackend, stdin, stdout, stderr) -> int:
 
 
 def _serve(backend: SplashBackend, stdin, emit, stderr) -> int:
+    def note(message: str) -> None:
+        _note(stderr, message, backend.RUNNER)
+
     try:
         load_s = backend.start(stderr)
     except Exception as err:
-        _note(stderr, f"demarrage impossible ({type(err).__name__}) : {_one_line(err)}")
+        note(f"demarrage impossible ({type(err).__name__}) : {_one_line(err)}")
         return 1
 
-    emit(
-        {
-            "event": "ready",
-            "rank": 0,
-            "size": 1,
-            "load_s": load_s,
-            "speculative": True,
-            "mtp": False,
-            "drafter": {"kind": "dflash2"},
-            "backend": "splash",
-        }
-    )
+    emit(backend.ready_event(load_s))
 
     def exit_with_splash() -> None:
         code = backend.wait_death()
         if code is not None:
-            _note(stderr, f"splash est mort en service (code {code})")
+            note(f"{backend.ENGINE} est mort en service (code {code})")
             os._exit(1)  # le fil principal est bloque dans la lecture de stdin
 
     threading.Thread(target=exit_with_splash, daemon=True).start()
@@ -514,7 +543,7 @@ def _serve(backend: SplashBackend, stdin, emit, stderr) -> int:
             try:
                 req = json.loads(raw_line)
             except ValueError:
-                _note(stderr, "ligne ignoree (pas du JSON)")
+                note("ligne ignoree (pas du JSON)")
                 continue
             if not isinstance(req, dict):
                 continue
@@ -530,11 +559,26 @@ def _serve(backend: SplashBackend, stdin, emit, stderr) -> int:
             elif cmd == "stop":
                 break
             else:
-                _note(stderr, f"commande ignoree : {cmd!r}")
+                note(f"commande ignoree : {cmd!r}")
     finally:
         backend.stop()
     emit({"event": "bye"})
     return 0
+
+
+def run(backend: SplashBackend) -> int:
+    """Fin commune des runners : protocole sur le descripteur de sortie d'origine, SIGTERM, arret du moteur.
+
+    Le descripteur 1 est reserve au protocole : les prints du moteur et des bibliotheques vont sur stderr.
+    """
+    protocole = os.fdopen(os.dup(1), "w", encoding="utf-8", buffering=1)
+    os.dup2(2, 1)
+    sys.stdout = sys.stderr
+    signal.signal(signal.SIGTERM, _on_sigterm)
+    try:
+        return serve(backend, sys.stdin, protocole, sys.stderr)
+    except Terminated:
+        return 0
 
 
 def main() -> int:
@@ -564,25 +608,18 @@ def main() -> int:
     except ValueError:
         slots = SPLASH_SLOTS
 
-    protocole = os.fdopen(os.dup(1), "w", encoding="utf-8", buffering=1)
-    os.dup2(2, 1)
-    sys.stdout = sys.stderr
-
-    backend = SplashBackend(
-        splash_bin=splash_bin,
-        model_path=model_path,
-        model_id=model_id,
-        draft_path=draft_path or None,
-        cache_dir=cache_dir,
-        cache_size=cache_size,
-        max_concurrent=slots,
-        recipe=recipe,
+    return run(
+        SplashBackend(
+            splash_bin=splash_bin,
+            model_path=model_path,
+            model_id=model_id,
+            draft_path=draft_path or None,
+            cache_dir=cache_dir,
+            cache_size=cache_size,
+            max_concurrent=slots,
+            recipe=recipe,
+        )
     )
-    signal.signal(signal.SIGTERM, _on_sigterm)
-    try:
-        return serve(backend, sys.stdin, protocole, sys.stderr)
-    except Terminated:
-        return 0
 
 
 if __name__ == "__main__":

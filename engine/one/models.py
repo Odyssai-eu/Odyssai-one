@@ -10,6 +10,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from one import neutrino
+
 RAM_FRACTION = 0.8
 
 
@@ -89,6 +91,9 @@ def folder_size(path: Path) -> int:
 def _is_model_dir(folder: Path) -> bool:
     # Recette Splash seule (`splash.json`, modele du Hub) : un modele que Splash sert sans poids locaux.
     if (folder / "splash.json").is_file() and not (folder / "config.json").is_file():
+        return True
+    # Neutrino-2 : poids `.weights` (pas de .safetensors), servis par le moteur fermion.
+    if neutrino.is_neutrino(folder):
         return True
     if not (folder / "config.json").is_file():
         return False
