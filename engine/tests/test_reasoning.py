@@ -228,3 +228,14 @@ def test_qwen4_explicit_thinking_flag_drops_a_contradicting_effort():
     assert reasoning.map_effort(QWEN4, "none", False) == "off"
     assert reasoning.map_effort(QWEN4, "medium", True) == "high"
     assert reasoning.map_effort(QWEN, "high", False) == "high"
+
+
+DORY = "netprojects/Nemotron-Labs-Dory2.0-4B-MLX-8bit"  # le template pre-ouvre <think>
+
+
+@pytest.mark.parametrize("enable_thinking", [None, True])
+def test_dory_pre_opened_think_goes_to_reasoning(enable_thinking):
+    reasoning_text, content_text, _ = run(
+        reasoning.Splitter(DORY, enable_thinking), ["raisonnement</think>391"]
+    )
+    assert (reasoning_text, content_text) == ("raisonnement", "391")

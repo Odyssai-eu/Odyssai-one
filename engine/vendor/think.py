@@ -258,6 +258,12 @@ _MODELS_AUTO_OPEN_THINK = ("minimax", "qwen3.5", "qwen3.6", "step-3.7", "step3p7
                            # tout dans `content`, témoin TMB en échec). Thinking-off
                            # → `content` propre, honoré → PAS dans _MODELS_IGNORE_*.
                            "nanbeige",
+                           # Dory 2.0 (NVIDIA, dory2) — le template termine le prompt
+                           # par `<|im_start|>assistant\n<think>\n` en thinking-ON
+                           # (défaut), par `<think></think>` en thinking-off, honoré
+                           # → PAS dans _MODELS_IGNORE_* (chat_template.jinja lu le
+                           # 2026-12-24).
+                           "dory",
                            # LFM3 (LiquidAI) — le template pré-ouvre `<think>`
                            # (chat_template.jinja officiel, vérifié 2026-10-29) :
                            # sans ce match tout le raisonnement partait dans

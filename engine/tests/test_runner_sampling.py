@@ -16,7 +16,12 @@ def runner():
     spec = importlib.util.spec_from_file_location("vendor_runner_sampling", RUNNER)
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
+    # Lance comme script, le runner trouve ses modules voisins (loop_detect) dans son dossier.
+    sys.path.insert(0, str(RUNNER.parent))
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.path.remove(str(RUNNER.parent))
     return module
 
 

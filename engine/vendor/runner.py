@@ -2648,9 +2648,15 @@ def _load_model_strict(repo_path, lazy: bool):
     18 text checkpoints on the volumes load strict; the two that do not would load
     ENTIRELY random under strict=False (MiMo-V2.6-Flash forced through the text
     path, DSpark-Gemma used as a plain mlx-lm draft). A mismatch now stops the
-    load with the first keys involved."""
+    load with the first keys involved.
+
+    trust_remote_code=True: a model folder may bring its own architecture
+    (`model_file` in config.json, e.g. Dory 2.0's dory2.py), which mlx-lm runs
+    only with this flag. The approval is asked before the runner starts:
+    `engine/one/app.py` refuses a folder with code that nobody approved
+    (UntrustedCode, 428). The tokenizer load below follows the same rule."""
     try:
-        return load_model(repo_path, lazy=lazy, strict=True)
+        return load_model(repo_path, lazy=lazy, strict=True, trust_remote_code=True)
     except ValueError as e:
         msg = str(e)
         if not msg.startswith(("Received ", "Missing ", "Expected shape")):
