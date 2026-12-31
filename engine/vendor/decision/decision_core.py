@@ -49,21 +49,27 @@ def state_text(state) -> str:
     return state if isinstance(state, str) else json.dumps(state, ensure_ascii=False, indent=1)
 
 
+def _description(crit: dict, key, default: str) -> str:
+    """An option's description; a missing or null one gives `default`, never the word "None"."""
+    value = crit.get(key)
+    return default if value is None else str(value)
+
+
 def options_of(question: dict, labels: list | None = None) -> list[tuple[str, str]]:
     """(label, description). With `labels`, follows the item's order; otherwise derives them from the criteria (API)."""
     qtype = question.get("type")
     crit = question.get("criteria")
     if qtype in ("noul", "boolean"):
         crit = crit or {}
-        return [("yes", str(crit.get("true", "yes"))), ("no", str(crit.get("false", "no")))]
+        return [("yes", _description(crit, "true", "yes")), ("no", _description(crit, "false", "no"))]
     if qtype == "score":
         if isinstance(crit, dict):
             keys = [str(l) for l in labels] if labels else list(crit.keys())
-            return [(k, str(crit.get(k, k))) for k in keys]
+            return [(k, _description(crit, k, k)) for k in keys]
         return [(str(i), str(c)) for i, c in enumerate(crit or [])]
     if isinstance(crit, dict):
         keys = list(labels) if labels else list(crit.keys())
-        return [(k, str(crit.get(k, k))) for k in keys]
+        return [(k, _description(crit, k, k)) for k in keys]
     keys = list(labels) if labels else [str(o) for o in (question.get("options") or crit or [])]
     return [(k, k) for k in keys]
 

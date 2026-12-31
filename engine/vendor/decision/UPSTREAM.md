@@ -5,7 +5,10 @@
 | `decision_core.py` | `caiovicentino1/Eikos-27B` on Hugging Face, fetched 2026-09-27 | `9ff8d754ce99c6539fc7f5bd88c10b196357c70124f59ed3d1bd1a0d3fdbb7d0` | MIT (`LICENSE-eikos`) |
 | `mlx_decide.py` | same | `b6b54867eaa2a9faf8d7f2e1d66fb2f720b11eceab1baf3a18dc23f9d5eb8564` | MIT (`LICENSE-eikos`) |
 
-Both files are byte-identical to upstream. They carry the prompt format (SemIf), the
+`decision_core.py` is no longer byte-identical: since 0.1.4 `options_of` reads a null option description as
+"none given" (the label stands for it) instead of sending the word "None" to the model.
+
+`mlx_decide.py` is byte-identical to upstream. Both files carry the prompt format (SemIf), the
 single-token option labels, the calibration formula and the MLX letter-logit readout, so a
 decision model answers here exactly as it was trained and evaluated.
 

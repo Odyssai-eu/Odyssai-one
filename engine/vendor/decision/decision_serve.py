@@ -6,7 +6,7 @@ routes: `POST /v1/systemone` (and `/v1/evaluate`, accepting optional base64 `ima
 `GET /health`. Model formats:
 
 - `letter` (MLX): next-token logits over option letters, e.g. Eikos-27B. Readout = the
-  vendored, byte-identical `decision_core.py` + `mlx_decide.py` (MIT). The folder ships
+  vendored `decision_core.py` + `mlx_decide.py` (MIT, see UPSTREAM.md). The folder ships
   `decision_config.json` + `calib.json`.
 - `julia` (PyTorch, MPS or CPU): Supersonic Labs' encoder + marker head, e.g. Julia-1.
   Runtime = the vendored, byte-identical `julia/` package (Apache-2.0), pure PyTorch path

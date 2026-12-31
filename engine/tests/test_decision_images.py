@@ -644,3 +644,12 @@ def http_request(base: str, method: str, path: str) -> bytes:
         return conn.getresponse().read()
     finally:
         conn.close()
+
+
+@pytest.mark.parametrize("kind", ["choice", "score", "noul"])
+def test_option_without_description_is_never_the_word_none(kind):
+    """A null description (`{"open": null}`, LiteLLM's own form) falls back to the label."""
+    labels = {"choice": ["open", "closed"], "score": ["0", "1"], "noul": ["true", "false"]}[kind]
+    opts = decision_core.options_of({"type": kind, "criteria": dict.fromkeys(labels)})
+    expected = ["yes", "no"] if kind == "noul" else labels
+    assert opts == list(zip(expected, expected, strict=True))
