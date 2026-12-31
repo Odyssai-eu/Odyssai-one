@@ -54,6 +54,49 @@ The content of the model folder decides which engine runs it, with nothing to se
 With "Continuous batching", mlx-lm also serves models with images or a drafter, without the images or the drafter.
 A model that mlx-lm does not know ignores this setting.
 
+### Supported models
+
+A model loads when its architecture (`model_type` in `config.json`) is known to one of the engines and it fits in the
+memory of the Mac. It must be in MLX format; GGUF files only go through Splash.
+
+**Loaded and checked with Odyssai-one**
+
+| Model | Use | Engine |
+|---|---|---|
+| Qwen4-35B-A3B | text, images | mlx-vlm, or Splash (GGUF) |
+| Gemma 4 E4B | text, with a drafter | mlx-vlm |
+| LFM3-1.7B | text, with a DSpark drafter | mlx-vlm |
+| Nanbeige4.3 | text, with a DFlash2 drafter | mlx-vlm |
+| DeepSeek-OCR, Unlimited-OCR-2, GLM-OCR | text from images | mlx-vlm |
+| Neutrino-2 | text | fermion |
+| `LiquidAI/d1-2B-MLX-fp16` | decisions, text and images | decision mode |
+| d3-mini (vLLM Semantic Router) | decisions | decision mode |
+| bge-m3 | embeddings | embeddings process |
+
+**Main families the engines know**
+
+These architectures are in the app. Not every model of each family has been tried here.
+
+| Use | Families |
+|---|---|
+| text | Qwen 2 to 4, Llama, Mistral and Ministral, Gemma 2 to 4, DeepSeek V3 to V4.1, GLM 4 and 5, Kimi K2.5, K3 and Linear, MiniMax M3, Hunyuan (Hy3, Hy4), LFM2 and LFM3, gpt-oss, Phi-3, Granite, Nemotron-H, OLMo 3, ERNIE 4.5 and 5.5, Ling (Bailing), Laguna, MiMo V2, Seed-OSS, SmolLM3, Step 3.5, EXAONE 4, Command (Cohere 2), LongCat Flash, Muse |
+| images | Qwen2.5-VL, Qwen3-VL, Qwen3.5, Qwen4, Gemma 3 and 4, LFM2-VL and LFM3-VL, Mistral 3, Pixtral, Llama 3.2 Vision and Llama 4, GLM-4V, InternVL, Kimi-VL, MiniCPM-V 4.6 and 4.7, Molmo 2, Idefics 3, SmolVLM, Phi-4 multimodal, Granite Vision, Inkling 2, Flint |
+| documents (OCR) | DeepSeek-OCR, dots.ocr, GLM-OCR, PaddleOCR-VL, GOT-OCR, Granite Docling |
+| decisions | d1, d3, Vela 3.0, Clef and Clef-Flash, Eikos |
+| embeddings | BERT, XLM-RoBERTa (bge-m3), ModernBERT, Qwen3, Gemma 3 |
+| through Splash | Qwen3.5-122B-A10B, Qwen3.6-35B-A3B, Qwen3.8-27B, Qwen3.8-Flash-Next, Qwen4-35B-A3B, Flint, Inkling 2 Mini |
+
+Clef and the first d1 models do not declare their format: add a `decision_config.json` to the model folder, with
+`{"prompt_version": "clef-v1", "readout": "clef-joint-head"}` or `{"prompt_version": "d1-v1", "readout": "d1-answer-slot"}`.
+
+The full lists are those of the versions inside the app:
+[mlx-lm 0.32.2](https://github.com/ml-explore/mlx-lm/tree/v0.32.2/mlx_lm/models),
+[mlx-vlm](https://github.com/Neywa-Labs/mlx-vlm/tree/f7fcdbe30c6258aee2c4cc0455f61ecfa0bd3c0d/mlx_vlm/models) and
+[the architectures Odyssai-one adds](engine/vendor/mlx_models).
+
+Not supported: the decision models Julia-1 and CLM, which need PyTorch (not in the app), and models quantized for vLLM
+(FP8, compressed-tensors) in several families. Load an MLX conversion instead.
+
 ### Splash
 
 When `splash` is installed, a model goes through it if its family is supported and its DFlash2 draft is on disk, or
