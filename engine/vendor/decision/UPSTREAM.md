@@ -137,9 +137,26 @@ available: names only, as upstream does when its writer fails) and `decide` (lit
 
 ## d1 (no vendored file)
 
-LiquidAI d1 runs from the mlx-vlm package itself (`mlx_vlm.models.d1`), pinned in the
-`mlxvlm` venv by `install-decision.sh`: d1 subclasses mlx-vlm's LFM2-VL model, so a copy
-would mean vendoring that whole architecture. The package is installed from PyPI at an
-exact version; nothing is read from the model folder but weights, tokenizer and configs.
-d1 ships no format declaration: the operator writes `decision_config.json` =
-`{"prompt_version": "d1-v1", "readout": "d1-answer-slot"}`.
+LiquidAI d1 runs from the mlx-vlm package itself (pinned in the `mlxvlm` venv by
+`install-decision.sh`): d1 subclasses mlx-vlm's LFM2-VL model, so a copy would mean
+vendoring that whole architecture. The package is installed from PyPI at an exact version;
+nothing is read from the model folder but weights, tokenizer and configs.
+
+Two families are served under the same `d1` backend:
+
+- the older `mlx_vlm.models.d1` (`model.probabilities(processor, state, questions, images=None)`),
+  where `images` is a list of PIL images;
+- the newer `mlx_vlm.models.d1_lfm3_vl`, e.g. `LiquidAI/d1-2B-MLX-fp16`
+  (`model.system_one(state, questions, media=None)`), with no `probabilities`. `state` may be
+  `None` when an image is the whole state; `media` is a list of PIL images. `system_one`
+  returns named answers (`noul`, `choice`, `score`, and its own native answer shapes);
+  `noul`, `boolean`, simple `choice` and `score` are rebuilt through the server's
+  `format_answer` contract, the other types (and `multiple` choice) are passed through.
+
+Both accept base64 `images` on `/v1/systemone` and `/v1/evaluate` (data URL
+`data:image/...;base64,...` or `{"content_type": "image/png", "base64": "..."}`), decoded
+with Pillow in the venv; a backend that does not read images refuses them. Detection uses
+`decision_config.json` first (`{"prompt_version": "d1-v1", "readout": "d1-answer-slot"}`,
+written by the operator), and falls back to `config.json` with `"D1Model"` in
+`architectures` (d1-2B ships no `decision_config.json`). `probe` sets `"vision": true`
+when a `d1` folder has an object `vision_config`.

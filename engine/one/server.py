@@ -932,7 +932,7 @@ CLUSTER_INFER_BODY_MAX = 32 * 1024 * 1024
 # Beyond the cap, the announced body is drained up to this size before closing.
 DRAIN_MAX = 8 * CLUSTER_BODY_MAX
 # Body of decision routes (`/v1/systemone`, `/v1/evaluate`): relayed byte for byte, 413 beyond.
-DECISION_BODY_MAX = 8 * 1024 * 1024
+DECISION_BODY_MAX = 32 * 1024 * 1024
 # Draining of a refused body: twice the cap, so the 413 arrives without an abrupt close.
 DECISION_DRAIN_MAX = 2 * DECISION_BODY_MAX
 DECISION_PATHS = ("/v1/systemone", "/v1/evaluate")

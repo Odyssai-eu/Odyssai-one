@@ -1361,15 +1361,15 @@ class Engine:
             if isinstance(runner, Runner):
                 runner.on_done = self.tokens.count_done
             # Assign before `start`: during loading, /admin/state shows the runner as `loading`.
-            # Vision: Splash runner (except Flint) or mlx-vlm runner on a model that reads images.
-            vision = (
-                decision_target is None
-                and models.is_vision(path)
-                and (
+            # Vision: a decision model whose probe advertises it, or a Splash (except Flint) /
+            # mlx-vlm runner on a generation model that reads images.
+            if decision_target is not None:
+                vision = self._decision_probe(path).get("vision") is True
+            else:
+                vision = models.is_vision(path) and (
                     (isinstance(external, splash.SplashTarget) and external.family != "Flint")
                     or (not batch and drafter is not None)
                 )
-            )
             with self._lock:
                 self.runner = runner
                 self.model_id = model_id

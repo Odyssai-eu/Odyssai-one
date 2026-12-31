@@ -2,7 +2,8 @@
 """decision_serve — typed-decision server for OdyssAI-X decision pools (one node).
 
 Serves a *decision model* behind the TypeSafe / Jev wire protocol that OdyssAI-X already
-routes: `POST /v1/systemone` (and `/v1/evaluate`), `GET /health`. Model formats:
+routes: `POST /v1/systemone` (and `/v1/evaluate`, accepting optional base64 `images` on d1),
+`GET /health`. Model formats:
 
 - `letter` (MLX): next-token logits over option letters, e.g. Eikos-27B. Readout = the
   vendored, byte-identical `decision_core.py` + `mlx_decide.py` (MIT). The folder ships
@@ -13,11 +14,14 @@ routes: `POST /v1/systemone` (and `/v1/evaluate`), `GET /health`. Model formats:
   checked against its `weights_sha256` before loading.
 - `clm` (MLX encoder + torch heads): CLM-v0.1-8B, `config.json` with `model_type: clm`.
 - `d1` (MLX): LiquidAI d1, answer-slot logits read by the pinned mlx-vlm package
-  (`mlx_vlm.models.d1`), uncalibrated as published.
+  (`mlx_vlm.models.d1`, `probabilities`), uncalibrated as published; the newer d1-2B family
+  (`mlx_vlm.models.d1_lfm3_vl`, `system_one`) reads optional PIL images as `media`. d1 is also
+  recognized without a `decision_config.json` when `config.json` lists `D1Model` in
+  `architectures` (the operator's `decision_config.json` keeps priority).
 - `clef` (MLX): Cloudflare Clef / Clef-Flash, Qwen3.5 backbone + joint schema head, run by
   the vendored, byte-identical `clef/clef_mlx.py` (Apache-2.0).
-  d1 and Clef ship no format declaration of their own: the operator writes the folder's
-  `decision_config.json` (`prompt_version` / `readout` of FORMATS below).
+  Clef and older d1 ship no format declaration of their own: the operator writes the folder's
+  `decision_config.json` (`prompt_version` / `readout` of DECLARED_FORMATS below).
 - `d3` (MLX): vLLM Semantic Router d3 (Decision 3.0), a Qwen3.5 backbone converted by mlx-vlm
   + the package's 255-way code readout. Prompting, batching and temperature are the vendored,
   byte-identical upstream `d3/d3_runtime.py` (Apache-2.0); the forward is ours on MLX
@@ -44,6 +48,8 @@ usage: python decision_serve.py --model <dir> [--port 8095] [--host 0.0.0.0] [--
 from __future__ import annotations
 
 import argparse
+import base64
+import binascii
 import json
 import os
 import queue
@@ -58,15 +64,18 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)  # the vendored readout, never the model folder
 
 VERSION = "odyssai-decision-1.1"
+D1_PROMPT_VERSION, D1_READOUT = "d1-v1", "d1-answer-slot"
 # Formats a decision_config.json may declare: (prompt_version, readout) → backend. Anything
 # else is refused: answering with a prompt format the weights were not trained on would
 # return wrong probabilities without any error.
 DECLARED_FORMATS = {
     ("letter-v1-semif", "letter-logit"): "letter",   # Eikos family, shipped by the model
     ("letter-v1-ours", "letter-logit"): "letter",
-    ("d1-v1", "d1-answer-slot"): "d1",               # LiquidAI d1, written by the operator
+    (D1_PROMPT_VERSION, D1_READOUT): "d1",           # LiquidAI d1, written by the operator
     ("clef-v1", "clef-joint-head"): "clef",          # Cloudflare Clef, written by the operator
 }
+# Backends that accept base64 `images` (d1 only, for now). Anything else refuses them.
+VISION_BACKENDS = frozenset({"d1"})
 # The venv (next to this file) that carries each backend's packages: mlx-vlm 0.7.x needs
 # mlx and transformers versions the Julia pins exclude, so d1 and Clef get their own
 # (install-decision.sh backend `mlxvlm`).
@@ -78,7 +87,7 @@ BACKEND_INSTALL = {"letter": "mlx", "julia": "julia", "clm": "clm",  # install-d
 # vela3_config.json `format` (Vela 3.0 on a d3 base).
 D3_FORMAT_ID = "d3-code-readout-v1"
 VELA3_FORMAT = "vela3/3"
-MAX_BODY = 8 * 1024 * 1024
+MAX_BODY = 32 * 1024 * 1024
 JOB_TIMEOUT_S = float(os.environ.get("DECISION_JOB_TIMEOUT_S", "600"))
 # Backpressure: beyond this many waiting requests the server answers 503 at once
 # (Retry-After) instead of queueing work that would be served long after its client
@@ -113,7 +122,7 @@ def detect_format(model_dir: str) -> dict:
     """The model's decision format, from what its folder declares (raises ValueError):
     decision_config.json (letter, d1, clef — see DECLARED_FORMATS), julia_config.json
     (Julia, architecture JuliaDecisionModel, format_version 1), or config.json with
-    model_type clm (CLM)."""
+    model_type clm (CLM) or architectures containing D1Model (LiquidAI d1)."""
     path = os.path.join(model_dir, "decision_config.json")
     if os.path.exists(path):
         cfg = _json_file(path)
@@ -160,10 +169,13 @@ def detect_format(model_dir: str) -> dict:
             return {"backend": "clm", "prompt_version": CLM_PROMPT_VERSION, "readout": CLM_READOUT,
                     "base_model": cc.get("base_model"), "checkpoint": ck,
                     "embedding_dim": cc.get("embedding_dim"), "max_tokens": 2048}
+        arch = cc.get("architectures")
+        if isinstance(arch, list) and "D1Model" in arch:
+            return {"backend": "d1", "prompt_version": D1_PROMPT_VERSION, "readout": D1_READOUT}
     if not os.path.isdir(model_dir):
         raise ValueError(f"{model_dir} is not a folder on this node")
     raise ValueError(f"not a decision model: {model_dir} has no decision_config.json, "
-                     f"julia_config.json nor CLM config.json")
+                     f"julia_config.json, CLM config.json nor D1Model architecture")
 
 
 def read_decision_config(model_dir: str) -> dict:
@@ -176,13 +188,17 @@ def read_decision_config(model_dir: str) -> dict:
 
 def probe(model_dir: str) -> dict:
     """What the engine needs before a load, as one JSON object: the detected format, its
-    backend and the venv that runs it (`ok: true`), or why the folder is refused
-    (`ok: false`, `error`). Standard library only, so any Python on the node runs it."""
+    backend, whether it reads images (`vision`) and the venv that runs it (`ok: true`), or why
+    the folder is refused (`ok: false`, `error`). Standard library only, so any Python on the
+    node runs it."""
     try:
         cfg = detect_format(model_dir)
     except ValueError as e:
-        return {"ok": False, "error": str(e)}
-    return {**cfg, "ok": True, "venv": os.path.join(HERE, BACKEND_VENV[cfg["backend"]]),
+        return {"ok": False, "vision": False, "error": str(e)}
+    cpath = os.path.join(model_dir, "config.json")
+    cc = _json_file(cpath) if os.path.exists(cpath) else {}
+    vision = cfg["backend"] in VISION_BACKENDS and isinstance(cc.get("vision_config"), dict)
+    return {**cfg, "ok": True, "vision": vision, "venv": os.path.join(HERE, BACKEND_VENV[cfg["backend"]]),
             "install": BACKEND_INSTALL[cfg["backend"]], "server_version": VERSION}
 
 
@@ -202,6 +218,67 @@ def format_answer(q: dict, probs: dict) -> dict:
                 "expected": sum(float(k) * v for k, v in probs.items()), "confidence": probs[top],
                 "legend": dict(zip(probs, levels))}
     return {"type": "choice", "choice": top, "probabilities": probs, "confidence": probs[top]}
+
+
+def decode_images(raw) -> list[bytes] | None:
+    """Validate and decode the request's `images` field (standard library only, no downloads).
+
+    Each item is either a `data:image/...;base64,...` URL or an object
+    `{"content_type": "image/png", "base64": "..."}`. Absent, null or an empty list means no
+    image. Anything else — including an http(s) URL or bad base64 — raises ValueError (422).
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, list):
+        raise ValueError("'images' must be a list of base64 images")
+    if not raw:
+        return None
+    blobs = []
+    for i, item in enumerate(raw):
+        if isinstance(item, str):
+            if item.startswith(("http://", "https://")):
+                raise ValueError(f"images[{i}]: http(s) URLs are not downloaded; send base64 image data")
+            head, sep, b64 = item.partition(";base64,")
+            if not sep or not head.startswith("data:image/"):
+                raise ValueError(f"images[{i}]: expected a data:image/...;base64,... URL")
+        elif isinstance(item, dict):
+            b64 = item.get("base64")
+            if not isinstance(b64, str) or not b64:
+                raise ValueError(f"images[{i}]: expected an object with a base64 string")
+            ct = item.get("content_type")
+            if ct is not None and (not isinstance(ct, str) or not ct.startswith("image/")):
+                raise ValueError(f"images[{i}]: content_type must be an image/... type")
+        else:
+            raise ValueError(f"images[{i}]: expected a data URL or an object with base64")
+        try:
+            blob = base64.b64decode(b64, validate=True)
+        except (binascii.Error, ValueError) as e:
+            raise ValueError(f"images[{i}]: invalid base64: {e}") from None
+        if not blob:
+            raise ValueError(f"images[{i}]: empty image")
+        blobs.append(blob)
+    return blobs
+
+
+def open_images(blobs: list[bytes] | None):
+    """Decode image bytes into PIL images. Imports Pillow only when there is an image to open."""
+    if not blobs:
+        return None
+    import io
+
+    try:
+        from PIL import Image
+    except ImportError:
+        raise ValueError("images require Pillow (PIL)") from None
+    images = []
+    for i, blob in enumerate(blobs):
+        try:
+            img = Image.open(io.BytesIO(blob))
+            img.load()
+        except Exception as e:  # noqa: BLE001 — Pillow raises UnidentifiedImageError / OSError
+            raise ValueError(f"images[{i}]: unreadable image: {e}") from None
+        images.append(img)
+    return images
 
 
 PREFILL_STEP = int(os.environ.get("DECISION_PREFILL_STEP", "2048"))
@@ -409,11 +486,12 @@ class D1Backend:
     (each option's best answer token, softmaxed over the options, no calibration)."""
     device = "mlx"
     symmetric = False  # d1 reads options in its own order; reversing them changes the answer
+    reads_images = True
 
     def __init__(self, model, processor, dc):
         self.model, self.processor, self.dc = model, processor, dc
 
-    def dist_items(self, state, items):
+    def dist_items(self, state, items, images=None):
         questions = []
         for q, opts in items:
             noul = q.get("type") in ("noul", "boolean")
@@ -421,7 +499,7 @@ class D1Backend:
                 None if noul else _option_criteria(q, opts))
             questions.append({"type": "noul" if noul else (q.get("type") or "choice"),
                               "instructions": str(q.get("instructions") or ""), "criteria": crit})
-        probs, tokens = self.model.probabilities(self.processor, state, questions)
+        probs, tokens = self.model.probabilities(self.processor, state, questions, images=images)
         out = []
         for i, ((q, opts), p) in enumerate(zip(items, probs)):
             labels = ["yes", "no"] if q.get("type") in ("noul", "boolean") else [lab for lab, _ in opts]
@@ -430,14 +508,81 @@ class D1Backend:
         return out
 
 
+class D1SystemOneBackend:
+    """LiquidAI d1-2B (mlx_vlm.models.d1_lfm3_vl): `system_one` answers named questions in one
+    pass and can read PIL images as `media` (an image can be the whole state). noul, boolean,
+    choice and score questions take this server's answer contract; the model's native types
+    and multiple-choice questions are returned as published."""
+    device = "mlx"
+    symmetric = False
+    reads_images = True
+
+    def __init__(self, model, dc):
+        self.model, self.dc = model, dc
+
+    def answer_all(self, state, questions: dict, images=None) -> dict:
+        if not isinstance(questions, dict) or not questions:
+            raise ValueError("'questions' must be a non-empty object")
+        if images and not state:
+            state = None
+        record_qs, formats = {}, {}
+        for name, q in questions.items():
+            if not isinstance(q, dict):
+                raise ValueError(f"{name}: question must be an object")
+            t = q.get("type")
+            simple = t in ("noul", "boolean", "choice", "score") and not (
+                t == "choice" and q.get("multiple"))
+            if not simple:
+                record_qs[name] = q
+                formats[name] = None
+                continue
+            opts = self.dc.options_of(q)
+            if len(opts) < 2:
+                raise ValueError(f"{name}: at least 2 options are required")
+            noul = t in ("noul", "boolean")
+            crit = q.get("criteria") if noul and isinstance(q.get("criteria"), dict) else (
+                None if noul else _option_criteria(q, opts))
+            record_qs[name] = {"type": "noul" if noul else (t or "choice"),
+                               "instructions": str(q.get("instructions") or ""), "criteria": crit}
+            formats[name] = ["yes", "no"] if noul else [lab for lab, _ in opts]
+        res = self.model.system_one(state, record_qs, media=images)
+        answers = res.get("answers") or {}
+        tokens = int((res.get("usage") or {}).get("input_tokens") or 0)
+        out = {}
+        for i, name in enumerate(questions):
+            if name not in answers:
+                raise ValueError(f"{name}: model returned no answer")
+            ans = answers[name]
+            lab = formats[name]
+            if lab is not None:
+                if not isinstance(ans, dict):
+                    raise ValueError(f"{name}: model returned no probabilities")
+                if questions[name].get("type") in ("noul", "boolean"):
+                    p_yes = ans.get("noul")
+                    if p_yes is None:
+                        raise ValueError(f"{name}: model returned no probability")
+                    p_yes = float(p_yes)
+                    probs = {"yes": p_yes, "no": 1.0 - p_yes}
+                else:
+                    probs = ans.get("probabilities")
+                    if not isinstance(probs, dict) or not probs:
+                        raise ValueError(f"{name}: model returned no probabilities")
+                out[name] = (format_answer(questions[name], probs), tokens if i == 0 else 0)
+            else:
+                out[name] = (ans, tokens if i == 0 else 0)
+        return out
+
+
 def _load_d1(model_dir: str, cfg: dict):
     from mlx_vlm import load as vlm_load
     import decision_core
     model, processor = vlm_load(model_dir)
-    if not hasattr(model, "probabilities"):
-        raise RuntimeError(f"{model_dir} did not load as a d1 decision model "
-                           f"({type(model).__module__}) — wrong decision_config.json?")
-    return D1Backend(model, processor, decision_core)
+    if hasattr(model, "probabilities"):
+        return D1Backend(model, processor, decision_core)
+    if hasattr(model, "system_one"):
+        return D1SystemOneBackend(model, decision_core)
+    raise RuntimeError(f"{model_dir} did not load as a d1 decision model "
+                       f"({type(model).__module__}) — wrong decision_config.json?")
 
 
 class ClefBackend:
@@ -649,7 +794,7 @@ class Worker(threading.Thread):
             return
         self.ready.set()
         while True:
-            state, questions, box, done = self.jobs.get()
+            state, questions, images, box, done = self.jobs.get()
             alive = box.get("alive")
             if box.get("cancelled") or (alive is not None and not alive()):
                 # Its client is gone (disconnected or timed out): never compute it.
@@ -659,7 +804,7 @@ class Worker(threading.Thread):
                 continue
             self.busy = True
             try:
-                box["result"] = self._decide_all(state, questions)
+                box["result"] = self._decide_all(state, questions, images)
             except ValueError as e:
                 box["error"] = (422, str(e))
             except Exception as e:  # noqa: BLE001
@@ -692,11 +837,16 @@ class Worker(threading.Thread):
         log(f"weights wired: model {self.wired['model_gb']} GB, wired limit {self.wired['wired_limit_gb']} GB"
             + (" — close to the limit, expect pressure" if model_bytes > 0.9 * rec else ""))
 
-    def _decide_all(self, state, questions: dict) -> dict:
+    def _decide_all(self, state, questions: dict, images: list[bytes] | None = None) -> dict:
         """Same batching as upstream serve.py decide_all: every question of the request in one
-        pass over a shared prefix (the state is processed once)."""
+        pass over a shared prefix (the state is processed once). `images` are decoded image
+        bytes, passed only to backends that read images."""
+        if images and not getattr(self.backend, "reads_images", False):
+            raise ValueError("this decision model does not read images")
+        pil_images = open_images(images) if images else None
+        imgs = {"images": pil_images} if getattr(self.backend, "reads_images", False) else {}
         if hasattr(self.backend, "answer_all"):  # a backend with answer types of its own (Vela spans)
-            return self.backend.answer_all(state, questions)
+            return self.backend.answer_all(state, questions, **imgs)
         if not isinstance(questions, dict) or not questions:
             raise ValueError("'questions' must be a non-empty object")
         items, idx, names = [], [], []
@@ -713,20 +863,20 @@ class Worker(threading.Thread):
                 items.append((q, list(reversed(opts))))
                 names.append(str(name))
         if getattr(self.backend, "takes_names", False):
-            res = self.backend.dist_items(state, items, names=names)
+            res = self.backend.dist_items(state, items, names=names, **imgs)
         else:
-            res = self.backend.dist_items(state, items)
+            res = self.backend.dist_items(state, items, **imgs)
         out = {}
         for name, k, _opts in idx:
-            probs, n, extra = res[k]
+            probs, n, meta = res[k]
             if self.sym:
                 p2, n2, _ = res[k + 1]
                 probs = {x: 0.5 * (probs[x] + p2[x]) for x in probs}
                 n += n2
-            out[name] = ({**format_answer(questions[name], probs), **extra}, n)
+            out[name] = ({**format_answer(questions[name], probs), **meta}, n)
         return out
 
-    def submit(self, state, questions: dict, alive=None) -> dict:
+    def submit(self, state, questions: dict, images: list[bytes] | None = None, alive=None) -> dict:
         """Queue a job and wait for it. `alive()` (the HTTP handler's view of its client)
         is polled while waiting: a job whose client left is marked cancelled and dropped
         by the worker instead of being computed for nobody."""
@@ -734,7 +884,7 @@ class Worker(threading.Thread):
             raise QueueFull(f"{self.jobs.qsize()} decisions already waiting (max {MAX_QUEUE})")
         box: dict = {"alive": alive}
         done = threading.Event()
-        self.jobs.put((state, questions, box, done))
+        self.jobs.put((state, questions, images, box, done))
         deadline = time.monotonic() + JOB_TIMEOUT_S
         while not done.wait(0.5):
             if alive is not None and not alive():
@@ -812,7 +962,8 @@ def make_handler(worker: Worker, name: str, cfg: dict):
                 body = json.loads(self.rfile.read(n) or b"{}")
                 if not isinstance(body, dict):
                     raise ValueError("body must be a JSON object")
-                res = worker.submit(body.get("state", ""), body.get("questions") or {},
+                images = decode_images(body.get("images"))
+                res = worker.submit(body.get("state", ""), body.get("questions") or {}, images,
                                     alive=self._client_alive)
             except QueueFull as e:
                 return self._send(503, {"error": f"busy: {e}"}, retry_after=5)

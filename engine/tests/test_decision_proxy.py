@@ -24,7 +24,7 @@ FAKE_DECISION = TESTS / "fake_decision_serve.py"
 TIMEOUT = 10
 KEY = "test-key-0123456789"
 MESSAGES = [{"role": "user", "content": "hello"}]
-MAX_BODY = 8 * 1024 * 1024
+MAX_BODY = 32 * 1024 * 1024
 
 
 def free_port() -> int:
@@ -224,7 +224,7 @@ def test_invalid_json_is_400_and_never_reaches_the_decision_server(ready):
     assert events(base, "request") == []
 
 
-def test_body_over_8_mib_is_413(ready):
+def test_body_over_32_mib_is_413(ready):
     _, base = ready()
     body = b'{"x": "' + b"a" * MAX_BODY + b'"}'
     status, _, raw = send(base, "POST", "/v1/systemone", body)

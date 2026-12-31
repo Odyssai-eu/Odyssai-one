@@ -103,12 +103,21 @@ Port 8686 by default. The app listens on this Mac only, unless "Publish on the l
 | `POST /v1/chat/completions` | chat, OpenAI format |
 | `POST /v1/messages` | chat, Anthropic format |
 | `POST /v1/embeddings` | embeddings |
-| `POST /v1/systemone`, `POST /v1/evaluate` | decision mode |
+| `POST /v1/systemone`, `POST /v1/evaluate` | decision mode (d1 models also accept `images`) |
 | `GET /v1/models`, `GET /v1/status`, `GET /health` | served model and state |
 
 ```sh
 curl http://localhost:8686/v1/chat/completions -H 'Content-Type: application/json' \
   -d '{"model": "FermionResearch/Neutrino-2", "messages": [{"role": "user", "content": "Hello"}]}'
+```
+
+Decision models that read images (d1, such as `LiquidAI/d1-2B-MLX-fp16`) take an optional
+`images` list on `/v1/systemone` and `/v1/evaluate`. Each item is a base64 data URL or an
+object with `content_type` and `base64`; images are never downloaded by the server:
+
+```sh
+curl http://localhost:8686/v1/systemone -H 'Content-Type: application/json' \
+  -d '{"state": "Describe the screenshot", "questions": {"ok": {"type": "noul", "instructions": "Is this a login page?"}}, "images": [{"content_type": "image/png", "base64": "iVBORw0KGgo..."}]}'
 ```
 
 An API key, when set, protects the `/v1/*` routes. The `/admin/*` routes (load, unload, settings) only answer from
