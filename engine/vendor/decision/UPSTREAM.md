@@ -152,7 +152,7 @@ Three families are served under the same `d1` backend:
 - `mlx_vlm.models.d1_lfm3_vl`, e.g. `LiquidAI/d1-2B-MLX-fp16`
   (`model.system_one(state, questions, media=None)`), with no `probabilities`. `state` may be
   `None` when an image is the whole state; `media` is a list of PIL images;
-- `LiquidAI/d1-Omni-2B-MLX-fp16`, also `mlx_vlm.models.d1_lfm3_vl`, whose class declares
+- `mlx_vlm.models.d1_lfm3_omni`, e.g. `LiquidAI/d1-Omni-2B-MLX-fp16` (same `system_one`), whose class declares
   `decision_media = ("images", "audio")`. `media` holds the images followed by audio clips,
   each `{"type": "audio", "audio": <float32 numpy array>, "sampling_rate": 16000}`, decoded
   from base64 with miniaudio in the venv. Only a model that declares `"audio"` in

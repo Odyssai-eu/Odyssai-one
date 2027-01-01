@@ -147,7 +147,7 @@ Port 8686 by default. The app listens on this Mac only, unless "Publish on the l
 | `POST /v1/chat/completions` | chat, OpenAI format |
 | `POST /v1/messages` | chat, Anthropic format |
 | `POST /v1/embeddings` | embeddings |
-| `POST /v1/systemone`, `POST /v1/evaluate` | decision mode (d1 models also accept `images` and `audio`) |
+| `POST /v1/systemone`, `POST /v1/evaluate` | decision mode (d1 models also accept `images`, d1-Omni also `audio`) |
 | `GET /v1/models`, `GET /v1/status`, `GET /health` | served model and state |
 
 ```sh
