@@ -70,6 +70,7 @@ memory of the Mac. It must be in MLX format; GGUF files only go through Splash.
 | DeepSeek-OCR, Unlimited-OCR-2, GLM-OCR | text from images | mlx-vlm |
 | Neutrino-2 | text | fermion |
 | `LiquidAI/d1-2B-MLX-fp16` | decisions, text and images | decision mode |
+| `LiquidAI/d1-Omni-2B-MLX-fp16` | decisions, text, images and audio | decision mode |
 | d3-mini (vLLM Semantic Router) | decisions | decision mode |
 | bge-m3 | embeddings | embeddings process |
 
@@ -146,7 +147,7 @@ Port 8686 by default. The app listens on this Mac only, unless "Publish on the l
 | `POST /v1/chat/completions` | chat, OpenAI format |
 | `POST /v1/messages` | chat, Anthropic format |
 | `POST /v1/embeddings` | embeddings |
-| `POST /v1/systemone`, `POST /v1/evaluate` | decision mode (d1 models also accept `images`) |
+| `POST /v1/systemone`, `POST /v1/evaluate` | decision mode (d1 models also accept `images` and `audio`) |
 | `GET /v1/models`, `GET /v1/status`, `GET /health` | served model and state |
 
 ```sh
@@ -161,6 +162,16 @@ object with `content_type` and `base64`; images are never downloaded by the serv
 ```sh
 curl http://localhost:8686/v1/systemone -H 'Content-Type: application/json' \
   -d '{"state": "Describe the screenshot", "questions": {"ok": {"type": "noul", "instructions": "Is this a login page?"}}, "images": [{"content_type": "image/png", "base64": "iVBORw0KGgo..."}]}'
+```
+
+`LiquidAI/d1-Omni-2B-MLX-fp16` also takes an optional `audio` list, in the same two shapes
+(`data:audio/wav;base64,...` or `{"content_type": "audio/wav", "base64": "..."}`), alongside
+`images` if needed. Readable formats are WAV, MP3 and FLAC (resampled to mono 16 kHz float32);
+M4A and Ogg Opus are not read, and URLs are never downloaded:
+
+```sh
+curl http://localhost:8686/v1/systemone -H 'Content-Type: application/json' \
+  -d '{"questions": {"lang": {"type": "choice", "instructions": "Which language is spoken?", "criteria": {"en": "English", "fr": "French"}}}, "audio": [{"content_type": "audio/wav", "base64": "UklGR..."}]}'
 ```
 
 An API key, when set, protects the `/v1/*` routes. The `/admin/*` routes (load, unload, settings) only answer from

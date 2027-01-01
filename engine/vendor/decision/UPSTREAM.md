@@ -145,21 +145,30 @@ LiquidAI d1 runs from the mlx-vlm package itself (pinned in the `mlxvlm` venv by
 vendoring that whole architecture. The package is installed from PyPI at an exact version;
 nothing is read from the model folder but weights, tokenizer and configs.
 
-Two families are served under the same `d1` backend:
+Three families are served under the same `d1` backend:
 
 - the older `mlx_vlm.models.d1` (`model.probabilities(processor, state, questions, images=None)`),
   where `images` is a list of PIL images;
-- the newer `mlx_vlm.models.d1_lfm3_vl`, e.g. `LiquidAI/d1-2B-MLX-fp16`
+- `mlx_vlm.models.d1_lfm3_vl`, e.g. `LiquidAI/d1-2B-MLX-fp16`
   (`model.system_one(state, questions, media=None)`), with no `probabilities`. `state` may be
-  `None` when an image is the whole state; `media` is a list of PIL images. `system_one`
-  returns named answers (`noul`, `choice`, `score`, and its own native answer shapes);
-  `noul`, `boolean`, simple `choice` and `score` are rebuilt through the server's
-  `format_answer` contract, the other types (and `multiple` choice) are passed through.
+  `None` when an image is the whole state; `media` is a list of PIL images;
+- `LiquidAI/d1-Omni-2B-MLX-fp16`, also `mlx_vlm.models.d1_lfm3_vl`, whose class declares
+  `decision_media = ("images", "audio")`. `media` holds the images followed by audio clips,
+  each `{"type": "audio", "audio": <float32 numpy array>, "sampling_rate": 16000}`, decoded
+  from base64 with miniaudio in the venv. Only a model that declares `"audio"` in
+  `decision_media` accepts audio.
 
-Both accept base64 `images` on `/v1/systemone` and `/v1/evaluate` (data URL
-`data:image/...;base64,...` or `{"content_type": "image/png", "base64": "..."}`), decoded
-with Pillow in the venv; a backend that does not read images refuses them. Detection uses
-`decision_config.json` first (`{"prompt_version": "d1-v1", "readout": "d1-answer-slot"}`,
-written by the operator), and falls back to `config.json` with `"D1Model"` in
-`architectures` (d1-2B ships no `decision_config.json`). `probe` sets `"vision": true`
-when a `d1` folder has an object `vision_config`.
+`system_one` returns named answers (`noul`, `choice`, `score`, and its own native answer shapes);
+`noul`, `boolean`, simple `choice` and `score` are rebuilt through the server's
+`format_answer` contract, the other types (and `multiple` choice) are passed through.
+
+The d1 backends accept base64 `images` and (for d1-Omni) `audio` on `/v1/systemone` and
+`/v1/evaluate`: a data URL `data:<family>/...;base64,...` or an object
+`{"content_type": "<family>/...", "base64": "..."}`. Images are decoded with Pillow, audio
+(WAV, MP3 or FLAC, mono 16 kHz float32) with miniaudio; http(s) URLs are never downloaded,
+and a backend that does not read the media refuses it. Detection uses `decision_config.json`
+first (`{"prompt_version": "d1-v1", "readout": "d1-answer-slot"}`, written by the operator),
+and falls back to `config.json` with `"D1Model"` in `architectures` (d1-2B and d1-Omni ship
+no `decision_config.json`). `probe` sets `"vision": true` when a `d1` folder has an object
+`vision_config`, and `"audio": true` when `model_type` is `lfm3_omni` and `config.json` has an
+object `audio_encoder_config`.
