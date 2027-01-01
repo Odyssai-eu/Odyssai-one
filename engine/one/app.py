@@ -402,6 +402,8 @@ class Engine:
         self.model_path = model_path
         # True when the loaded model runs on the mlx-vlm runner and reads images (`vision_config`).
         self.vision = False
+        # True when a decision model's probe advertises audio (`audio_encoder_config` on d1-Omni).
+        self.audio = False
         # Credit the license of the loaded model requires on screen, word for word. None: none required.
         self.attribution: str | None = None
         self.error: str | None = None
@@ -530,7 +532,13 @@ class Engine:
     def models(self) -> list[dict]:
         items: list[dict] = []
         if self.loaded():
-            entry = {"id": self.model_id, "object": "model", "owned_by": "odyssai-one", "vision": self.vision}
+            entry = {
+                "id": self.model_id,
+                "object": "model",
+                "owned_by": "odyssai-one",
+                "vision": self.vision,
+                "audio": self.audio,
+            }
             if self.kind == "decision":
                 entry["kind"] = "decision"
             items.append(entry)
@@ -562,6 +570,7 @@ class Engine:
             "kind": self.kind,
             "model": self.model_id,
             "vision": self.vision,
+            "audio": self.audio,
             "queue": (runner.queue_depth if runner is not None else 0) + self._decide_pending,
             "slots": self.runner_slots(),
             "tps": runner.last_tps if runner is not None else None,
@@ -580,8 +589,8 @@ class Engine:
 
     # Fields of `state()` shown to a remote dashboard: no cluster tag, no address.
     STATUS_FIELDS = (
-        "version", "mode", "role", "server", "runner", "kind", "model", "vision", "queue", "tps", "error",
-        "drafter", "attribution", "embeddings", "batch", "activity", "targets",
+        "version", "mode", "role", "server", "runner", "kind", "model", "vision", "audio", "queue",
+        "tps", "error", "drafter", "attribution", "embeddings", "batch", "activity", "targets",
     )  # fmt: skip
 
     def status(self) -> dict:
@@ -1333,6 +1342,7 @@ class Engine:
                 old, old_id = self.runner, self.model_id
                 self.runner, self.model_id, self.model_path, self.error = None, None, None, None
                 self.vision = False
+                self.audio = False
                 self.attribution = None
             if old is not None:
                 try:
@@ -1361,20 +1371,24 @@ class Engine:
             if isinstance(runner, Runner):
                 runner.on_done = self.tokens.count_done
             # Assign before `start`: during loading, /admin/state shows the runner as `loading`.
-            # Vision: a decision model whose probe advertises it, or a Splash (except Flint) /
-            # mlx-vlm runner on a generation model that reads images.
+            # Vision and audio: a decision model whose probe advertises them, or a Splash
+            # (except Flint) / mlx-vlm runner on a generation model that reads images.
             if decision_target is not None:
-                vision = self._decision_probe(path).get("vision") is True
+                probe = self._decision_probe(path)
+                vision = probe.get("vision") is True
+                audio = probe.get("audio") is True
             else:
                 vision = models.is_vision(path) and (
                     (isinstance(external, splash.SplashTarget) and external.family != "Flint")
                     or (not batch and drafter is not None)
                 )
+                audio = False
             with self._lock:
                 self.runner = runner
                 self.model_id = model_id
                 self.model_path = path
                 self.vision = vision
+                self.audio = audio
                 self.attribution = (
                     neutrino.ATTRIBUTION if isinstance(external, neutrino.NeutrinoTarget) else None
                 )
@@ -1457,6 +1471,7 @@ class Engine:
                 self.model_id = None
                 self.model_path = None
                 self.vision = False
+                self.audio = False
                 self.attribution = None
                 self.config.model = None
                 self._save_config()

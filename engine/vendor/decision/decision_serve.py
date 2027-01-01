@@ -2,8 +2,8 @@
 """decision_serve — typed-decision server for OdyssAI-X decision pools (one node).
 
 Serves a *decision model* behind the TypeSafe / Jev wire protocol that OdyssAI-X already
-routes: `POST /v1/systemone` (and `/v1/evaluate`, accepting optional base64 `images` on d1),
-`GET /health`. Model formats:
+routes: `POST /v1/systemone` (and `/v1/evaluate`, accepting optional base64 `images` and `audio`
+on d1), `GET /health`. Model formats:
 
 - `letter` (MLX): next-token logits over option letters, e.g. Eikos-27B. Readout = the
   vendored `decision_core.py` + `mlx_decide.py` (MIT, see UPSTREAM.md). The folder ships
@@ -15,9 +15,11 @@ routes: `POST /v1/systemone` (and `/v1/evaluate`, accepting optional base64 `ima
 - `clm` (MLX encoder + torch heads): CLM-v0.1-8B, `config.json` with `model_type: clm`.
 - `d1` (MLX): LiquidAI d1, answer-slot logits read by the pinned mlx-vlm package
   (`mlx_vlm.models.d1`, `probabilities`), uncalibrated as published; the newer d1-2B family
-  (`mlx_vlm.models.d1_lfm3_vl`, `system_one`) reads optional PIL images as `media`. d1 is also
-  recognized without a `decision_config.json` when `config.json` lists `D1Model` in
-  `architectures` (the operator's `decision_config.json` keeps priority).
+  (`mlx_vlm.models.d1_lfm3_vl`, `system_one`) reads optional PIL images and 16 kHz float32 mono
+  audio clips (decoded with miniaudio) as `media`, the latter only when the loaded model declares
+  `"audio"` in `decision_media`. d1 is also recognized without a `decision_config.json` when
+  `config.json` lists `D1Model` in `architectures` (the operator's `decision_config.json` keeps
+  priority).
 - `clef` (MLX): Cloudflare Clef / Clef-Flash, Qwen3.5 backbone + joint schema head, run by
   the vendored, byte-identical `clef/clef_mlx.py` (Apache-2.0).
   Clef and older d1 ship no format declaration of their own: the operator writes the folder's
@@ -188,17 +190,20 @@ def read_decision_config(model_dir: str) -> dict:
 
 def probe(model_dir: str) -> dict:
     """What the engine needs before a load, as one JSON object: the detected format, its
-    backend, whether it reads images (`vision`) and the venv that runs it (`ok: true`), or why
-    the folder is refused (`ok: false`, `error`). Standard library only, so any Python on the
-    node runs it."""
+    backend, whether it reads images (`vision`) or audio (`audio`) and the venv that runs it
+    (`ok: true`), or why the folder is refused (`ok: false`, `error`). Standard library only,
+    so any Python on the node runs it."""
     try:
         cfg = detect_format(model_dir)
     except ValueError as e:
-        return {"ok": False, "vision": False, "error": str(e)}
+        return {"ok": False, "vision": False, "audio": False, "error": str(e)}
     cpath = os.path.join(model_dir, "config.json")
     cc = _json_file(cpath) if os.path.exists(cpath) else {}
     vision = cfg["backend"] in VISION_BACKENDS and isinstance(cc.get("vision_config"), dict)
-    return {**cfg, "ok": True, "vision": vision, "venv": os.path.join(HERE, BACKEND_VENV[cfg["backend"]]),
+    audio = (cfg["backend"] == "d1" and cc.get("model_type") == "lfm3_omni"
+             and isinstance(cc.get("audio_encoder_config"), dict))
+    return {**cfg, "ok": True, "vision": vision, "audio": audio,
+            "venv": os.path.join(HERE, BACKEND_VENV[cfg["backend"]]),
             "install": BACKEND_INSTALL[cfg["backend"]], "server_version": VERSION}
 
 
@@ -220,44 +225,54 @@ def format_answer(q: dict, probs: dict) -> dict:
     return {"type": "choice", "choice": top, "probabilities": probs, "confidence": probs[top]}
 
 
-def decode_images(raw) -> list[bytes] | None:
-    """Validate and decode the request's `images` field (standard library only, no downloads).
+def decode_media(raw, field: str, family: str) -> list[bytes] | None:
+    """Validate and decode a request's base64 media field (standard library only, no downloads).
 
-    Each item is either a `data:image/...;base64,...` URL or an object
-    `{"content_type": "image/png", "base64": "..."}`. Absent, null or an empty list means no
-    image. Anything else — including an http(s) URL or bad base64 — raises ValueError (422).
+    Each item is either a `data:<family>/...;base64,...` URL or an object
+    `{"content_type": "<family>/png", "base64": "..."}`. Absent, null or an empty list means no
+    media. Anything else — including an http(s) URL or bad base64 — raises ValueError (422).
     """
     if raw is None:
         return None
     if not isinstance(raw, list):
-        raise ValueError("'images' must be a list of base64 images")
+        raise ValueError(f"'{field}' must be a list of base64 {field}")
     if not raw:
         return None
     blobs = []
     for i, item in enumerate(raw):
         if isinstance(item, str):
             if item.startswith(("http://", "https://")):
-                raise ValueError(f"images[{i}]: http(s) URLs are not downloaded; send base64 image data")
+                raise ValueError(f"{field}[{i}]: http(s) URLs are not downloaded; send base64 {family} data")
             head, sep, b64 = item.partition(";base64,")
-            if not sep or not head.startswith("data:image/"):
-                raise ValueError(f"images[{i}]: expected a data:image/...;base64,... URL")
+            if not sep or not head.startswith(f"data:{family}/"):
+                raise ValueError(f"{field}[{i}]: expected a data:{family}/...;base64,... URL")
         elif isinstance(item, dict):
             b64 = item.get("base64")
             if not isinstance(b64, str) or not b64:
-                raise ValueError(f"images[{i}]: expected an object with a base64 string")
+                raise ValueError(f"{field}[{i}]: expected an object with a base64 string")
             ct = item.get("content_type")
-            if ct is not None and (not isinstance(ct, str) or not ct.startswith("image/")):
-                raise ValueError(f"images[{i}]: content_type must be an image/... type")
+            if ct is not None and (not isinstance(ct, str) or not ct.startswith(f"{family}/")):
+                raise ValueError(f"{field}[{i}]: content_type must be a {family}/... type")
         else:
-            raise ValueError(f"images[{i}]: expected a data URL or an object with base64")
+            raise ValueError(f"{field}[{i}]: expected a data URL or an object with base64")
         try:
             blob = base64.b64decode(b64, validate=True)
         except (binascii.Error, ValueError) as e:
-            raise ValueError(f"images[{i}]: invalid base64: {e}") from None
+            raise ValueError(f"{field}[{i}]: invalid base64: {e}") from None
         if not blob:
-            raise ValueError(f"images[{i}]: empty image")
+            raise ValueError(f"{field}[{i}]: empty {family}")
         blobs.append(blob)
     return blobs
+
+
+def decode_images(raw) -> list[bytes] | None:
+    """Validate and decode the request's `images` field."""
+    return decode_media(raw, "images", "image")
+
+
+def decode_audio(raw) -> list[bytes] | None:
+    """Validate and decode the request's `audio` field, in LiteLLM's format."""
+    return decode_media(raw, "audio", "audio")
 
 
 def open_images(blobs: list[bytes] | None):
@@ -279,6 +294,30 @@ def open_images(blobs: list[bytes] | None):
             raise ValueError(f"images[{i}]: unreadable image: {e}") from None
         images.append(img)
     return images
+
+
+def open_audio(blobs: list[bytes] | None) -> list | None:
+    """Decode audio bytes into mono 16 kHz float32 waveforms (WAV, MP3 or FLAC).
+    Imports miniaudio and numpy only when there is audio to decode."""
+    if not blobs:
+        return None
+    try:
+        import miniaudio
+        import numpy as np
+    except ImportError:
+        raise ValueError("audio require miniaudio and numpy") from None
+    clips = []
+    for i, blob in enumerate(blobs):
+        try:
+            decoded = miniaudio.decode(blob, output_format=miniaudio.SampleFormat.FLOAT32,
+                                       nchannels=1, sample_rate=16000)
+            samples = np.array(decoded.samples, dtype=np.float32)
+        except Exception as e:  # noqa: BLE001 — miniaudio raises its own error types
+            raise ValueError(f"audio[{i}]: unreadable audio: {e} (WAV, MP3 or FLAC)") from None
+        if samples.size == 0:
+            raise ValueError(f"audio[{i}]: empty audio (WAV, MP3 or FLAC)")
+        clips.append(samples)
+    return clips
 
 
 PREFILL_STEP = int(os.environ.get("DECISION_PREFILL_STEP", "2048"))
@@ -509,21 +548,24 @@ class D1Backend:
 
 
 class D1SystemOneBackend:
-    """LiquidAI d1-2B (mlx_vlm.models.d1_lfm3_vl): `system_one` answers named questions in one
-    pass and can read PIL images as `media` (an image can be the whole state). noul, boolean,
-    choice and score questions take this server's answer contract; the model's native types
-    and multiple-choice questions are returned as published."""
+    """LiquidAI d1-2B / d1-Omni (mlx_vlm.models.d1_lfm3_vl): `system_one` answers named
+    questions in one pass and reads PIL images and 16 kHz audio clips as `media` (media can be
+    the whole state). Audio is accepted only when the loaded model declares `"audio"` in
+    `decision_media`. noul, boolean, choice and score questions take this server's answer
+    contract; the model's native types and multiple-choice questions are returned as
+    published."""
     device = "mlx"
     symmetric = False
     reads_images = True
 
     def __init__(self, model, dc):
         self.model, self.dc = model, dc
+        self.reads_audio = "audio" in getattr(model, "decision_media", ())
 
-    def answer_all(self, state, questions: dict, images=None) -> dict:
+    def answer_all(self, state, questions: dict, media=None) -> dict:
         if not isinstance(questions, dict) or not questions:
             raise ValueError("'questions' must be a non-empty object")
-        if images and not state:
+        if media and not state:
             state = None
         record_qs, formats = {}, {}
         for name, q in questions.items():
@@ -545,7 +587,7 @@ class D1SystemOneBackend:
             record_qs[name] = {"type": "noul" if noul else (t or "choice"),
                                "instructions": str(q.get("instructions") or ""), "criteria": crit}
             formats[name] = ["yes", "no"] if noul else [lab for lab, _ in opts]
-        res = self.model.system_one(state, record_qs, media=images)
+        res = self.model.system_one(state, record_qs, media=media)
         answers = res.get("answers") or {}
         tokens = int((res.get("usage") or {}).get("input_tokens") or 0)
         out = {}
@@ -794,7 +836,7 @@ class Worker(threading.Thread):
             return
         self.ready.set()
         while True:
-            state, questions, images, box, done = self.jobs.get()
+            state, questions, images, audio, box, done = self.jobs.get()
             alive = box.get("alive")
             if box.get("cancelled") or (alive is not None and not alive()):
                 # Its client is gone (disconnected or timed out): never compute it.
@@ -804,7 +846,7 @@ class Worker(threading.Thread):
                 continue
             self.busy = True
             try:
-                box["result"] = self._decide_all(state, questions, images)
+                box["result"] = self._decide_all(state, questions, images, audio)
             except ValueError as e:
                 box["error"] = (422, str(e))
             except Exception as e:  # noqa: BLE001
@@ -837,16 +879,30 @@ class Worker(threading.Thread):
         log(f"weights wired: model {self.wired['model_gb']} GB, wired limit {self.wired['wired_limit_gb']} GB"
             + (" — close to the limit, expect pressure" if model_bytes > 0.9 * rec else ""))
 
-    def _decide_all(self, state, questions: dict, images: list[bytes] | None = None) -> dict:
+    def _decide_all(self, state, questions: dict, images: list[bytes] | None = None,
+                    audio: list[bytes] | None = None) -> dict:
         """Same batching as upstream serve.py decide_all: every question of the request in one
-        pass over a shared prefix (the state is processed once). `images` are decoded image
-        bytes, passed only to backends that read images."""
+        pass over a shared prefix (the state is processed once). `images` and `audio` are
+        decoded base64 bytes; each backend gets only the media it reads. For `answer_all`
+        backends, `media` holds the images then the audio clips, each clip as
+        `{"type": "audio", "audio": <float32 numpy array>, "sampling_rate": 16000}`."""
         if images and not getattr(self.backend, "reads_images", False):
             raise ValueError("this decision model does not read images")
+        if audio and not getattr(self.backend, "reads_audio", False):
+            raise ValueError("this decision model does not read audio")
         pil_images = open_images(images) if images else None
-        imgs = {"images": pil_images} if getattr(self.backend, "reads_images", False) else {}
+        clips = open_audio(audio) if audio else None
+        media = []
+        if pil_images:
+            media.extend(pil_images)
+        if clips:
+            media.extend({"type": "audio", "audio": wave, "sampling_rate": 16000} for wave in clips)
+        media = media or None
         if hasattr(self.backend, "answer_all"):  # a backend with answer types of its own (Vela spans)
-            return self.backend.answer_all(state, questions, **imgs)
+            kwargs = ({"media": media} if getattr(self.backend, "reads_images", False)
+                      or getattr(self.backend, "reads_audio", False) else {})
+            return self.backend.answer_all(state, questions, **kwargs)
+        imgs = {"images": pil_images} if getattr(self.backend, "reads_images", False) else {}
         if not isinstance(questions, dict) or not questions:
             raise ValueError("'questions' must be a non-empty object")
         items, idx, names = [], [], []
@@ -876,7 +932,8 @@ class Worker(threading.Thread):
             out[name] = ({**format_answer(questions[name], probs), **meta}, n)
         return out
 
-    def submit(self, state, questions: dict, images: list[bytes] | None = None, alive=None) -> dict:
+    def submit(self, state, questions: dict, images: list[bytes] | None = None,
+               audio: list[bytes] | None = None, alive=None) -> dict:
         """Queue a job and wait for it. `alive()` (the HTTP handler's view of its client)
         is polled while waiting: a job whose client left is marked cancelled and dropped
         by the worker instead of being computed for nobody."""
@@ -884,7 +941,7 @@ class Worker(threading.Thread):
             raise QueueFull(f"{self.jobs.qsize()} decisions already waiting (max {MAX_QUEUE})")
         box: dict = {"alive": alive}
         done = threading.Event()
-        self.jobs.put((state, questions, images, box, done))
+        self.jobs.put((state, questions, images, audio, box, done))
         deadline = time.monotonic() + JOB_TIMEOUT_S
         while not done.wait(0.5):
             if alive is not None and not alive():
@@ -963,7 +1020,8 @@ def make_handler(worker: Worker, name: str, cfg: dict):
                 if not isinstance(body, dict):
                     raise ValueError("body must be a JSON object")
                 images = decode_images(body.get("images"))
-                res = worker.submit(body.get("state", ""), body.get("questions") or {}, images,
+                audio = decode_audio(body.get("audio"))
+                res = worker.submit(body.get("state", ""), body.get("questions") or {}, images, audio,
                                     alive=self._client_alive)
             except QueueFull as e:
                 return self._send(503, {"error": f"busy: {e}"}, retry_after=5)

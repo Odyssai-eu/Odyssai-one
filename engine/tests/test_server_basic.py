@@ -109,7 +109,15 @@ def test_models_with_loaded_model(start_server):
         200,
         {
             "object": "list",
-            "data": [{"id": MODEL_ID, "object": "model", "owned_by": "odyssai-one", "vision": False}],
+            "data": [
+                {
+                    "id": MODEL_ID,
+                    "object": "model",
+                    "owned_by": "odyssai-one",
+                    "vision": False,
+                    "audio": False,
+                }
+            ],
         },
     )
 
@@ -124,6 +132,7 @@ def test_admin_state_without_runner(start_server):
         "kind": None,
         "model": None,
         "vision": False,
+        "audio": False,
         "queue": 0,
         "slots": 1,
         "tps": None,
@@ -156,6 +165,7 @@ def test_admin_state_with_runner_and_error(start_server):
         "kind": "chat",
         "model": MODEL_ID,
         "vision": False,
+        "audio": False,
         "queue": 2,
         "slots": 1,
         "tps": 41.5,
