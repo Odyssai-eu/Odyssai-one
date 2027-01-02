@@ -40,6 +40,8 @@ entitlement.
   that of the runner.
 - **The runner serves one request at a time** by default (`RUNNER_BATCH=0`); the server queues requests. With the `batch` setting ("Continuous batching", false by default) the mlx-lm runner handles 8 concurrently (`RUNNER_BATCH=1`), without a drafter; the master imposes its mode on the replicas.
 - **No test loads a model.** Tests drive a fake runner that speaks the same JSONL.
+- **Decision media.** `/v1/systemone` and `/v1/evaluate` take `images` (d1-2B, d1-Omni) and `audio` (d1-Omni: WAV, MP3, FLAC),
+  base64 only. What the loaded model reads is in `vision` and `audio` of `/v1/models`. No video field: send frames as `images`.
 - **No Rust.** Measurement done, it brings nothing here.
 - Version in `VERSION`, visible in the app; build according to the `build` skill.
 - Conventional Commits commits, no emoji, no Co-Authored-By line.

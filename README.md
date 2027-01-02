@@ -155,24 +155,41 @@ curl http://localhost:8686/v1/chat/completions -H 'Content-Type: application/jso
   -d '{"model": "FermionResearch/Neutrino-2", "messages": [{"role": "user", "content": "Hello"}]}'
 ```
 
-Decision models that read images (d1, such as `LiquidAI/d1-2B-MLX-fp16`) take an optional
-`images` list on `/v1/systemone` and `/v1/evaluate`. Each item is a base64 data URL or an
-object with `content_type` and `base64`; images are never downloaded by the server:
+### Decisions on text, images and audio
+
+A decision model does not write text. It answers closed questions about what you send, with a probability for each
+answer: `noul` (yes or no), `choice` (one option among several) and `score` (a level). Questions go in `questions`; the
+thing to judge goes in one or more of these fields:
+
+| Field | Content | Read by |
+|---|---|---|
+| `state` | text or JSON | every decision model |
+| `images` | list of images, such as PNG or JPEG | `LiquidAI/d1-2B-MLX-fp16`, `LiquidAI/d1-Omni-2B-MLX-fp16` |
+| `audio` | list of WAV, MP3 or FLAC clips | `LiquidAI/d1-Omni-2B-MLX-fp16` |
+
+Each image or clip is a base64 data URL (`data:audio/wav;base64,...`) or an object with `content_type` and `base64`. The
+server never downloads a URL. Images and audio can go in the same request, and `state` can be empty. A request body can
+be up to 32 MiB.
+
+An image:
 
 ```sh
 curl http://localhost:8686/v1/systemone -H 'Content-Type: application/json' \
-  -d '{"state": "Describe the screenshot", "questions": {"ok": {"type": "noul", "instructions": "Is this a login page?"}}, "images": [{"content_type": "image/png", "base64": "iVBORw0KGgo..."}]}'
+  -d '{"state": "", "questions": {"login": {"type": "noul", "instructions": "Is this a login page?"}}, "images": [{"content_type": "image/png", "base64": "iVBORw0KGgo..."}]}'
 ```
 
-`LiquidAI/d1-Omni-2B-MLX-fp16` also takes an optional `audio` list, in the same two shapes
-(`data:audio/wav;base64,...` or `{"content_type": "audio/wav", "base64": "..."}`), alongside
-`images` if needed. Readable formats are WAV, MP3 and FLAC (resampled to mono 16 kHz float32);
-M4A and Ogg Opus are not read, and URLs are never downloaded:
+A recording:
 
 ```sh
 curl http://localhost:8686/v1/systemone -H 'Content-Type: application/json' \
-  -d '{"questions": {"lang": {"type": "choice", "instructions": "Which language is spoken?", "criteria": {"en": "English", "fr": "French"}}}, "audio": [{"content_type": "audio/wav", "base64": "UklGR..."}]}'
+  -d '{"state": "", "questions": {"refund": {"type": "noul", "instructions": "Is the speaker asking for a refund?"}, "lang": {"type": "choice", "instructions": "Which language is spoken?", "criteria": {"en": "English", "fr": "French"}}}, "audio": [{"content_type": "audio/wav", "base64": "UklGR..."}]}'
 ```
+
+- **Audio formats**: M4A and Ogg Opus are refused. Convert them first, for example with `ffmpeg -i memo.m4a memo.wav`.
+- **Video**: there is no video field. Extract frames from the clip and send them in `images`. To find what changed, send a
+  reference image first, then the frame, and ask what the second image adds.
+- **Which model reads what**: `GET /v1/models` shows `vision` and `audio` for the loaded model. A model that does not read
+  images or audio refuses them with a 422 error.
 
 An API key, when set, protects the `/v1/*` routes. The `/admin/*` routes (load, unload, settings) only answer from
 the Mac itself.
